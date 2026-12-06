@@ -121,6 +121,7 @@ test: | $(AS)
 	$(PYTHON) tests/test_sh2dis.py
 	$(PYTHON) tests/test_shc2gas.py
 	$(PYTHON) tests/test_c2asm.py
+	$(PYTHON) tests/test_prs_c.py
 
 # Readable C kept beside dialect units (<unit>.ref.c): compile it with SHC and
 # report per function how close it is to the original.
