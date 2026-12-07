@@ -44,7 +44,7 @@ PORTABLE = INSTANCE / "portable"
 SD_DIR = ROOT / "build" / "dsi" / "sd"
 USER_CONFIG = Path.home() / "Library" / "Preferences" / "melonDS" / "melonDS.toml"
 NM = Path(os.environ.get("DEVKITARM", "/opt/devkitpro/devkitARM")) / "bin" / "arm-none-eabi-nm"
-GDB_PORT = 3333
+GDB_PORT = int(os.environ.get("DSI_GDB_PORT", "3333"))   # ARM9; the ARM7 gets the next. Separate runs need separate ports.
 
 REPORT_MAGIC = b"NIGHTSLG"
 REPORT_STATUS = {0: "running", 1: "ok", 2: "failed"}

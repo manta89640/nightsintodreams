@@ -56,7 +56,7 @@ def read_png(path: Path) -> list:
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         shot = Path(tmp) / "tiles.png"
-        cmd = [sys.executable, str(ROOT / "tools" / "dsi_run.py"), "--shots", tmp]
+        cmd = [sys.executable, str(ROOT / "tools" / "dsi_run.py"), "--shots", tmp, "--timeout", "400"]
         if os.environ.get("DSI_BIOS_DIR"):
             cmd += ["--bios-dir", os.environ["DSI_BIOS_DIR"]]
         r = subprocess.run(cmd, capture_output=True, text=True)

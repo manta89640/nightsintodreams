@@ -38,6 +38,7 @@ struct ring {
 
 static struct ring back = { .bg = -1 }, front = { .bg = -1 };
 static bool front_adds;
+static bool shown;
 
 /* Which layers each normal stage shows, back to front, and how (the stage's
  * PRINA/PRIR priorities and CCCTL; Alps' NBG1 rainbows have no room). */
@@ -112,6 +113,7 @@ void sky_show(bool on)
 {
     if (back.bg < 0)
         return;
+    shown = on;
     if (on && back.layer)
         bgShow(back.bg);
     else
@@ -191,7 +193,7 @@ static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)
  * draws them (the capture can't include bank D's layer: it writes there). */
 static void compose_capture(uint16_t *pixels)
 {
-    if (!back.layer && !front.layer)
+    if (!shown || (!back.layer && !front.layer))
         return;
     for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
         for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
