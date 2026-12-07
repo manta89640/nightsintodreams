@@ -1,7 +1,9 @@
 /* Measures the fast renderer (port/common/snd_fast.c) against the exact player
  * (port/common/snd.c) on one song; tests/test_snd_fast.py runs it and holds the
  * numbers to its limits.
- *   fast SND SEQ SDDRVS.TSK seconds rate playlist offset...
+ *   fast SND SEQ SDDRVS.TSK seconds rate playlist offset... [--cmd T:OP,CTL,BANK,SONG]...
+ * --cmd: a sound effect command (as tools/snd_render.c takes them) for both, at the
+ * end of the sequencer period sample T falls in.
  * Prints one "name value..." line per measurement:
  *   state    the two side by side, compared at the end of every sequencer period:
  *            slot registers, envelopes and LFOs that differ, and the largest
@@ -18,6 +20,7 @@
  *   below8k  at `rate`, resampled to the exact player's: the difference below 8 kHz
  *            against the signal (dB), and the lag in samples that matches best
  *   effect   what the effect adds to the mix's level: exact, fast (dB)
+ * With commands, the sound effects alone are measured too, as "effects".
  */
 #include <math.h>
 #include <stdio.h>
@@ -51,26 +54,52 @@ static uint8_t playlist[64];
 static struct snd_song exact;
 static struct snd_fast fast;
 static int16_t *words;
+static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
+static unsigned ncmd;
 
+/* The commands due by `sample`, which is the end of a sequencer period; from *next on. */
+static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
+{
+    for (; *next < ncmd && cmd[*next].at <= sample; ++*next) {
+        if (cmd[*next].op == 1)
+            snd_effect_start(s, cmd[*next].ctl, cmd[*next].bank, cmd[*next].song);
+        else
+            snd_effect_stop(s, cmd[*next].ctl);
+    }
+}
+
+/* mute: music channels left out; bit 16: the music, all of it; bit 17: the effects */
 static int16_t *render_exact(unsigned frames, unsigned mute, bool dry)
 {
     int16_t *out = malloc(frames * 2 * sizeof *out);
+    unsigned next = 0;
     if (!out || !snd_song_start(&exact, &banks, parts, nparts, playlist))
         exit(2);
     exact.mute = (uint16_t)mute;
+    exact.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
     exact.no_effect = dry;
-    snd_render(&exact, out, frames);
+    for (unsigned i = 0; i < frames; i++) {
+        if (exact.sample % SND_TIMER_SEQ == SND_TIMER_SEQ - 1)
+            commands(&exact, &next, exact.sample);
+        snd_render(&exact, out + i * 2, 1);
+    }
     return out;
 }
 
+/* Block by block, for the commands to come between them as in the exact player. */
 static int16_t *render_fast(unsigned frames, unsigned rate, unsigned mute, bool dry)
 {
-    int16_t *out = malloc(frames * 2 * sizeof *out);
+    int16_t *out = malloc((frames + SND_FAST_FRAMES) * 2 * sizeof *out);
+    unsigned next = 0, done = 0;
     if (!out || !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate, words))
         exit(2);
     fast.song.mute = (uint16_t)mute;
+    fast.song.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
     fast.song.no_effect = dry;
-    snd_fast_render(&fast, out, frames);
+    while (done < frames) {
+        commands(&fast.song, &next, fast.song.sample);
+        done += block(&fast, out + done * 2);
+    }
     return out;
 }
 
@@ -232,7 +261,10 @@ static void compare_state(unsigned frames, unsigned rate)
     if (!snd_song_start(&exact, &banks, parts, nparts, playlist) ||
         !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate, words))
         exit(2);
+    unsigned next = 0, next_exact = 0;
     while (fast.song.sample < frames) {
+        commands(&fast.song, &next, fast.song.sample);
+        commands(&exact, &next_exact, exact.sample);
         block(&fast, sink);
         while (exact.sample < fast.song.sample)
             snd_render(&exact, one, 1);
@@ -301,7 +333,15 @@ int main(int argc, char **argv)
         p = *e ? e + 1 : e;
     }
     playlist[n] = 0xFF;
-    for (int i = 7; i < argc && nparts < SND_PARTS; i++) {
+    for (int i = 7; i < argc; i++) {
+        if (!strcmp(argv[i], "--cmd") && i + 1 < argc && ncmd < sizeof cmd / sizeof cmd[0]) {
+            sscanf(argv[++i], "%lu:%u,%u,%u,%u", &cmd[ncmd].at, &cmd[ncmd].op, &cmd[ncmd].ctl, &cmd[ncmd].bank,
+                   &cmd[ncmd].song);
+            ncmd++;
+            continue;
+        }
+        if (nparts == SND_PARTS)
+            continue;
         unsigned long off = strtoul(argv[i], NULL, 0);
         parts[nparts].seq = seq + off;
         parts[nparts++].size = seq_size - off;
@@ -342,11 +382,24 @@ int main(int argc, char **argv)
 
     compare_below_8k("below8k mix", wet, frames, wet_fast, fast_frames, rate);
 
+    if (ncmd) {
+        unsigned only = 1u << 16;
+        int16_t *a = render_exact(frames, only, true), *b = render_fast(frames, SND_RATE, only, true);
+        int16_t *c = render_fast(fast_frames, rate, only, true);
+        printf("at44 effects %.1f\n", above_difference(a, b, frames));
+        levels("level effects", a, SND_RATE, c, rate, seconds);
+        compare_bands("bands effects", a, frames, c, fast_frames, rate);
+        compare_below_8k("below8k effects", a, frames, c, fast_frames, rate);
+        free(a);
+        free(b);
+        free(c);
+    }
+
     for (unsigned ch = 0; ch < 16; ch++) {
         char name[32];
         if (!(used >> ch & 1))
             continue;
-        unsigned mute = ~(1u << ch) & 0xFFFF;
+        unsigned mute = (~(1u << ch) & 0xFFFF) | 1u << 17;
         int16_t *a = render_exact(frames, mute, true), *b = render_fast(frames, SND_RATE, mute, true);
         int16_t *c = render_fast(fast_frames, rate, mute, true);
         printf("at44 ch%u %.1f\n", ch, above_difference(a, b, frames));

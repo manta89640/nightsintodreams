@@ -29,6 +29,7 @@ Options and stage names are those of tools/snd_render.py.
 """
 import argparse
 import array
+import bisect
 import math
 import re
 import subprocess
@@ -53,7 +54,8 @@ MASK = [0x0FFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0x0FFF, 0xFFFF, 0xFFFF, 
 SNAP = 441
 
 
-def run_ref(stage, playlist, parts, seconds, wav, log=None, solo=None, dry=False, speed=None, ram=None):
+def run_ref(stage, playlist, parts, seconds, wav, log=None, solo=None, dry=False, speed=None, ram=None, cmds=(),
+            effects_only=False):
     seq = R.PRS / f"{stage}SEQ.BIN"
     cmd = [str(REF), str(R.DRIVER), str(R.PRS / f"{stage}SND.BIN")]
     for off in parts:
@@ -69,11 +71,12 @@ def run_ref(stage, playlist, parts, seconds, wav, log=None, solo=None, dry=False
         cmd += ["--solo", str(solo)]
     if dry:
         cmd += ["--dry"]
+    cmd += R.cmd_args(cmds) + (["--effects-only"] if effects_only else [])
     subprocess.run(cmd, check=True)
 
 
 def notes(path):
-    """Key ons as [time, slot, ch, key, vel, layer, regs, off time, time of the slot's next key on]."""
+    """Key ons as [time, slot, ch, key, vel, layer, regs, off time, time of the slot's next key on, sequence]."""
     out, sounding, last = [], {}, {}
     for line in open(path):
         f = line.split()
@@ -83,7 +86,7 @@ def notes(path):
         if f[1] == "on":
             kv = dict(x.split("=") for x in f[2:])
             n = [t, int(kv["slot"]), int(kv["ch"]), int(kv["key"]), int(kv["vel"]), int(kv["layer"], 16),
-                 [int(x, 16) for x in kv["regs"].split(",")], None, None]
+                 [int(x, 16) for x in kv["regs"].split(",")], None, None, int(kv["seq"])]
             if n[1] in last:
                 last[n[1]][8] = t
             sounding[n[1]] = last[n[1]] = n
@@ -95,22 +98,71 @@ def notes(path):
     return out
 
 
-def port_notes(stage, playlist, parts, seconds, ref_log, wav, log):
+class Steps:
+    """The reference's sequencer interrupts, and the port's sequencer steps they are.
+
+    Both count their steps from the one that plays the music's first note. The port's
+    come every 88 samples; the reference's timer runs late on busy steps, so the two
+    drift apart, by more than a step in 20 s: events between steps are placed by the
+    step they follow."""
+
+    def __init__(self, ref_log, port_log):
+        self.isr, self.sent, self.passes, first = [], [], [], None
+        for line in open(ref_log):
+            f = line.split()
+            if len(f) > 2 and f[1] == "seqs":           # the sequencer interrupt starting
+                self.isr.append((int(f[0]), f[2:]))
+            elif len(f) > 3 and f[1] == "cmd":
+                self.sent.append((int(f[0]), int(f[3])))
+            elif len(f) > 2 and f[1] == "common" and f[2] == "a=418":  # timer A restarted, just before a pitch pass
+                self.passes.append(int(f[0]))
+            elif first is None and len(f) > 3 and f[1] == "on" and f[3] == "seq=0":
+                first = int(f[0])
+        port_first = next(n[0] for n in notes(port_log) if n[9] == 0)
+        self.i0 = max(i for i, (t, _) in enumerate(self.isr) if t <= first)
+        self.k0 = (port_first + 1) // R.SEQ_PERIOD
+        self.times = [t for t, _ in self.isr]
+
+    def port_step(self, i):
+        """The sample the port runs the step of the reference's interrupt i on."""
+        return R.SEQ_PERIOD * (self.k0 + i - self.i0) - 1
+
+    def port_time(self, t):
+        i = bisect.bisect_right(self.times, t) - 1
+        return self.port_step(i) + (t - self.times[i]) if i >= 0 else 0
+
+    def cmds(self, cmds):
+        """The commands for the port, each just before the step of the reference's first
+        interrupt to find it done: its sequence started or stopped."""
+        out = []
+        for (_, c), (t, ctl) in zip(cmds, self.sent):
+            after = range(bisect.bisect_left(self.times, t), len(self.isr))
+            before = self.isr[after[0] - 1][1][ctl] if after and after[0] else None
+            # started: playing another song than before (not that one ending); stopped: not
+            # playing. A stop of a number that isn't playing changes nothing: the next interrupt
+            done = (lambda st: st[0] == "1" and st != before) if c[0] == 1 else (lambda st: st[0] == "0")
+            i = next((i for i in after[:50] if done(self.isr[i][1][ctl])), after[0])
+            # a start plays at that step; a stop lets its notes go as the driver takes it
+            out.append((self.port_step(i) - R.SEQ_PERIOD // 2 if c[0] == 1 else self.port_time(t), c))
+        return out
+
+
+def port_notes(stage, playlist, parts, seconds, ref_log, wav, log, cmds=()):
     """Renders the port (without the effect) with its trace; returns the reference's and the port's notes.
 
     The driver refreshes pitches off a timer whose periods it partly loses (docs/sound.md),
-    so the port is rendered twice: once to find how far behind it the reference is, then
-    with its pitch passes at the reference's own times."""
+    so the port is rendered twice: once to find where its steps fall against the
+    reference's, then with its pitch passes and its sound effect commands placed as the
+    reference's are."""
     ref = notes(ref_log)
     R.render(stage, playlist, parts, wav, seconds, "--dry", "--trace", str(log), quiet=True)
-    _, offset = compare_notes(ref, notes(log), False)
+    steps = Steps(ref_log, log)
     passes = Path(str(log) + ".passes")
     with open(passes, "w") as f:
-        for line in open(ref_log):
-            if " common a=418 " in line:                # the driver restarting timer A, just before a pass
-                f.write(f"{max(0, int(line.split()[0]) - offset)}\n")
+        for t in steps.passes:
+            f.write(f"{max(0, steps.port_time(t))}\n")
     R.render(stage, playlist, parts, wav, seconds, "--dry", "--trace", str(log), "--snap", str(SNAP),
-             "--passes", str(passes), quiet=True)
+             "--passes", str(passes), *R.cmd_args(steps.cmds(cmds) if cmds else ()), quiet=True)
     return ref, notes(log)
 
 
@@ -196,10 +248,10 @@ def compare_notes(ref, port, verbose):
     port = [n for n in port if not is_cut(n)]
     by_key = defaultdict(list)
     for n in port:
-        by_key[(n[2], n[3], n[5])].append(n)
+        by_key[(n[9], n[2], n[3], n[5])].append(n)
     pairs, missing = [], 0
     for n in ref:
-        q = by_key[(n[2], n[3], n[5])]
+        q = by_key[(n[9], n[2], n[3], n[5])]
         if q:
             pairs.append((n, q.pop(0)))
         else:

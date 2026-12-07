@@ -16,8 +16,12 @@
  *     --ram FILE          sound RAM from 0xA000 as it is when the song starts: the
  *                         *SND file with the sequences in place
  *     --snap N            also log every slot's registers and envelope phase every N samples
+ *     --cmd T:B0,B1,..    a host command, sent T samples after the song's start, as the
+ *                         game sends them: B0 the command, B1.. its parameters (repeatable;
+ *                         in time order). 1,ctl,bank,song: sequence start; 2,ctl: stop
  *     --solo N            only sequence channel N is heard
  *     --dry               nothing is sent to the DSP (no reverb)
+ *     --effects-only      only what sequences other than the music's play is heard
  *     --cpu-speed N       the 68000 runs N times as fast as the Saturn's. The real
  *                         one takes about 24 samples to set a note up and can
  *                         spend more than a timer period in its sequencer
@@ -54,7 +58,7 @@ static void SCSP_SoundIntChanged(SS_SCSP *, unsigned level)
 
 static FILE *evlog;
 static int solo = -1;
-static bool dry;
+static bool dry, effects_only;
 static bool log_timers;        /* also log the driver's timer reloads */
 static int snap;                /* samples between "snap" lines in the log, 0: none */
 static int32 sample_cycles = 256;   /* 68000 cycles (at its 11.2896 MHz) per SCSP sample */
@@ -103,6 +107,25 @@ static void log_slot_write(uint32 A, unsigned kyonex)
         fprintf(evlog, "%lld w %u %u %04x\n", (long long)(now - t0), slot, r, SCSP.SlotRegs[slot][r] | kyonex);
 }
 
+/* At the start of each sequencer interrupt: which sequence control numbers are
+ * playing, and the song each has, from their blocks (96 bytes each from the
+ * address at 0x450, + 0x2100): byte 0 bit 7 playing, +16 the song. */
+static void log_sequences(void)
+{
+    uint32_t base = ram32(0x450) + 0x2100;
+    fprintf(evlog, "%lld seqs", (long long)(now - t0));
+    for (unsigned n = 0; n < 8; n++) {
+        uint32_t b = base + n * 0x60;
+        fprintf(evlog, " %x:%05x", ram8(b) >> 7, ram32(b + 16) & 0xFFFFF);
+    }
+    /* the slot queue (0x88C0, from tail 0x8822 and head 0x8820), free count 0x882A */
+    unsigned tail = (ram8(0x8823) & 0x3E) / 2, freec = ram8(0x882B);
+    fprintf(evlog, " q");
+    for (unsigned i = 0; i < 32; i++)
+        fprintf(evlog, "%s%u", i == 32 - freec ? "|" : ",", ((ram8(0x88C0 + ((tail + i) & 31) * 2) << 8 | ram8(0x88C1 + ((tail + i) & 31) * 2)) >> 6) & 31);
+    fprintf(evlog, "\n");
+}
+
 static bool is_slot_reg(uint32 A)
 {
     return (A & 0x1FFFFF) >= 0x100000 && (A & 0x1FFFFF) < 0x100400;
@@ -114,7 +137,7 @@ static void run_scsp(void)
         auto *s = &SCSP.Slots[i];
         if (dry)
             s->ToDSPLevel = 0;
-        if (solo >= 0 && slot_channel(i) != solo) {
+        if ((solo >= 0 && slot_channel(i) != solo) || (effects_only && slot_sequence(i) == 0)) {
             s->DirectVolume[0] = s->DirectVolume[1] = 0;
             s->ToDSPLevel = 0;
         }
@@ -203,6 +226,8 @@ template<typename T> static void bus_write(uint32 A, T V)
     CPU.timestamp += 2;
     if (is_slot_reg(A))
         log_slot_write(A, ((A >> 1) & 15) == 0 && (sizeof(T) == 2 ? V & 0x1000 : !(A & 1) && (V & 0x10)) ? 0x1000 : 0);
+    if (evlog && (A & 0x1FFFFF) == 0x10041A)
+        log_sequences();
     if (evlog && (A & 0x1FFFFF) >= 0x100400 && (A & 0x1FFFFF) < 0x100430 && (log_timers || ((A & 0xFFC) != 0x418 && (A & 0xFFE) != 0x422)))
         fprintf(evlog, "%lld common a=%03x v=%0*x\n", (long long)(now - t0), A & 0xFFF, (int)sizeof(T) * 2, (unsigned)V);
 }
@@ -265,26 +290,30 @@ static std::vector<uint8_t> read_file(const char *path)
 }
 
 /* A host command: 16-byte blocks at 0x700, the command in byte 0 and its
- * parameters from byte 2; the driver clears the command when it has run it. */
-static void command(std::initializer_list<int> bytes)
+ * parameters from byte 2; the driver clears the command when it has run it.
+ * The game clears the first four bytes of a block and writes those it sends. */
+static void send(const std::vector<int> &bytes)
 {
     static unsigned next;
     for (int tries = 0; ram8(0x700 + next * 16) != 0; tries++) {
-        run_samples(735);
-        if (tries > 600) {
+        run_samples(1);
+        if (tries > 441000) {
             fprintf(stderr, "snd_ref: the driver isn't taking commands\n");
             exit(1);
         }
     }
     uint32_t a = 0x700 + next * 16;
-    unsigned i = 0;
-    for (int b : bytes) {
-        if (i)
-            poke(a + 1 + i, (uint8_t)b);
-        i++;
-    }
-    poke(a, (uint8_t)*bytes.begin());
+    for (unsigned i = 1; i < 4; i++)
+        poke(a + i, 0);
+    for (unsigned i = 1; i < bytes.size(); i++)
+        poke(a + 1 + i, (uint8_t)bytes[i]);
+    poke(a, (uint8_t)bytes[0]);
     next = (next + 1) & 7;
+}
+
+static void command(std::initializer_list<int> bytes)
+{
+    send(std::vector<int>(bytes));
     run_samples(735);               /* the game sends them a frame apart at best */
 }
 
@@ -317,6 +346,7 @@ int main(int argc, char **argv)
     }
     std::vector<std::pair<std::string, uint32_t>> seqs;
     std::vector<int> chain;
+    std::vector<std::pair<int64_t, std::vector<int>>> cmds;
     double seconds = 60;
     const char *wav = NULL, *log_path = NULL, *ram_path = NULL;
     for (int i = 3; i < argc; i++) {
@@ -344,12 +374,24 @@ int main(int argc, char **argv)
             solo = atoi(v), i++;
         } else if (a == "--dry") {
             dry = true;
+        } else if (a == "--effects-only") {
+            effects_only = true;
         } else if (a == "--ram") {
             ram_path = v, i++;
         } else if (a == "--snap") {
             snap = atoi(v), i++;
         } else if (a == "--cpu-speed") {
             sample_cycles = 256 * atoi(v), i++;
+        } else if (a == "--cmd") {
+            std::vector<int> bytes;
+            char *e;
+            int64_t at = strtoll(v, &e, 0);
+            for (const char *p = *e ? e + 1 : e; *p;) {
+                bytes.push_back((int)strtol(p, &e, 0));
+                p = *e ? e + 1 : e;
+            }
+            cmds.push_back({ at, bytes });
+            i++;
         } else if (a == "--timers") {
             log_timers = true;
         } else {
@@ -440,6 +482,13 @@ int main(int argc, char **argv)
             fprintf(evlog, "%04x%s", SCSP.SlotRegs[i][r], r < 11 ? "," : "\n");
     }
     command({ 0x01, 0, 0, 0, 0 });          /* sequence start */
+    for (auto &c : cmds) {
+        if (c.first > now - t0)
+            run_samples(c.first - (now - t0));
+        if (evlog)
+            fprintf(evlog, "%lld cmd %d %d\n", (long long)(now - t0), c.second[0], c.second.size() > 1 ? c.second[1] : 0);
+        send(c.second);
+    }
     run_samples((int64_t)(seconds * 44100) - (now - t0));
 
     if (wav)

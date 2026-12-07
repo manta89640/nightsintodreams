@@ -1,4 +1,4 @@
-# Sound data (`*SND`, `*SEQ`) and the music player
+# Sound data (`*SND`, `*SEQ`), the music player and the sound effects
 
 The Saturn plays sound on the SCSP under Sega's 68000 sound driver (`SDDRVS.TSK`, a build
 tagged `Ver-3.1 NIGHTS`, June 1996). The port doesn't run the driver: `port/common/snd.c` is a
@@ -69,8 +69,9 @@ every part of a stage has the same tempo. In playlist mode the driver reads the 
 | 4 | `0x80` (loaded) |
 | 5–7 | size |
 
-In every stage, tone banks 1–3 with sequence banks 1–3 are the same common sound effects; tone
-bank 0 is the stage's music, DSP program 0 its reverb.
+Tone banks 1–3 with sequence banks 1–3 are the sound effects: banks 1 and 2 are the same in
+every stage (74 and 2 songs), bank 3 is the stage's own (14 to 23 songs). Tone bank 0 is the
+stage's music, DSP program 0 its reverb.
 
 ## Tone bank
 
@@ -268,8 +269,10 @@ playlist; `snd_render` produces 44.1 kHz stereo. It is integer-only once started
     python3 tools/snd_render.py ALPS --fast         # by the fast renderer, as the DSi plays it -> ALPS_fast.wav
     python3 tools/snd_render.py ALPS --fast --rate 21818    # the same at another output rate
 
-Only the music is played (sequence control number 0). Sound effects are ordinary sequences on
-the other control numbers and would run on the same slots.
+    python3 tools/snd_render.py ALPS --effects       # every sound effect of the stage over the song
+    python3 tools/snd_render.py ALPS --effects-only  # the same, without the music
+
+`snd_effect_start` and `snd_effect_stop` play [the sound effects](#sound-effects).
 
 ### Cost
 
@@ -287,6 +290,78 @@ reading samples on average, because release tails ring down to -90 dB; 92 DSP st
 
 Measured on the DSi build in melonDS, a second of ALPS takes it 11.3 s. So this is the
 reference player for the port, and the DSi plays the fast renderer.
+
+## Sound effects
+
+The game asks for an effect with `snd_seq_start(ctl, bank, song)` (`0x0600E4C4`) and ends
+one with `snd_seq_stop(ctl)` (`0x0600E4F6`). Each queues a 16-byte host command for the
+68000: command 1 (sequence start) with the sequence control number, the sequence bank and the
+song, and a priority byte of 0; command 2 (stop) with the number. Sound is off when GBR+0x6B
+is negative, and then starts are dropped (stops aren't). The game keeps number 0 for the music;
+the player's sounds use 1 (most), 3 (NiGHTS' dash in another form), 4 and 5; the stage's
+objects use the others.
+
+The driver keeps eight sequence controls (96 bytes each), each playing one sequence with its
+own 16 channels (0x200 bytes each from 0x7000). What the port does, from `SDDRVS.TSK`:
+
+- **Start** (`0x1B7E`, `0x4DC0`): the song from the first area map entry for the sequence bank
+  (`0x22CC`); a number that is playing is stopped first. Its channels keep what the last
+  sequence on the number set them to (all start on tone bank 0 when the map loads, `0x3DAE`):
+  every effect begins by selecting its tone bank, which also resets program, volume and bend.
+  The first event is read at once and played at the next sequencer step.
+- **Stop** (`0x5844`, `0x4F66`): the notes waiting for their note offs get them at once.
+- **Tempo**: unlike the music's, an effect's tempo events are followed: each lasts its count
+  of ticks, then the next is read, and after the last the loop's first (header word +6), if the
+  song has a loop (`0x50D8`, `0x5A5C`). The first loop mark marks the loop, every later one
+  goes back to it (`0x5D66`). At the end of its track a sequence waits for its notes to end.
+- **Slots**: all eight share the 32 slots and the queue. The priority byte isn't used: a note
+  takes a free slot or the longest-held one, the music's or an effect's, so effects take the
+  music's slots and the music takes them back. A key struck again on a channel keeps its slots
+  only within its own sequence. The 32 note offs waiting are shared too; with none free a note
+  is never let go and its sequence never ends.
+- **Controllers** act on their own sequence's notes (volume, modulation, sustain). The pan bug
+  (see [Pan](#pan)) compares a slot's block with the sequence's block plus the channel's, so it
+  takes channel 0's notes of any sequence.
+- **Pitch envelopes** (layer byte +2 bit 7; effects only): a 10-byte table from the bank's
+  word +4: a delay, a starting level, three rate and level pairs and a release pair. Levels go
+  through the driver's table at `0x4900` (signed, 8.8 semitones), rates are squares (`0x46CA`);
+  the pitch pass moves the level by the rate until it reaches the next level (`0x15AC`). A rate
+  of 0 skips its pair, or, if its level isn't 0, takes the level as the rate and the next byte
+  as the level. The release pair is set up and never moved through: the pass leaves notes that
+  have been let go alone.
+- **A queue slip** (`0x3A2E`): setting a layer with software vibrato up reuses the register
+  that holds the driver's place in the slot queue, so the note's next layer takes the queue's
+  second entry from the start of its array, whatever slot that holds. The music never has a
+  layer after one with vibrato; some effects do.
+- While a slot is set up for its next note, its new address's high bits meet its old one's low
+  bits for a sample or two, and it can read from anywhere in sound RAM: the DSP's delay memory
+  (the player reads its own) or the driver's (its code, from `SDDRVS.TSK`; its work areas, which
+  change as it runs, read as 0).
+
+The port's game code calls `sfx_play` and `sfx_stop` (`port/common/sfx.h`), with the game's
+arguments, where the game calls the two; the platform routes them (`sfx_route`) to its player.
+
+| Game call | Where | Port |
+|---|---|---|
+| `0x060235E0`, `0x0602363A`, `0x06023668`, `0x06023694` | the child's jump (by form; Rubber's) | `child_jump` |
+| `0x06023764`, `0x06023790`, `0x060237C2` | a held jump's bounce on landing (stage 12's `0x060237EC` isn't ported) | `child_land` |
+| `0x060241D2` | NiGHTS' dash | `flight_dash_step` |
+| `0x0602427E`, `0x0602429C`, `0x06024374`, `0x06024394` | its end | `flight_dash_stop`, `flight_triggers` |
+| `0x06024B96` | the L+R loop | `flight_triggers` |
+| `0x06032520` | the dream's opening stops number 2 | `opening_handler` |
+| `0x06033370` | the Ideya closing in (the first one's object) | `ideya_handler` |
+| `0x0603E486` | dualizing at the Ideya Palace | `palace_handler` |
+
+The other call sites (about 170) are in game code the port doesn't have: the child's
+footsteps by surface (`func_06025A4C` and after), the stage's objects, menus.
+`tests/test_sfx_port.py` plays each normal stage's demo in the game (tools/sh2sys) and in the
+port and holds the calls from these sites to the port's, tick for tick, over the ticks the
+port is exact for (`tests/test_game_port.py`).
+
+Not ported: the driver's sequence volume and fade (command 5, `snd_seq_volume`), its level
+offset (command 0x18, `snd_seq_level`), transpose and detune (0x16, 0x17), pause and continue
+(3, 4) and stop all (6). The game uses them for the music's fades, the pause menu and
+leaving a stage.
 
 ## The fast renderer
 
@@ -326,7 +401,8 @@ What it does differently from the exact player, and so from the Saturn:
 | Pitch refresh | The driver's pitch pass is made at the start of the sequencer period it falls in, up to 2 ms early. An LFO moves pitch and level once a block. |
 | FM | The SCSP places the second of the two samples an FM slot reads by the *next* slot's fraction; that is left out. Between samples at the output rate it is a straight line, which at 32728 Hz takes up to 1.5 dB off an FM sound above 4 kHz. |
 | Releases | A released note fades out over one block once it adds less than -48 dB of full scale to the mix; the SCSP lets it ring to -90 dB. |
-| Effect | The delay memory holds 16-bit words, not the DSP's 16-bit floats. The filter chains on DSP inputs 1-4, which no music voice sends to, are not there. |
+| Effect | The delay memory holds 16-bit words, not the DSP's 16-bit floats. DSP inputs 1-4, which some sound effects send to, go through filter chains whose coefficients are all 0 in every stage's program: an impulse on each finds what reaches the outputs, and a voice sending there adds that to its direct level, a sample or two early (`find_through`). |
+| Sound effects | Their pitch envelopes and bends move the pitch at every pitch pass, which this makes at the start of its period: the phase of a sweep drifts from the exact player's, which a sample-against-sample comparison shows and the level doesn't. A decay is an envelope step or two out on 0.1% of the slots' states (not found why). |
 | Time | Everything sounds one SCSP sample (23 us) late: FM needs the sample after to be brought to the output rate. |
 | Not done | As the exact player: reverse and alternating loops. Noise, slots whose loop registers are out of order (the pan bug above writes one) and FM reads that leave the file go through a slow loop that follows the SCSP's rules. |
 
@@ -352,6 +428,11 @@ the percussion in ALPS and FORE is FM driven far into noise, where any differenc
 matches in level and spectrum rather than in waveform. A channel alone also shows the two
 things a mix hides: one FM channel of ALPS is 1 dB down (the fade takes the end of its long
 releases, the straight line some of its top), and the FM lead loses 1.5 dB between 4 and 12 kHz.
+
+With every sound effect of the stage played over the song (one each 150 ms, the test's
+script), the level at 32728 Hz in 100 ms windows is within 0.01 dB at the median and -0.38 to
++0.14 dB from the 5th to the 95th percentile, of the mix and of the effects alone, and what the
+effect DSP adds within 0.01 dB, in every stage.
 
 ### Cost on the DSi
 
@@ -379,18 +460,30 @@ for the fast memory, so the mixing loops and the buffers they work in are in ITC
 (`SND_FAST_CODE`, `SND_FAST_WORK`), which took a sixth off. A real DSi's caches will count
 differently; that has not been measured.
 
+Sound effects add what their voices cost, and many are FM, which goes at the SCSP's rate. With
+the test's script, an effect every 150 ms on all seven numbers (far more than a stage plays:
+its demo has one or two a second), the mean is 554 to 665 ms a second at 32728 Hz and the
+busiest second 810 to 1044 ms: 4 to 6 FM slots more on average. That much the DSi can't play
+at that rate.
+
 The renderer's output on the DSi is the host's: the boot check prints a sum of the samples of
-each song's first 8 s, and `tools/snd_render.py <stage> --fast --seconds 8` prints the same.
+each song's first 8 s, with and without the effects, and `tools/snd_render.py <stage> --fast
+--seconds 8` (with `--effects`) prints the same.
 
 ### On the DSi
 
 `port/dsi/music.c` plays it through two of the DS's 16 sound channels, hard left and hard
 right, each looping over a buffer of 16384 frames at the mixer's own rate, 32728 Hz, at which
-a channel is played sample for sample. Once a frame `music_frame` renders up to an eighth of
-a second ahead of the channels. The hardware doesn't say where they are, but they run off the
-clock the system tick does, 16 ticks to a frame, so it counts. A frame longer than that eighth
-of a second is heard as a skip; the landscape viewer, which plays its stage's song, stops the
-music while it loads another stage.
+a channel is played sample for sample. Once a frame `music_frame` renders ahead of the
+channels: twice the longest of the last four frames, from a thirtieth to an eighth of a second.
+The hardware doesn't say where they are, but they run off the clock the system tick does, 16
+ticks to a frame, so it counts. A frame longer than what is rendered ahead is heard as a skip;
+the landscape viewer, which plays its stage's song, stops the music while it loads another
+stage.
+
+While a song plays, `sfx_play` and `sfx_stop` go to the same renderer (`snd_effect_start`), so
+an effect is heard once what is rendered ahead has played: 33 ms in the boot check's frames,
+more in slower ones. The Saturn's is about a frame.
 
 ## Checking
 
@@ -405,8 +498,18 @@ output and logs every slot register write.
     python3 tests/test_snd.py               # also part of make test
     python3 tests/test_snd_fast.py          # the fast renderer against the player; needs no reference
 
+The reference takes driver commands at given samples (`--cmd`), and logs each sequencer
+interrupt with the sequences playing and the slot queue. Every check runs twice for each
+stage: with the song alone, and with every sound effect of the stage started over it
+(`effect_script` in `tools/snd_render.py`). The port's commands are placed by the reference's
+sequencer interrupts rather than by time (a start at the step after the one the driver took it
+at; a stop where it took it), and so are its pitch passes: the reference's timer runs late on
+busy steps, and the two drift apart by more than a step in 20 s.
+
 - **replay** (`tests/snd/replay.c`): the driver's register writes are fed to the player's SCSP,
-  whose output must equal the reference's sample for sample, DSP included.
+  whose output must equal the reference's sample for sample, DSP included. A slot that reads
+  the driver's work areas while it is set up again (above) can't be followed: the five seconds
+  after are counted apart.
 - **notes** and **state**: the reference's 68000 is run 8 times as fast as the Saturn's, which
   removes the lateness described under [Timing](#timing). Every key on of the two is paired;
   slots and the twelve slot registers must agree, at key on and every 10 ms after.

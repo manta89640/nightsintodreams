@@ -14,6 +14,10 @@ for each stage's song against the real driver on an emulated SCSP:
   notes    the player's own notes must pair with the driver's one for one, on the
            same slots, with no slot register differing for 30 ms or more (the
            pitch, which follows a timer, may on under 1% of notes, by under 50 cents)
+  effects  the same two with every sound effect of the stage started over the music,
+           one every 150 ms on control numbers 1-7 in turn, every fourth stopped
+           (tools/snd_render.py effect_script): the effects' notes, and the music's
+           that they take slots from, must pair the same way
 """
 import subprocess
 import sys
@@ -49,25 +53,33 @@ def against_reference(tmp: Path, replay: Path) -> bool:
         if not seq.exists():
             continue
         playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
-        # at the Saturn's own speed, with the effect: what the SCSP makes of the driver's writes
-        C.run_ref(stage, playlist, parts, SECONDS, tmp / "ref.wav", tmp / "ref.log", speed=1, ram=tmp / "ram.bin")
-        ok &= run(f"replay {stage}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp"])
-        # with a fast 68000: what the driver means to write, against what the player writes
-        C.run_ref(stage, playlist, parts, SECONDS, None, tmp / "ref.log", dry=True)
-        ref_notes, own_notes = C.port_notes(stage, playlist, parts, SECONDS, tmp / "ref.log", tmp / "port.wav",
-                                            tmp / "port.log")
-        n, _ = C.compare_notes(ref_notes, own_notes, False)
-        st = C.compare_state(C.snaps(tmp / "ref.log"), C.snaps(tmp / "port.log"), False)
-        lasting = sum(c for reg, c in st["by_reg"].items() if reg != 8)
-        pitch = st["by_reg"].get(8, 0)
-        # a note that starts within a few samples of a pitch pass can have its vibrato a pass out
-        good = (n["missing"] == 0 and n["extra"] == 0 and n["slots"] == 0 and lasting == 0 and n["jitter"] < 441
-                and pitch * 100 <= n["paired"] and st["cents"] < 50)
-        print(f"test_snd: notes {stage}: {'OK' if good else 'FAIL'} ({n['paired']} of {n['ref']} paired, "
-              f"{n['slots']} on another slot, {lasting} lasting register differences, {pitch} of pitch "
-              f"(at most {st['cents']:.1f} cents), {n['jitter']} samples off at most)")
-        ok &= good
+        ok &= check_stage(tmp, replay, stage, playlist, parts, ())
+        ok &= check_stage(tmp, replay, stage, playlist, parts, R.effect_script(stage))
     return ok
+
+
+def check_stage(tmp: Path, replay: Path, stage: str, playlist, parts, cmds) -> bool:
+    name = f"{stage} with effects" if cmds else stage
+    # at the Saturn's own speed, with the effect: what the SCSP makes of the driver's writes
+    C.run_ref(stage, playlist, parts, SECONDS, tmp / "ref.wav", tmp / "ref.log", speed=1, ram=tmp / "ram.bin",
+              cmds=cmds)
+    ok = run(f"replay {name}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp", R.DRIVER])
+    # with a fast 68000: what the driver means to write, against what the player writes
+    C.run_ref(stage, playlist, parts, SECONDS, None, tmp / "ref.log", dry=True, cmds=cmds)
+    ref_notes, own_notes = C.port_notes(stage, playlist, parts, SECONDS, tmp / "ref.log", tmp / "port.wav",
+                                        tmp / "port.log", cmds)
+    n, _ = C.compare_notes(ref_notes, own_notes, False)
+    st = C.compare_state(C.snaps(tmp / "ref.log"), C.snaps(tmp / "port.log"), False)
+    lasting = sum(c for reg, c in st["by_reg"].items() if reg != 8)
+    pitch = st["by_reg"].get(8, 0)
+    # a note that starts within a few samples of a pitch pass can have its vibrato a pass out
+    good = (n["missing"] == 0 and n["extra"] == 0 and n["slots"] == 0 and lasting == 0 and n["jitter"] < 441
+            and pitch * 100 <= n["paired"] and st["cents"] < 50)
+    effects = f", {sum(1 for x in ref_notes if x[9])} of them effects'" if cmds else ""
+    print(f"test_snd: notes {name}: {'OK' if good else 'FAIL'} ({n['paired']} of {n['ref']} paired{effects}, "
+          f"{n['slots']} on another slot, {lasting} lasting register differences, {pitch} of pitch "
+          f"(at most {st['cents']:.1f} cents), {n['jitter']} samples off at most)")
+    return ok and good
 
 
 def main() -> int:

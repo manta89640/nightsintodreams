@@ -25,4 +25,16 @@ bool snd_stage_start(const struct snd_stage *st, struct snd_song *song);
 /* The same for the fast renderer, at `rate` frames a second. */
 bool snd_stage_start_fast(const struct snd_stage *st, struct snd_fast *fast, unsigned rate);
 
+/* A sound effect command, at sample `at` (of SND_RATE): op 1 starts bank:song
+ * on control number ctl, op 2 stops ctl. */
+struct snd_command {
+    uint32_t at;
+    uint8_t op, ctl, bank, song;
+};
+
+/* Every sound effect of the stage, one each 150 ms from 1 s on, each on the
+ * next of control numbers 1-7 and every fourth stopped 70 ms in: what tools/
+ * snd_render.py effect_script plays, for checks. Returns how many, at most max. */
+unsigned snd_stage_effect_script(const struct snd_stage *st, struct snd_command *cmd, unsigned max);
+
 #endif

@@ -132,6 +132,7 @@ test: | $(AS)
 	$(PYTHON) tests/test_terrain_port.py
 	$(PYTHON) tests/test_model_port.py
 	$(PYTHON) tests/test_game_port.py
+	$(PYTHON) tests/test_sfx_port.py
 	$(PYTHON) tests/test_sky_port.py
 
 # Readable C kept beside dialect units (<unit>.ref.c): compile it with SHC and

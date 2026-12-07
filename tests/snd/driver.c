@@ -1,5 +1,6 @@
 /* Driver logic check for port/common/snd.c (run by tests/test_snd.py), on a made-up
- * sound file: two parts on a playlist, a plain voice and a two-layer FM voice.
+ * sound file: two parts on a playlist, a plain voice and a two-layer FM voice, and
+ * a sound effect in sequence bank 1 started and stopped over the music.
  * Checks what the 68000 driver would have done with it: the order of the parts,
  * when notes key on and off, which slots they get, and the level, pan and FM
  * registers it computes. */
@@ -16,6 +17,7 @@ static void w32(uint8_t *p, unsigned long v) { w16(p, (unsigned)(v >> 16)); w16(
 
 #define BANK 0x100          /* in the file; sound RAM 0xA100 */
 #define WAVE 0x400          /* from the bank */
+#define EFFECTS 0x3000      /* sequence bank 1, in the file */
 
 /* A layer: 16-bit looped sample, instant attack, no decay, release rate 31. */
 static void layer(uint8_t *l, unsigned flags, unsigned tl, unsigned mod, unsigned send, unsigned from)
@@ -41,7 +43,9 @@ static void make_snd(void)
     uint8_t *b = snd + BANK;
     w32(snd, SND_RAM_SND + BANK);
     w32(snd + 4, 0x80000000ul | 0x1000);
-    w16(snd + 8, 0xFFFF);
+    w32(snd + 8, (unsigned long)(0x11u << 24) | (SND_RAM_SND + EFFECTS));
+    w32(snd + 12, 0x80000000ul | 0x100);
+    w16(snd + 16, 0xFFFF);
     w16(b, 12);             /* mixer table: two voices before it */
     w16(b + 2, 30);         /* velocity table */
     w16(b + 4, 40);
@@ -96,6 +100,47 @@ static void on_key(const struct snd_song *s, unsigned n, bool on)
 }
 
 static int failed;
+static void check(const char *what, long got, long want);
+
+/* Sequence bank 1: one song, tone bank 0's voice 0 on channel 0, key 72 held for
+ * 200 ticks. Started over the music on control number 1, it takes the slot at the
+ * head of the free ones; starting it again lets the first note go; a stop keys
+ * its note off at once. */
+static void check_effects(const struct snd_banks *banks, const struct snd_part *parts, const uint8_t *playlist)
+{
+    static const uint8_t track[] = { 0xB0, 32, 0, 0, 0xC0, 0, 0, 0x00, 72, 100, 200, 0, 0x83 };
+    static struct snd_song s;
+    make_seq(snd + EFFECTS, track, sizeof track);
+    snd_trace = NULL;
+    snd_song_start(&s, banks, parts, 2, playlist);
+    short out[2];
+    while (s.sample < SND_RATE)
+        snd_render(&s, out, 1);
+    unsigned head = s.queue[s.q_head], free_before = s.q_free;
+    check("no such number", snd_effect_start(&s, 0, 1, 0) || snd_effect_start(&s, 8, 1, 0), false);
+    check("no such bank", snd_effect_start(&s, 1, 2, 0), false);
+    check("no such song", snd_effect_start(&s, 1, 1, 1), false);
+    check("effect starts", snd_effect_start(&s, 1, 1, 0), true);
+    check("nothing before the next step", s.slot[head].kyonb, false);
+    while (s.timer_seq != SND_TIMER_SEQ)
+        snd_render(&s, out, 1);
+    check("effect keyed on at the next step", s.slot[head].kyonb && s.slot[head].seq == 1, true);
+    check("on the free slot at the head", s.slot[head].key, 72);
+    check("one slot more held", (long)free_before - s.q_free, 1);
+    snd_effect_start(&s, 1, 1, 0);
+    check("restarting lets it go", s.slot[head].held, false);
+    do
+        snd_render(&s, out, 1);
+    while (s.timer_seq != SND_TIMER_SEQ);
+    unsigned again = 32;
+    for (unsigned n = 0; n < SND_SLOTS; n++)
+        if (s.slot[n].held && s.slot[n].seq == 1)
+            again = n;
+    check("restarted note", again < 32 && s.slot[again].kyonb, true);
+    snd_effect_stop(&s, 1);
+    check("stop keys it off", again < 32 && !s.slot[again].kyonb && !s.slot[again].held, true);
+    check("and frees its number", s.seq[1].on, false);
+}
 
 static void check(const char *what, long got, long want)
 {
@@ -140,7 +185,7 @@ int main(void)
     snd_trace = on_key;
     check("area map", snd_banks_parse(&banks, snd, sizeof snd), true);
     check("song starts", snd_song_start(&s, &banks, parts, 2, playlist), true);
-    check("ticks per timer period, 24.8", (long)s.rate, 512000 / (500000 / 480));
+    check("ticks per timer period, 24.8", (long)s.seq[0].rate, 512000 / (500000 / 480));
 
     int peak = 0;
     for (now = 0; now < 3 * SND_RATE; now++) {
@@ -215,6 +260,7 @@ int main(void)
     check("time across the loop mark", (long)(on[6]->at - on[5]->at), 188 * 88);
     check("part 1 at full velocity", on[5]->reg[6] & 0xFF, 255 - ((((128 * 240 - 1) >> 8) + 1) * 101 - 1) / 64);
 
-    printf("%u key ons checked, %d failures\n", found < 8 ? found : 8, failed);
+    check_effects(&banks, parts, playlist);
+    printf("%u key ons and a sound effect checked, %d failures\n", found < 8 ? found : 8, failed);
     return failed != 0;
 }

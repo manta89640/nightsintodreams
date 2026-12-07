@@ -1,0 +1,23 @@
+#include "sfx.h"
+
+#include <stddef.h>
+
+static struct sfx_sink route;
+
+void sfx_route(const struct sfx_sink *sink)
+{
+    static const struct sfx_sink none;
+    route = sink ? *sink : none;
+}
+
+void sfx_play(unsigned ctl, unsigned bank, unsigned song)
+{
+    if (route.play)
+        route.play(route.user, ctl, bank, song);
+}
+
+void sfx_stop(unsigned ctl)
+{
+    if (route.stop)
+        route.stop(route.user, ctl);
+}

@@ -64,8 +64,10 @@ static bool load_main_program(void)
  * (port/common/snd.c), which the DSi can't afford, then the fast renderer on
  * every stage's song at the DS mixer's rate and at two thirds of it (MUSIC_TIMER
  * 512 and 768), as milliseconds of ARM9 per second of music: the mean, and the
- * busiest second. The sum is of the samples at the first rate, and is what
- * tools/snd_render.py --fast prints for the same sound. */
+ * busiest second; then at the first rate with every sound effect of the stage
+ * played over the song (snd_stage_effect_script). The sums are of the samples
+ * of the first and the last, and are what tools/snd_render.py --fast (with
+ * --effects) prints for the same sound. */
 static bool sound_check(void)
 {
     static const char *const stems[] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
@@ -73,6 +75,7 @@ static bool sound_check(void)
     static struct snd_stage stage;
     static struct snd_fast fast;
     static int16_t buf[2 * 1024];
+    static struct snd_command cmd[256];
     enum { SECONDS = 8 };
 
     if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &fast.song)) {
@@ -85,25 +88,37 @@ static bool sound_check(void)
     plat_log("\nSound: 1 s of ALPS takes\n%lu ms played exactly\n", (unsigned long)((plat_time_us() - t0) / 1000));
     snd_stage_free(&stage);
 
-    plat_log("Fast: ms per second, mean and\nworst of %u s, at %u, %u Hz\n", SECONDS, rates[0], rates[1]);
+    plat_log("Fast: ms per second, mean and\nworst of %u s, at %u, %u Hz,\nat %u with effects\n", SECONDS,
+             rates[0], rates[1], rates[0]);
     for (unsigned i = 0; i < sizeof stems / sizeof stems[0]; i++) {
-        uint32_t sum = 0;
+        uint32_t sum[2] = { 0, 0 };
         if (!snd_stage_load(&stage, stems[i], 0))
             return false;
+        unsigned ncmd = snd_stage_effect_script(&stage, cmd, sizeof cmd / sizeof cmd[0]);
         plat_log("%-4s", stems[i]);
-        for (unsigned r = 0; r < 2; r++) {
-            uint32_t total = 0, worst = 0;
-            if (!snd_stage_start_fast(&stage, &fast, rates[r]))
+        for (unsigned r = 0; r < 3; r++) {
+            uint32_t total = 0, worst = 0, rate = rates[r == 2 ? 0 : r];
+            unsigned next = r == 2 ? 0 : ncmd;
+            if (!snd_stage_start_fast(&stage, &fast, rate))
                 return false;
             for (unsigned sec = 0; sec < SECONDS; sec++) {
                 uint32_t us = 0;
-                for (unsigned done = 0; done < rates[r]; done += 1024) {
-                    unsigned n = rates[r] - done < 1024 ? rates[r] - done : 1024;
+                for (unsigned done = 0; done < rate;) {
+                    uint32_t at = sec * rate + done, n = rate - done < 1024 ? rate - done : 1024;
+                    for (; next < ncmd && (uint64_t)cmd[next].at * rate / SND_RATE <= at; next++) {
+                        if (cmd[next].op == 1)
+                            snd_effect_start(&fast.song, cmd[next].ctl, cmd[next].bank, cmd[next].song);
+                        else
+                            snd_effect_stop(&fast.song, cmd[next].ctl);
+                    }
+                    if (next < ncmd && (uint64_t)cmd[next].at * rate / SND_RATE - at < n)
+                        n = (uint32_t)((uint64_t)cmd[next].at * rate / SND_RATE - at);
                     t0 = plat_time_us();
                     snd_fast_render(&fast, buf, n);
                     us += (uint32_t)(plat_time_us() - t0);
-                    for (unsigned k = 0; k < n * 2 && !r; k++)
-                        sum = sum * 31 + (uint16_t)buf[k];
+                    for (unsigned k = 0; k < n * 2 && r != 1; k++)
+                        sum[r / 2] = sum[r / 2] * 31 + (uint16_t)buf[k];
+                    done += n;
                 }
                 total += us;
                 if (us > worst)
@@ -111,7 +126,7 @@ static bool sound_check(void)
             }
             plat_log(" %3lu %3lu", (unsigned long)(total / SECONDS / 1000), (unsigned long)(worst / 1000));
         }
-        plat_log(" %08lx\n", (unsigned long)sum);
+        plat_log("\n     %08lx %08lx\n", (unsigned long)sum[0], (unsigned long)sum[1]);
         snd_stage_free(&stage);
     }
     return true;
@@ -135,8 +150,8 @@ static bool music_check(void)
             worst = st.render_us;
     }
     bool sounding = music_sounding();
-    plat_log("Music: ALPS on two channels,\n%s; %u us a frame,\n%u at most, %u skips\n",
-             sounding ? "playing" : "NOT PLAYING", total / FRAMES, worst, st.skips);
+    plat_log("Music: ALPS on two channels,\n%s; %u us a frame,\n%u at most, %u skips,\n%u ms ahead\n",
+             sounding ? "playing" : "NOT PLAYING", total / FRAMES, worst, st.skips, st.ahead * 1000 / MUSIC_RATE);
     music_stop();
     return sounding && !st.skips;
 }
