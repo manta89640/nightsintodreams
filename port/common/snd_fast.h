@@ -89,7 +89,8 @@ bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const str
                     unsigned nparts, const uint8_t *playlist, unsigned rate, const int16_t *words);
 
 /* Renders frames of interleaved stereo at the rate it was started with.
- * song.mute and song.no_effect, for tools, are to be set before the first. */
+ * song.mute and song.no_effect, for tools, are to be set before the first.
+ * Songs share the buffers a block is mixed in: not for two threads at once. */
 void snd_fast_render(struct snd_fast *f, int16_t *out, unsigned frames);
 
 #endif
