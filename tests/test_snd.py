@@ -1,27 +1,82 @@
 #!/usr/bin/env python3
-"""Checks the port's sound player (port/common/snd.c): note pitch, with and without
-the driver's pitch tables, against the formula, across every key and unity key the
-driver's octave table covers. Uses the extracted SDDRVS.TSK when present."""
+"""Checks the port's sound player (port/common/snd.c).
+
+Always:
+  pitch    the pitch register for every key, with and without the driver's tables
+           (uses the extracted SDDRVS.TSK when present)
+  driver   the driver logic on a made-up sound file: playlist, timing, slots,
+           level, pan and FM registers
+
+With the reference built (sh tools/build_snd_ref.sh) and the game's files extracted,
+for each stage's song against the real driver on an emulated SCSP:
+  replay   the driver's own slot register writes, fed to the player's SCSP, must
+           give the reference's output sample for sample, effect DSP included
+  notes    the player's own notes must pair with the driver's one for one, on the
+           same slots, with no slot register (bar the pitch, which the driver
+           refreshes off a timer it races with) differing for 30 ms or more
+"""
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TSK = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
+sys.path.insert(0, str(ROOT / "tools"))
+import snd_compare as C
+import snd_render as R
+
+SECONDS = 20
+
+
+def build(tmp: Path, name: str) -> Path:
+    exe = tmp / name
+    subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(ROOT / "port"),
+                    str(ROOT / "tests" / "snd" / f"{name}.c"), "-lm", "-o", str(exe)], check=True)
+    return exe
+
+
+def run(label: str, cmd: list) -> bool:
+    r = subprocess.run(list(map(str, cmd)), capture_output=True, text=True)
+    out = (r.stdout.strip() or r.stderr.strip()).replace("\n", "; ")
+    print(f"test_snd: {label}: {'OK' if r.returncode == 0 else 'FAIL'} ({out})")
+    return r.returncode == 0
+
+
+def against_reference(tmp: Path, replay: Path) -> bool:
+    ok = True
+    for stage in sorted(R.STAGES):
+        seq = R.PRS / f"{stage}SEQ.BIN"
+        if not seq.exists():
+            continue
+        playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
+        # at the Saturn's own speed, with the effect: what the SCSP makes of the driver's writes
+        C.run_ref(stage, playlist, parts, SECONDS, tmp / "ref.wav", tmp / "ref.log", speed=1, ram=tmp / "ram.bin")
+        ok &= run(f"replay {stage}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp"])
+        # with a fast 68000: what the driver means to write, against what the player writes
+        C.run_ref(stage, playlist, parts, SECONDS, None, tmp / "ref.log", dry=True)
+        R.render(stage, playlist, parts, tmp / "port.wav", SECONDS, "--dry", "--trace", str(tmp / "port.log"),
+                 "--snap", str(C.SNAP), quiet=True)
+        n, _ = C.compare_notes(C.notes(tmp / "ref.log"), C.notes(tmp / "port.log"), False)
+        st = C.compare_state(C.snaps(tmp / "ref.log"), C.snaps(tmp / "port.log"), False)
+        lasting = sum(c for reg, c in st["by_reg"].items() if reg != 8)
+        good = n["missing"] == 0 and n["extra"] == 0 and n["slots"] == 0 and lasting == 0 and n["jitter"] < 441
+        print(f"test_snd: notes {stage}: {'OK' if good else 'FAIL'} ({n['paired']} of {n['ref']} paired, "
+              f"{n['slots']} on another slot, {lasting} lasting register differences, "
+              f"{n['jitter']} samples off at most)")
+        ok &= good
+    return ok
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp) / "pitch"
-        subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Wno-unused-function",
-                        "-I", str(ROOT / "port"), str(ROOT / "tests" / "snd" / "pitch.c"), "-lm",
-                        "-o", str(exe)], check=True)
-        r = subprocess.run([str(exe)] + ([str(TSK)] if TSK.exists() else []),
-                           capture_output=True, text=True)
-    status = "OK" if r.returncode == 0 else "FAIL"
-    print(f"test_snd: {status} ({r.stdout.strip()})")
-    return r.returncode
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        ok = run("pitch", [build(tmp, "pitch")] + ([R.DRIVER] if R.DRIVER.exists() else []))
+        ok &= run("driver", [build(tmp, "driver")])
+        if C.REF.exists() and R.DRIVER.exists():
+            ok &= against_reference(tmp, build(tmp, "replay"))
+        else:
+            print("test_snd: replay, notes: skipped (no reference: sh tools/build_snd_ref.sh; needs the extracted files)")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

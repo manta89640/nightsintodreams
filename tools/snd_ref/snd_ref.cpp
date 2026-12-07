@@ -13,6 +13,8 @@
  *     --wav FILE          the SCSP's output, 44.1 kHz stereo
  *     --log FILE          the SCSP's state at the start, then every slot register
  *                         write ("w") and key on/off, timed in samples
+ *     --ram FILE          sound RAM from 0xA000 as it is when the song starts: the
+ *                         *SND file with the sequences in place
  *     --snap N            also log every slot's registers and envelope phase every N samples
  *     --solo N            only sequence channel N is heard
  *     --dry               nothing is sent to the DSP (no reverb)
@@ -310,13 +312,13 @@ int main(int argc, char **argv)
 {
     if (argc < 3) {
         fprintf(stderr, "usage: snd_ref SDDRVS.TSK xxxSND.BIN [--seq FILE:OFFSET]... [--chain a,b,..] "
-                        "[--seconds N] [--wav FILE] [--log FILE] [--snap N] [--solo CH] [--dry] [--cpu-speed N]\n");
+                        "[--seconds N] [--wav FILE] [--log FILE] [--ram FILE] [--snap N] [--solo CH] [--dry] [--cpu-speed N]\n");
         return 2;
     }
     std::vector<std::pair<std::string, uint32_t>> seqs;
     std::vector<int> chain;
     double seconds = 60;
-    const char *wav = NULL, *log_path = NULL;
+    const char *wav = NULL, *log_path = NULL, *ram_path = NULL;
     for (int i = 3; i < argc; i++) {
         std::string a = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : "";
@@ -342,6 +344,8 @@ int main(int argc, char **argv)
             solo = atoi(v), i++;
         } else if (a == "--dry") {
             dry = true;
+        } else if (a == "--ram") {
+            ram_path = v, i++;
         } else if (a == "--snap") {
             snap = atoi(v), i++;
         } else if (a == "--cpu-speed") {
@@ -409,6 +413,16 @@ int main(int argc, char **argv)
      * playlist of the bank 0 sequences, read from 0x7C0 (func_06032608 etc.). */
     for (size_t i = 0; i < chain.size(); i++)
         poke((uint32_t)(0x7C0 + i), (uint8_t)chain[i]);
+    if (ram_path) {
+        FILE *f = fopen(ram_path, "wb");
+        if (!f) {
+            fprintf(stderr, "snd_ref: can't write %s\n", ram_path);
+            return 2;
+        }
+        for (uint32_t a = 0xA000; a < 0x80000; a++)
+            fputc(ram8(a), f);
+        fclose(f);
+    }
     evlog = keep;
     t0 = now;
     started = true;
