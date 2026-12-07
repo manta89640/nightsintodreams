@@ -44,6 +44,9 @@ SITES = {
     0x060B0E48, 0x060B0EA8,                            # Ocean launcher
     0x060BAB80,                                        # Alps waterfall stream
     0x060BD35A,                                        # Rubber spring
+    0x060B903C, 0x060B92D2, 0x060B92F8,                # Magnet grabber: grab, throw, shaken off
+    0x060BBFEC,                                        # Magnet's magnet pops
+    0x060254A0,                                        # NiGHTS hurt
 }
 
 HARNESS = r"""
