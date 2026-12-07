@@ -10,12 +10,18 @@
  * background in hardware and only the newly exposed columns and rows are
  * resampled.
  *
+ * The rings change, and the scroll registers are written, by a thread woken
+ * at each vblank: in the frame's blanking, together with the 3D layer's
+ * buffer swap, so no column is seen at the wrong edge and the layers never
+ * run a frame ahead of the 3D picture.
+ *
  * Two layers at most: the back one in bank B (BG3), the front one in bank D
  * (BG2), drawn over it either plainly, its colour 0 transparent where the
  * layer's transparency is on, or added to it, which the DS's alpha blending
  * does with both weights at 16 (VDP2 colour calculation in add mode).
  */
 #include <nds.h>
+#include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +43,13 @@ struct ring {
 };
 
 static struct ring back = { .bg = -1 }, front = { .bg = -1 };
+
+/* What sky_draw last asked for: each ring's window, in layer pixels. The
+ * vblank thread takes it only once pending is set, after the whole target. */
+static int target[2][2];
+static volatile bool pending;
+static Thread vblank_thread;
+static alignas(8) uint8_t vblank_stack[1024];
 static bool front_adds;
 static bool shown;
 
@@ -56,6 +69,7 @@ static const struct {
 static unsigned stage_index;
 
 static void compose_capture(uint16_t *pixels);
+static int vblank_main(void *arg);
 
 void sky_init(void)
 {
@@ -73,6 +87,10 @@ void sky_init(void)
     BG_PALETTE[0] = 0;        /* the back screen: black in every stage */
     plat_set_capture_compose(compose_capture);
     sky_show(false);
+    /* Above the game loop, below the music's thread. */
+    threadPrepare(&vblank_thread, vblank_main, NULL, &vblank_stack[sizeof vblank_stack],
+                  MAIN_THREAD_PRIO - 4);
+    threadStart(&vblank_thread);
 }
 
 static bool decode(struct ring *r, const struct vdp2 *v, enum vdp2_layer layer)
@@ -96,6 +114,7 @@ static void clear(struct ring *r)
 bool sky_load(unsigned vdp2_stage)
 {
     struct vdp2 v;
+    pending = false;          /* the vblank thread leaves the rings alone */
     stage_index = (vdp2_stage >> 1) % 6;
     clear(&back);
     clear(&front);
@@ -177,9 +196,27 @@ void sky_draw(const struct sky_scroll *s)
         { s->nbg0_x, s->nbg0_y }, { s->nbg1_x, s->nbg1_y }, { s->rbg0_x, s->rbg0_y },
     };
     enum vdp2_layer b = stage_layers[stage_index].back, f = stage_layers[stage_index].front;
-    scroll(&back, pos[b][0] >> 16, pos[b][1] >> 16);
-    scroll(&front, pos[f][0] >> 16, pos[f][1] >> 16);
-    bgUpdate();
+    target[0][0] = pos[b][0] >> 16;
+    target[0][1] = pos[b][1] >> 16;
+    target[1][0] = pos[f][0] >> 16;
+    target[1][1] = pos[f][1] >> 16;
+    __sync_synchronize();
+    pending = true;
+}
+
+static int vblank_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        threadWaitForVBlank();
+        if (!pending)
+            continue;
+        pending = false;
+        scroll(&back, target[0][0], target[0][1]);
+        scroll(&front, target[1][0], target[1][1]);
+        bgUpdate();
+    }
+    return 0;
 }
 
 static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)
