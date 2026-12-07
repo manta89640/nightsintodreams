@@ -581,6 +581,7 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "ground.c"),
         os.path.join(PORT_COMMON, "terrain.c"),
         os.path.join(PORT_COMMON, "stage.c"),
+        os.path.join(PORT_COMMON, "sfx.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
            f"-I{PORT_COMMON}"] + c_files + ["-o", exe]

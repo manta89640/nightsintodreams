@@ -6,6 +6,7 @@
 #include "be.h"
 #include "camera.h"
 #include "mtx.h"
+#include "sfx.h"
 
 static inline uint16_t rd_be16u(const uint8_t *p)
 {
@@ -653,6 +654,7 @@ static void child_jump(struct player_state *ps, struct obj_node *obj, uint8_t st
     if (stage != 8) {
         obj->b.vy = (int32_t)0xFFF90000;
         ps->anim.motion_req = 0x81;
+        sfx_play(1, 1, 4);      /* 0x060235E0 */
     } else {
         /* Rubber: a higher bounce. */
         ps->action = 5;
@@ -662,6 +664,11 @@ static void child_jump(struct player_state *ps, struct obj_node *obj, uint8_t st
         ps->anim.motion_req = 0x92;
         if (body_form(obj) == 2) {
             ps->anim.motion_req = 0xBF;
+        }
+        if (body_form(obj) == 1 || body_form(obj) == 2) {
+            sfx_play(1, 2, 0);  /* 0x06023668, 0x06023694 */
+        } else {
+            sfx_play(1, 1, 4);  /* 0x0602363A */
         }
     }
     ps->dash = 0;
@@ -714,6 +721,12 @@ static void child_land(struct player_state *ps, struct obj_node *obj)
         ps->jump_kind = 4;
         if (body_form(obj) == 2) {
             ps->anim.motion_req = 0xBF;
+        }
+        /* (stage 12, not in the port, has 3:25 for form 2: 0x060237EC) */
+        if (body_form(obj) == 1 || body_form(obj) == 2) {
+            sfx_play(1, 2, 0);  /* 0x06023790, 0x060237C2 */
+        } else {
+            sfx_play(1, 1, 4);  /* 0x06023764 */
         }
         return;
     }
@@ -984,8 +997,9 @@ static void set_body_word4(struct obj_node *obj, uint16_t v)
     obj->b.work0[5] = (uint8_t)v;
 }
 
-static void flight_dash_stop(struct player_state *ps)
+static void flight_dash_stop(struct player_state *ps, const struct obj_node *obj)
 {
+    sfx_stop((body_word6(obj) & 0x70u) == 0x30u ? 3 : 1);  /* 0x0602427E, 0x0602429C */
     ps->dash = 0;
     ps->dash_timer = 0;
     if ((ps->trick & 0xFFu) == 3u) {
@@ -1009,7 +1023,7 @@ static void flight_dash_accel(struct player_state *ps)
 }
 
 /* func_06024172 / func_060242B0: drill dash and normal thrust buildup. */
-static void flight_dash_step(struct player_state *ps, const struct player_world *w)
+static void flight_dash_step(struct player_state *ps, const struct obj_node *obj, const struct player_world *w)
 {
     uint8_t stock = w->dash_stock ? *w->dash_stock : 0;
     if (ps->dash < 0) {
@@ -1019,12 +1033,12 @@ static void flight_dash_step(struct player_state *ps, const struct player_world 
         if (t == 0) {
             ps->dash_timer = 30;
             if (ps->dash & 2) {
-                flight_dash_stop(ps);
+                flight_dash_stop(ps, obj);
                 return;
             }
             ps->dash = (int8_t)(ps->dash & 127);
             if ((int8_t)stock <= 0 || ps->anim.motion_req == 0x0064) {
-                flight_dash_stop(ps);
+                flight_dash_stop(ps, obj);
                 return;
             }
         }
@@ -1036,6 +1050,11 @@ static void flight_dash_step(struct player_state *ps, const struct player_world 
             (ps->trig & 0x70u) != 0u && ps->anim.motion_req != 51) {
             uint8_t btns = (uint8_t)(ps->trig & 0x70u);
             ps->dash_timer = 30;
+            if ((body_word6(obj) & 0x70u) == 0x30u) {
+                sfx_play(3, 2, 2);      /* 0x060241D2 */
+            } else {
+                sfx_play(1, 1, 5);
+            }
             if ((int8_t)stock > 0) {
                 if (w->dash_stock) {
                     *w->dash_stock = (uint8_t)(stock - 1);
@@ -1063,7 +1082,7 @@ static void flight_dash_step(struct player_state *ps, const struct player_world 
     /* Holding dash button */
     uint8_t btns = (uint8_t)(ps->dash & 0x70u);
     if ((ps->held & btns) == 0u) {
-        flight_dash_stop(ps);
+        flight_dash_stop(ps, obj);
         return;
     }
     uint8_t t = (uint8_t)(ps->dash_timer - 1);
@@ -1071,7 +1090,7 @@ static void flight_dash_step(struct player_state *ps, const struct player_world 
     if (t == 0) {
         ps->dash_timer = 30;
         if ((int8_t)stock <= 0) {
-            flight_dash_stop(ps);
+            flight_dash_stop(ps, obj);
             return;
         }
         if (w->dash_stock) {
@@ -1301,6 +1320,7 @@ static void flight_triggers(struct player_state *ps, struct obj_node *obj)
             ps->anim.alt_next = 23;
             ps->dash = 0;
             ps->dash_timer = 0;
+            sfx_stop((body_word6(obj) & 0x70u) == 0x30u ? 3 : 1);  /* 0x06024374, 0x06024394 */
         }
         ps->mode = 24;
         ps->inertia += ps->thrust;
@@ -1315,6 +1335,7 @@ static void flight_triggers(struct player_state *ps, struct obj_node *obj)
         }
         ps->anim.motion_req = m;
         obj->b.rot_z = (int16_t)(obj->b.rot_z + add_z);
+        sfx_play(1, 1, 9);      /* 0x06024B96 */
         return;
     }
 
@@ -1613,7 +1634,7 @@ static void player_common(struct player_state *ps, struct obj_node *obj,
 static void flight_move(struct player_state *ps, struct obj_node *obj,
                         const struct player_world *w)
 {
-    flight_dash_step(ps, w);
+    flight_dash_step(ps, obj, w);
 
     /* func_06024606 -> func_06024612 */
     struct player_flight_state pf;

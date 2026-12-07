@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "sfx.h"
 
 #define TIME_LEFT_DREAM 0x0000EA24  /* D_0602F06C, even stages */
 
@@ -333,6 +334,7 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
                                     palace_pose[si].course_pos,
                                     palace_pose[si].course,
                                     py + (int32_t)0xFFB00000);
+                sfx_play(4, 1, 58);     /* 0x0603E486 */
                 sp->cam.yaw_offset = 0;
                 sp->cam_dist_ease = 1;
             }
@@ -374,6 +376,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     struct cam_state *cam = &sp->cam;
     switch (sp->opening_state) {
     case 0:
+        sfx_stop(2);    /* 0x06032520: func_060324F8, as it sets the opening up */
         sp->pl_obj->b.rot_y = (int16_t)opening_view[(sp->gs.stage >> 1) & 7u][0];
         cam->yaw_offset = (int16_t)opening_view[(sp->gs.stage >> 1) & 7u][1];
         sp->opening_state = 1;
@@ -703,6 +706,9 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
                 break;
             }
             sp->ideya[k].speed = -v;
+            if (k == 0) {
+                sfx_play(1, 2, 1);      /* 0x06033370: the first Ideya's object only */
+            }
             sp->pl.anim.motion_req = 0xAE;
             sp->pl.anim.motion_cur = 0;
             sp->pl.motion_wait = 0x9E;
