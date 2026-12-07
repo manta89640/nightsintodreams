@@ -25,6 +25,11 @@ void vdp1_gx_draw_terrain(const struct terrain_cmd *c);   /* its own Gouraud col
  * vblank, without waiting: returns the commands drawn. Given polygons and
  * vertices, it waits instead and reports what the 3D engine stored. */
 unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices);
+/* Or in two steps: the list closed with the buffer swap, then sent (by DMA,
+ * returning at once). The swap happens at the first vblank after the 3D
+ * engine has the whole list. */
+void vdp1_gx_finish(void);
+void vdp1_gx_send(void);
 void vdp1_gx_wait(void);      /* until the last frame's list is in the 3D engine */
 
 unsigned vdp1_gx_missing(void);   /* commands drawn untextured: texture not uploaded */

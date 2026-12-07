@@ -11,6 +11,7 @@
 #include "platform/platform.h"
 #include "common/sdiv.h"
 #include "common/snd_stage.h"
+#include "frame.h"
 #include "landtex.h"
 #include "music.h"
 #include "view.h"
@@ -166,6 +167,42 @@ static bool sound_check(void)
         }
         snd_stage_free(&stage);
     }
+
+    /* The two effects that cost most in the demos (control 4, bank 1, songs
+     * 31 and 32), each started over ALPS's song in the hybrid: ms of ARM9 in
+     * each of the first 4 seconds, and where the time went. */
+    for (unsigned song = 31; song <= 32; song++) {
+        if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start_fast(&stage, &fast, rates[0]) ||
+            !snd_hw_init(&hw, &stage.banks, stage.words, channels, sizeof channels))
+            return false;
+        hw.sends = true;
+        fast.hw = &hw;
+        fast.fm_half = true;
+        snd_fast_effect_half(&fast);
+        memset(&snd_fast_profile, 0, sizeof snd_fast_profile);
+        snd_fast_clock = cpuGetTiming;
+        snd_effect_start(&fast.song, 4, 1, song);
+        plat_log("FX %u:", song);
+        for (unsigned sec = 0; sec < 4; sec++) {
+            uint32_t us = 0;
+            for (unsigned done = 0; done < rates[0]; done += 1024) {
+                t0 = plat_time_us();
+                snd_fast_render(&fast, buf, rates[0] - done < 1024 ? rates[0] - done : 1024);
+                us += (uint32_t)(plat_time_us() - t0);
+                for (struct snd_hw_event e; snd_hw_next(&hw, UINT32_MAX, &e);)
+                    ;
+            }
+            plat_log(" %lu", (unsigned long)(us / 1000));
+        }
+#define MS(x) ((unsigned long)((uint64_t)(x) * 1000 / BUS_CLOCK / 4))
+        plat_log("\n  %lu %lu %lu+%lu %lu %lu; mixed %lu\n", MS(snd_fast_profile.slots), MS(snd_fast_profile.hardware),
+                 MS(snd_fast_profile.careful), MS(snd_fast_profile.careful_out), MS(snd_fast_profile.plain),
+                 MS(snd_fast_profile.effect), (unsigned long)hw.stats.mixed);
+#undef MS
+        snd_fast_clock = NULL;
+        snd_hw_free(&hw);
+        snd_stage_free(&stage);
+    }
     return true;
 }
 
@@ -227,9 +264,16 @@ static bool divider_check(void)
 /* The viewer as it runs: two seconds of a stage's demo from a given tick,
  * with its music, paced by real time. The game should keep 60 ticks a second
  * whatever the picture rate, and the music should never run dry (skips). */
+/* make dsi PACE_SOAK=1: each stage's whole demo, a minute, instead of two seconds. */
+#ifdef PACE_SOAK
+#define PACE_VBLANKS 3560
+#else
+#define PACE_VBLANKS 120
+#endif
+
 static bool pace_run(unsigned land, unsigned from_tick, const char *name)
 {
-    enum { FRAMES = 120 };
+    enum { FRAMES = PACE_VBLANKS };
     landtex_load(land);
     landview_enter();
     landview_advance(from_tick);
@@ -237,6 +281,7 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name)
     landview_pace_reset();
     struct music_stats ms0, ms1;
     music_get_stats(&ms0);
+    frame_idle_meter(true);
     uint64_t t0 = plat_time_us(), worst = 0;
     for (unsigned i = 0; i < FRAMES; i++) {
         uint64_t a = plat_time_us();
@@ -251,23 +296,51 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name)
     unsigned ticks, frames;
     landview_pace_stats(&ticks, &frames);
     unsigned ms = (unsigned)((plat_time_us() - t0) / 1000);
+    frame_idle_meter(false);
+    unsigned idle_ms = (unsigned)(frame_idle_us() / 1000);
     music_stop();
     unsigned t_ms, r_ms, d_ms, s_ms;
     landview_pace_times(&t_ms, &r_ms, &d_ms, &s_ms);
-    plat_log("%s@%u: %u t/s %u pic/s worst %ums\n ticks %u terr %u draw %u sky %u\n music %u skips %u\n",
-             name, from_tick, ticks * 1000 / ms, frames * 1000 / ms, (unsigned)(worst / 1000),
-             t_ms, r_ms, d_ms, s_ms, (ms1.render_total_us - ms0.render_total_us) / 1000, ms1.skips - ms0.skips);
+    plat_log("%s@%u: %u t/s %u pic/s, music %u skips %u\n", name, from_tick, ticks * 1000 / ms,
+             frames * 1000 / ms, (ms1.render_total_us - ms0.render_total_us) / 1000, ms1.skips - ms0.skips);
+    (void)worst; (void)t_ms; (void)r_ms; (void)d_ms; (void)s_ms;
+    /* A picture whose list is ready two or more vblanks after its frame
+     * started is late: it stutters. The first few after a stage starts are
+     * counted apart. */
+    enum { SETTLE = 8 };
+    const struct landview_frame_rec *log;
+    unsigned n = landview_frame_log(&log), late = 0, early_late = 0, shown = 0;
+    for (unsigned i = 0; i < n && i < SETTLE; i++)
+        early_late += log[i].vblanks >= 2;
+    (void)late;
+    const struct landview_frame_rec *w = landview_worst();
+    for (unsigned i = 0; i < LANDVIEW_WORST && w[i].vblanks; i++)
+        plat_log(" t%u %uvb%s: %upr tk%u te%u dr%u mu%u sky%u/%u\n", w[i].tick, w[i].vblanks,
+                 w[i].skips ? " SKIP" : "", w[i].pairs, w[i].ticks_us / 1000, w[i].terrain_us / 1000,
+                 w[i].draw_us / 1000, w[i].music_us / 1000, w[i].sky_us / 1000, w[i].sky_fills);
+    unsigned pictures, all_late, late_vb;
+    landview_late(&pictures, &all_late, &late_vb);
+    (void)shown;
+    plat_log(" late %u/%u (+%u/%u at start), idle %u%%\n", all_late, pictures, early_late,
+             n < SETTLE ? n : SETTLE, idle_ms * 100 / ms);
     return ticks * 1000u >= ms * 57u;       /* within 5% of 60 a second */
 }
 
 static bool pace_check(void)
 {
+#ifdef PACE_SOAK
+    static const struct { unsigned land, tick; const char *name; } runs[] = {
+        { 0, 0, "FORE" }, { 1, 0, "ALPS" }, { 3, 0, "SEA" }, { 4, 0, "RUBB" }, { 5, 0, "SNOW" }, { 2, 0, "MAG" },
+    };
+#else
     static const struct { unsigned land, tick; const char *name; } runs[] = {
         { 0, 0, "FORE" }, { 0, 1500, "FORE" }, { 1, 1000, "ALPS" },
         { 3, 1200, "SEA" }, { 5, 1200, "SNOW" }, { 2, 1200, "MAG" },
     };
+#endif
     plat_log("Pace (2 s each, ms):\n");
     bool ok = true;
+
     for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; i++)
         ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name);
     return ok;

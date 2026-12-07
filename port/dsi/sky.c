@@ -48,6 +48,7 @@ static struct ring back = { .bg = -1 }, front = { .bg = -1 };
  * vblank thread takes it only once pending is set, after the whole target. */
 static int target[2][2];
 static volatile bool pending;
+static volatile uint32_t busy_cycles, full_fills;   /* the vblank thread's time, whole redraws */
 static Thread vblank_thread;
 static alignas(8) uint8_t vblank_stack[1024];
 static bool front_adds;
@@ -171,6 +172,7 @@ static void scroll(struct ring *r, int x, int y)
     int u = (int)((int64_t)x * SCREEN_WIDTH / SAT_W), v = (int)((int64_t)y * SCREEN_HEIGHT / SAT_H);
     int du = u - r->cur_u, dv = v - r->cur_v;
     if (!r->drawn || du <= -SCREEN_WIDTH || du >= SCREEN_WIDTH || dv <= -SCREEN_HEIGHT || dv >= SCREEN_HEIGHT) {
+        full_fills++;
         fill(r, u, u + SCREEN_WIDTH, v, v + SCREEN_HEIGHT);
     } else {
         /* Rows the window moved onto, whole; then the new columns of the rest. */
@@ -212,11 +214,19 @@ static int vblank_main(void *arg)
         if (!pending)
             continue;
         pending = false;
+        uint32_t t0 = cpuGetTiming();
         scroll(&back, target[0][0], target[0][1]);
         scroll(&front, target[1][0], target[1][1]);
         bgUpdate();
+        busy_cycles += cpuGetTiming() - t0;
     }
     return 0;
+}
+
+void sky_stats(unsigned *us, unsigned *fills)
+{
+    *us = (unsigned)((uint64_t)busy_cycles * 1000000u / BUS_CLOCK);
+    *fills = full_fills;
 }
 
 static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)

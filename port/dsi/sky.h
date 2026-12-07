@@ -14,4 +14,7 @@ void sky_show(bool on);
 /* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192. */
 void sky_draw(const struct sky_scroll *s);
 
+/* The vblank thread's time updating the layers (us, since boot) and its whole redraws. */
+void sky_stats(unsigned *us, unsigned *fills);
+
 #endif

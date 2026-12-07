@@ -286,25 +286,42 @@ PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
     quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda);
 }
 
+static unsigned list_words;
+
+void vdp1_gx_finish(void)
+{
+    *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
+    *wp++ = 0;
+    list_words = (unsigned)(wp - list);
+    DC_FlushRange(list, list_words * 4);
+}
+
+void vdp1_gx_send(void)
+{
+    DMA_SRC(LIST_DMA) = (uint32_t)list;
+    DMA_DEST(LIST_DMA) = (uint32_t)&GFX_FIFO;
+    DMA_CR(LIST_DMA) = DMA_FIFO | list_words;
+}
+
 unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
 {
-    bool count = polygons && vertices;
-    *wp++ = PACK(FIFO_END, count ? 0 : FIFO_FLUSH, 0, 0);   /* the swap at the next vblank */
-    if (!count)
-        *wp++ = 0;
+    if (!polygons || !vertices) {
+        vdp1_gx_finish();
+        vdp1_gx_send();
+        return depth;
+    }
+    *wp++ = PACK(FIFO_END, 0, 0, 0);
     unsigned n = (unsigned)(wp - list);
     DC_FlushRange(list, n * 4);
     DMA_SRC(LIST_DMA) = (uint32_t)list;
     DMA_DEST(LIST_DMA) = (uint32_t)&GFX_FIFO;
     DMA_CR(LIST_DMA) = DMA_FIFO | n;
-    if (count) {                             /* the counts reset at the swap */
-        vdp1_gx_wait();
-        while (GFX_STATUS & BIT(27))
-            ;
-        *polygons = GFX_POLYGON_RAM_USAGE;
-        *vertices = GFX_VERTEX_RAM_USAGE;
-        glFlush(0);
-    }
+    vdp1_gx_wait();                          /* the counts reset at the swap */
+    while (GFX_STATUS & BIT(27))
+        ;
+    *polygons = GFX_POLYGON_RAM_USAGE;
+    *vertices = GFX_VERTEX_RAM_USAGE;
+    glFlush(0);
     return depth;
 }
 

@@ -13,6 +13,7 @@
 #include "common/sky_scroll.h"
 #include "common/stage.h"
 #include "common/terrain.h"
+#include "frame.h"
 #include "landtex.h"
 #include "music.h"
 #include "platform/platform.h"
@@ -33,7 +34,6 @@
 #define TERRAIN_BUDGET (TERRAIN_MAX_QUADS + 1)
 #define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
 #define DEMO_TICKS 3600
-#define TICK_US 16683            /* one game tick: a Saturn NTSC field */
 #define MAX_PAIRS 4              /* catching up at most this many pairs a frame */
 
 static uint8_t *vram;            /* image of VDP1 VRAM */
@@ -44,9 +44,16 @@ static struct stage_play play;
 static struct stage_files files;
 static struct sky_scroll sky_pos;
 static unsigned tick;            /* the demo tick about to run */
-static uint64_t clock_us;        /* real time the game has been run up to */
 static unsigned paced_ticks, paced_frames;
 static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
+
+/* Each paced picture: how long since the last, and where its time went. */
+static struct landview_frame_rec frame_log[LANDVIEW_FRAME_LOG];
+static struct landview_frame_rec worst[LANDVIEW_WORST];   /* the latest, past the first 8, most vblanks first */
+static unsigned frame_n, frame_late, frame_late_vb;   /* pictures; late ones past the first 8 and their extra vblanks */
+static uint64_t last_picture_us;
+static uint32_t last_picture_vb;
+static unsigned cur_pairs, cur_ticks_us, cur_music0, cur_skips0, cur_sky0, cur_fills0;
 
 /* The bodies' list (the game's list 0), kept from the last draw tick. */
 #define MODEL_CMDS 1024
@@ -235,34 +242,79 @@ static void draw_sky(void)
 }
 
 /* Like the Saturn, the game runs at 60 ticks a second and is drawn every
- * other tick, after the tick that draws. Real time decides how many pairs of
- * ticks run: when a frame takes longer, the next ones skip pictures, not time.
+ * other tick, after the tick that draws: here one pair of ticks per two of
+ * the DS's vblanks (59.83 a second, the Saturn's 59.94). A frame that takes
+ * longer runs the pairs it missed, so a picture is skipped, not time.
  * Returns false when no pair is due yet (the last picture stays up). */
+static uint32_t pace_vb0, pace_pairs;   /* vblank count at the reset, pairs due and run since */
+
+/* Every picture is shown two vblanks after its frame starts, not at the
+ * first vblank after it is ready: a frame done before the vblank between
+ * holds its list until then. Otherwise frames either side of 16.7 ms would
+ * be shown one or three vblanks apart. */
+static uint32_t frame_vb;               /* the vblank count its frame started at */
+static bool picture_held;
+
 static bool run_due_ticks(void)
 {
-    uint64_t now = plat_time_us();
-    unsigned pairs = (unsigned)((now - clock_us) / (2 * TICK_US));
+    uint32_t due = (frame_vblanks() - pace_vb0) / 2;
+    unsigned pairs = due - pace_pairs;
     if (!pairs)
         return false;
     if (pairs > MAX_PAIRS) {                /* too far behind: let time go */
-        clock_us = now - 2 * TICK_US * MAX_PAIRS;
+        pace_pairs += pairs - MAX_PAIRS;
         pairs = MAX_PAIRS;
     }
-    clock_us += (uint64_t)pairs * 2 * TICK_US;
+    pace_pairs += pairs;
+    frame_vb = frame_vblanks();
+    struct music_stats ms;
+    music_get_stats(&ms);
+    cur_music0 = ms.render_total_us;
+    cur_skips0 = ms.skips;
+    sky_stats(&cur_sky0, &cur_fills0);
+    cur_pairs = pairs;
     uint64_t t0 = plat_time_us();
     for (unsigned i = 0; i < pairs; i++) {
         step();
         step();
     }
-    us_ticks += plat_time_us() - t0;
+    cur_ticks_us = (unsigned)(plat_time_us() - t0);
+    us_ticks += cur_ticks_us;
     paced_ticks += pairs * 2;
     paced_frames++;
     return true;
 }
 
+const struct landview_frame_rec *landview_worst(void)
+{
+    return worst;
+}
+
+void landview_late(unsigned *pictures, unsigned *late, unsigned *late_vblanks)
+{
+    *pictures = frame_n > 8 ? frame_n - 8 : 0;
+    *late = frame_late;
+    *late_vblanks = frame_late_vb;
+}
+
+unsigned landview_frame_log(const struct landview_frame_rec **log)
+{
+    *log = frame_log;
+    return frame_n < LANDVIEW_FRAME_LOG ? frame_n : LANDVIEW_FRAME_LOG;
+}
+
 void landview_pace_reset(void)
 {
-    clock_us = plat_time_us();
+    if (picture_held) {
+        vdp1_gx_send();
+        picture_held = false;
+    }
+    pace_vb0 = frame_vblanks();
+    pace_pairs = 0;
+    last_picture_us = plat_time_us();
+    last_picture_vb = pace_vb0;
+    frame_n = frame_late = frame_late_vb = 0;
+    memset(worst, 0, sizeof worst);
     paced_ticks = paced_frames = 0;
     us_ticks = us_terrain = us_draw = us_sky = 0;
 }
@@ -294,6 +346,10 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     }
     if (pressed & PAD_A)
         restart_demo();
+    if (picture_held && frame_vblanks() != frame_vb) {
+        vdp1_gx_send();
+        picture_held = false;
+    }
     if (st) {
         step();                             /* the boot check: one tick a call */
     } else if (!run_due_ticks()) {
@@ -327,10 +383,53 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     while (ti < out.count)
         vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
     unsigned polys = 0, verts = 0;
-    unsigned drawn = st ? vdp1_gx_end(&polys, &verts) : vdp1_gx_end(NULL, NULL);
+    unsigned drawn = 0;
+    if (st) {
+        drawn = vdp1_gx_end(&polys, &verts);
+    } else {
+        vdp1_gx_finish();
+        if (frame_vblanks() != frame_vb)
+            vdp1_gx_send();
+        else
+            picture_held = true;
+    }
     uint64_t t2 = plat_time_us();
     us_terrain += t1 - t0;
     us_draw += t2 - t1;
+    if (!st) {
+        struct music_stats ms;
+        music_get_stats(&ms);
+        struct landview_frame_rec *r = &frame_log[frame_n++ % LANDVIEW_FRAME_LOG];
+        r->tick = tick;
+        r->interval_us = (unsigned)(t2 - last_picture_us);
+        r->vblanks = frame_vblanks() - frame_vb;   /* 2 or more: the picture is late */
+        if (frame_n > 8 && r->vblanks >= 2) {
+            frame_late++;
+            frame_late_vb += r->vblanks - 1;
+        }
+        last_picture_vb = frame_vb;
+        r->pairs = cur_pairs;
+        r->ticks_us = cur_ticks_us;
+        r->terrain_us = (unsigned)(t1 - t0);
+        r->draw_us = (unsigned)(t2 - t1);
+        r->music_us = ms.render_total_us - cur_music0;
+        r->skips = ms.skips - cur_skips0;
+        unsigned sky_us, fills;
+        sky_stats(&sky_us, &fills);
+        r->sky_us = sky_us - cur_sky0;
+        r->sky_fills = fills - cur_fills0;
+        if (frame_n > 8 && (r->vblanks >= 2 || r->skips)) {
+            unsigned k = LANDVIEW_WORST;
+            while (k > 0 && worst[k - 1].vblanks + worst[k - 1].skips * 100 <= r->vblanks + r->skips * 100) {
+                if (k < LANDVIEW_WORST)
+                    worst[k] = worst[k - 1];
+                k--;
+            }
+            if (k < LANDVIEW_WORST)
+                worst[k] = *r;
+        }
+        last_picture_us = t2;
+    }
     if (st) {
         st->commands = drawn;
         st->missing = vdp1_gx_missing();

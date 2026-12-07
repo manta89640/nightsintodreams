@@ -35,6 +35,23 @@ void landview_music(void);      /* starts the stage's music; it changes with the
 /* With stats, one tick a call (the boot check); without, as many ticks as
  * real time asks for, in draw pairs. */
 void landview_frame(uint32_t pad_held, uint32_t pad_pressed, struct landview_stats *stats);
+/* The pictures since the pacing reset (the first LANDVIEW_FRAME_LOG): times in us. */
+#define LANDVIEW_FRAME_LOG 128
+struct landview_frame_rec {
+    unsigned tick;           /* the demo tick after it */
+    unsigned interval_us;    /* since the picture before */
+    unsigned vblanks;        /* from its frame's start to its list being ready: 2 or more is late */
+    unsigned pairs;          /* pairs of ticks run for it */
+    unsigned ticks_us, terrain_us, draw_us;   /* wall time, the music thread's included */
+    unsigned music_us;       /* the music thread's rendering meanwhile */
+    unsigned sky_us, sky_fills;   /* the layers' vblank thread meanwhile; its whole redraws */
+    unsigned skips;          /* the music's skips meanwhile */
+};
+unsigned landview_frame_log(const struct landview_frame_rec **log);
+/* Since the pacing reset, past the first 8: pictures, late ones, vblanks they lost. */
+void landview_late(unsigned *pictures, unsigned *late, unsigned *late_vblanks);
+#define LANDVIEW_WORST 5
+const struct landview_frame_rec *landview_worst(void);   /* the worst pictures, by vblanks; skips first */
 void landview_pace_reset(void);  /* start real-time pacing from now */
 void landview_pace_stats(unsigned *ticks, unsigned *frames);  /* since the reset */
 void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *draw_ms,

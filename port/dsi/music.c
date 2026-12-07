@@ -13,16 +13,19 @@
  * The renderer hands its ordinary voices to the other 14 channels (snd_hw.h):
  * what it renders is FM, the effect and what it can't hand on, at half level as
  * the voices are.
- * A thread of its own, above the main loop's, does all of it a thousand times a
- * second: it takes the game's sound effects, renders whenever less than LOW is
- * left ahead of the channels, up to HIGH, and plays the voices' events (through
- * calico's sound driver on the ARM7) when the channels reach their frames. A
- * long frame of the main loop can't starve it; an effect is heard LOW to HIGH
- * after the game asks for it. The renderer is the thread's alone: the main loop
- * only queues the effects for it. */
+ * Two threads share the work. The renderer, below the main loop, keeps from
+ * LOW to HIGH rendered ahead of the channels in the time the game leaves
+ * idle, so a busy passage of the music doesn't take a game frame's time. The
+ * player, above the main loop, a thousand times a second plays the voices'
+ * events (through calico's sound driver on the ARM7) when the channels reach
+ * their frames, and renders itself only if less than URGENT is left: then a
+ * long frame of the main loop can't starve the channels. The renderer is
+ * theirs alone, under a lock; the main loop only queues the game's effects.
+ * An effect is heard LOW to HIGH after the game asks for it. */
 #define RING        16384       /* frames in each channel's buffer: half a second at the mixer's rate */
-#define LOW         (MUSIC_RATE * 24 / 1000)    /* frames ahead of the channels below which it renders */
-#define HIGH        (MUSIC_RATE * 32 / 1000)    /* and how far ahead it renders then */
+#define LOW         (MUSIC_RATE * 40 / 1000)    /* frames ahead of the channels below which it renders */
+#define HIGH        (MUSIC_RATE * 56 / 1000)    /* and how far ahead it renders then */
+#define URGENT      (MUSIC_RATE * 12 / 1000)    /* below which the player renders, up to LOW */
 #define CHUNK       512
 #define TICKS       (MUSIC_TIMER * 2 / 64)      /* system ticks, of 64 system clocks, to a frame */
 #define CHANNEL     4           /* and the next: plain PCM channels, not the capture or PSG ones */
@@ -41,11 +44,13 @@ static struct snd_fast fast;
 static struct snd_hw hw;
 static bool playing;
 static u64 started;             /* the tick the channels started on */
-static u32 rendered;            /* frames since then */
+static volatile u32 rendered;   /* frames since then */
 static struct music_stats stats;
 
-static Thread player;
+static Thread player, renderer;
 static u8 player_stack[8192] ALIGN(8);
+static u8 renderer_stack[8192] ALIGN(8);
+static Mutex render_lock;
 static volatile bool player_on;
 static volatile u32 render_total_us, events_total_us, events_total, skips_total, frames_total;
 static u32 render_seen, frames_seen;    /* the totals at the main loop's last look */
@@ -115,6 +120,57 @@ static u32 us_since(u32 t0)    /* not plat_time_us: its running total is the mai
     return (u32)((u64)(cpuGetTiming() - t0) * 1000000 / BUS_CLOCK);
 }
 
+/* Under render_lock: the game's effects, then rendering up to `until`, a
+ * chunk at a time with the lock let go between, so the player waits at most
+ * a chunk for it. */
+static void render_locked(u32 until)
+{
+    mutexLock(&render_lock);
+    u32 t0 = cpuGetTiming(), played = playing_frame();
+    if ((s32)(played - rendered) > 0) {
+        /* the channels have run into what they played half a second ago: go on from where they are */
+        u32 skipped = played - rendered;
+        skips_total++;
+        while (skipped) {
+            static int16_t lost[CHUNK * 2];
+            u32 n = skipped < CHUNK ? skipped : CHUNK;
+            snd_fast_render(&fast, lost, n);
+            skipped -= n;
+        }
+        rendered = played;
+    }
+    for (; command_tail != command_head; command_tail++) {
+        __sync_synchronize();
+        const typeof(command[0]) *c = &command[command_tail % COMMANDS];
+        if (c->op)
+            snd_effect_start(&fast.song, c->ctl, c->bank, c->song);
+        else
+            snd_effect_stop(&fast.song, c->ctl);
+    }
+    render_total_us += us_since(t0);
+    mutexUnlock(&render_lock);
+    while ((s32)(until - rendered) > 0) {
+        mutexLock(&render_lock);
+        t0 = cpuGetTiming();
+        u32 step = until - rendered;
+        render(rendered + (step < CHUNK ? step : CHUNK));
+        render_total_us += us_since(t0);
+        mutexUnlock(&render_lock);
+    }
+}
+
+static int renderer_main(void *arg)
+{
+    (void)arg;
+    while (player_on) {
+        if ((s32)(rendered - playing_frame()) < (s32)LOW)
+            render_locked(playing_frame() + HIGH);
+        else
+            threadSleep(2000);
+    }
+    return 0;
+}
+
 static int player_main(void *arg)
 {
     (void)arg;
@@ -122,32 +178,10 @@ static int player_main(void *arg)
     threadTimerStart(&timer, PLAYER_HZ);
     while (player_on) {
         threadTimerWait(&timer);
-        u32 t0 = cpuGetTiming(), played = playing_frame();
-        if ((s32)(played - rendered) > 0) {
-            /* the channels have run into what they played half a second ago: go on from where they are */
-            u32 skipped = played - rendered;
-            skips_total++;
-            while (skipped) {
-                static int16_t lost[CHUNK * 2];
-                u32 n = skipped < CHUNK ? skipped : CHUNK;
-                snd_fast_render(&fast, lost, n);
-                skipped -= n;
-            }
-            rendered = played;
-        }
-        for (; command_tail != command_head; command_tail++) {
-            __sync_synchronize();
-            const typeof(command[0]) *c = &command[command_tail % COMMANDS];
-            if (c->op)
-                snd_effect_start(&fast.song, c->ctl, c->bank, c->song);
-            else
-                snd_effect_stop(&fast.song, c->ctl);
-        }
-        if (rendered - played < LOW)
-            render(played + HIGH);
-        render_total_us += us_since(t0);
-
-        t0 = cpuGetTiming();
+        u32 played = playing_frame();
+        if ((s32)(rendered - played) < (s32)URGENT)
+            render_locked(played + LOW);
+        u32 t0 = cpuGetTiming();
         played = playing_frame();
         struct snd_hw_event e;
         while (snd_hw_next(&hw, played, &e)) {
@@ -194,6 +228,7 @@ void music_stop(void)
     sfx_route(NULL);
     player_on = false;
     threadJoin(&player);
+    threadJoin(&renderer);
     soundStop(BOTH | VOICES);
     playing = false;
     snd_hw_free(&hw);
@@ -236,6 +271,8 @@ bool music_play(const char *stem)
     player_on = true;
     threadPrepare(&player, player_main, NULL, &player_stack[sizeof player_stack], MAIN_THREAD_PRIO - 8);
     threadStart(&player);
+    threadPrepare(&renderer, renderer_main, NULL, &renderer_stack[sizeof renderer_stack], MAIN_THREAD_PRIO + 4);
+    threadStart(&renderer);
     sfx_route(&effects);
     return true;
 }

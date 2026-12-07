@@ -1,5 +1,6 @@
 /* DSi backend for port/platform/platform.h (libnds 2 / calico). */
 #include <nds.h>
+#include <stdalign.h>
 #include <fat.h>
 #include <filesystem.h>
 #include <stdarg.h>
@@ -8,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "frame.h"
 #include "platform/platform.h"
 
 /* `make dsi` packs the game files into the ROM's NitroFS. An SD card copy is
@@ -91,8 +93,64 @@ static bool mount_sd_unchecked(void)
     return dvmProbeMountDiscIface("sd", &sd_unchecked, 0, 0) != 0;
 }
 
+static volatile uint32_t vblanks;
+
+static void count_vblank(void)
+{
+    vblanks++;
+}
+
+uint32_t frame_vblanks(void)
+{
+    return vblanks;
+}
+
+static volatile bool idle_on;
+static volatile uint32_t idle_cycles_hi, idle_cycles_lo;   /* bus cycles */
+static Thread idle_thread;
+static alignas(8) uint8_t idle_stack[512];
+
+/* Consecutive readings a few cycles apart mean nothing else ran between. */
+static int idle_main(void *arg)
+{
+    (void)arg;
+    uint32_t last = cpuGetTiming();
+    uint64_t n = 0;
+    while (idle_on) {
+        uint32_t t = cpuGetTiming(), d = t - last;
+        last = t;
+        if (d < 2048)           /* a gap longer than ~60 us: something else ran */
+            n += d;
+        idle_cycles_lo = (uint32_t)n;
+        idle_cycles_hi = (uint32_t)(n >> 32);
+    }
+    return 0;
+}
+
+void frame_idle_meter(bool on)
+{
+    if (on == idle_on)
+        return;
+    idle_on = on;
+    if (on) {
+        idle_cycles_lo = idle_cycles_hi = 0;
+        threadPrepare(&idle_thread, idle_main, NULL, &idle_stack[sizeof idle_stack], 0x3F);
+        threadStart(&idle_thread);
+    } else {
+        threadJoin(&idle_thread);
+    }
+}
+
+uint64_t frame_idle_us(void)
+{
+    uint64_t n = (uint64_t)idle_cycles_hi << 32 | idle_cycles_lo;
+    return n * 1000000ull / BUS_CLOCK;
+}
+
 bool plat_init(void)
 {
+    irqSet(IRQ_VBLANK, count_vblank);
+    irqEnable(IRQ_VBLANK);
     /* The log on the bottom screen, in bank H (32 KB), so bank C is free for
      * 3D textures (vdp1_gx.c). */
     videoSetModeSub(MODE_0_2D);
@@ -156,7 +214,7 @@ bool plat_frame_end(void)
 {
     if (!pmMainLoop())
         return false;
-    swiWaitForVBlank();
+    threadWaitForVBlank();      /* other threads run meanwhile */
     scanKeys();
     pad_held = map_keys(keysHeld());
     pad_pressed = map_keys(keysDown());
