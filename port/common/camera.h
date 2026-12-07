@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include "ground.h"
 #include "mtx.h"
 #include "obj.h"
 #include "terrain.h"
@@ -17,6 +18,9 @@ int16_t math_atan2(int32_t x, int32_t y);
  * 0x06031DFE). On reaching target returns the sign of the last move (-1 if
  * already there); otherwise 0. */
 int math_angle_step_toward(int16_t *cur, int16_t target, int16_t step);
+
+/* Integer square root, rounded down (math_sqrt, 0x06007CF0). */
+uint32_t math_sqrt(uint32_t v);
 
 /* The same for plain 32-bit values (func_06031DE0). */
 int math_step_toward(int32_t *cur, int32_t target, int32_t step);
@@ -30,10 +34,15 @@ struct cam_state {
     int16_t yaw;             /* cam_obj+24 */
     int16_t yaw_speed;       /* cam_obj+0: most yaw can turn per tick */
     int16_t dist;            /* cam_obj+2: 0x0100, or 0x0180 in 2P */
+    uint8_t mode;            /* cam_obj+4: 1 = look at from a fixed point */
+    uint8_t zoom_req;        /* cam_obj+6 */
+    uint8_t zoom_state;      /* cam_obj+7 */
     int16_t lead_yaw;        /* cam_obj+12 */
+    int16_t look_yaw;        /* cam_obj+14 */
     int16_t yaw_offset;      /* cam_obj+20 */
     int16_t pitch_offset;    /* cam_obj+28 */
     int32_t y_offset;        /* cam_obj+8 */
+    int32_t aim_x, aim_y, aim_z; /* cam_obj+32..40: the point followed */
     int32_t smoothed_y;      /* cam_obj+44 */
     int32_t lead_vx;         /* D_0602FF30 */
     int32_t track_y;         /* D_0602FF34 */
@@ -41,10 +50,20 @@ struct cam_state {
     int16_t sin_yaw, cos_yaw;     /* 2.14 */
     int16_t sin_pitch, cos_pitch; /* 2.14 */
     int16_t focal;           /* GBR_CAM_FOCAL */
+    int16_t focus_yaw;       /* GBR_CAM_FOCUS_YAW */
     uint8_t stage;
     uint8_t y_smooth_flag;   /* cam_obj+5 */
     uint8_t aspect_mode;     /* D_060CB001: 0 = 4:3, 1 = 16:9, 2 = 1:1 */
     uint16_t flags;          /* GBR_CAM_FLAGS */
+};
+
+/* What the camera reads from the rest of the game besides its target. */
+struct cam_world {
+    const struct ground *ground;
+    uint8_t stage;
+    int8_t demo_mode;        /* GBR_DEMO_MODE */
+    uint16_t debug_flags;    /* GBR_DEBUG_FLAGS */
+    uint16_t pad_trig;       /* GBR_PAD1_TRIG */
 };
 
 /* func_0602FF50 */
@@ -63,6 +82,15 @@ void cam_update_chase(struct cam_state *cs,
                       int32_t target_height_y,
                       struct mtx_stack *ms,
                       struct terrain_cam *tcam);
+
+/* One tick of the camera object's handler (func_06030344) following the
+ * player, for a normal stage in one-player play. ms may be NULL. */
+void cam_follow(struct cam_state *cs, const struct obj_node *target,
+                const struct cam_world *w, struct mtx_stack *ms);
+
+/* The camera object body and GBR_CAM_X..GBR_CAM_FLAGS as the game stores
+ * them (big-endian), for tests; the target pointer at +16 is left 0. */
+void cam_pack(const struct cam_state *cs, uint8_t body[80], uint8_t gbr_cam[52]);
 
 void cam_fill_terrain_cam(const struct cam_state *cs, struct terrain_cam *tcam);
 
