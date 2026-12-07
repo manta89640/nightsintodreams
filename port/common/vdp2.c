@@ -63,6 +63,7 @@ struct layer_fmt {
     bool word1;       /* 1-word pattern names, else 2-word */
     bool chr12;       /* 1-word with 12-bit character numbers (no flips) */
     unsigned supp;    /* 1-word supplementary character bits from PNC */
+    bool opaque;      /* BGON xxTPON: colour 0 is drawn, not transparent */
     uint32_t page[4]; /* map page addresses of planes A-D */
 };
 
@@ -77,6 +78,7 @@ static struct layer_fmt layer_format(const struct vdp2 *v, enum vdp2_layer layer
 {
     struct layer_fmt f;
     unsigned chctla = be16(v->regs + REG_CHCTLA), chctlb = be16(v->regs + REG_CHCTLB);
+    f.opaque = be16(v->regs + REG_BGON) >> (8 + bgon_bit[layer]) & 1;
     unsigned pnc, mpo, mp[4];
     const uint8_t *mpn = v->regs + REG_MPN, *mpr = v->regs + REG_MPR;
 
@@ -118,10 +120,10 @@ static struct layer_fmt layer_format(const struct vdp2 *v, enum vdp2_layer layer
     return f;
 }
 
-static uint16_t cram_colour(const struct vdp2 *v, uint32_t pal_byte, unsigned index)
+static uint16_t cram_colour(const struct vdp2 *v, uint32_t pal_byte, unsigned index, bool opaque)
 {
     uint32_t a = (pal_byte + index * 2) & 0xFFF;
-    return index ? (uint16_t)(be16(v->cram + a) | 0x8000) : 0;
+    return index || opaque ? (uint16_t)(be16(v->cram + a) | 0x8000) : 0;
 }
 
 /* One cell into the image at (ox, oy). */
@@ -144,8 +146,8 @@ static void draw_cell(const struct vdp2 *v, const struct layer_fmt *f, uint32_t 
                 uint8_t b = v->vram[base + ly * 4 + (lx >> 1)];
                 index = lx & 1 ? b & 15 : b >> 4;
             }
-            if (index)
-                img[(oy + py) * w + ox + px] = cram_colour(v, pal, index);
+            if (index || f->opaque)
+                img[(oy + py) * w + ox + px] = cram_colour(v, pal, index, f->opaque);
         }
     }
 }
