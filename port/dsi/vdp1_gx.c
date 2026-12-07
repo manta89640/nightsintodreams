@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "common/be.h"
+#include "common/hot.h"
 #include "vdp1_gx.h"
 
 /* Saturn screen: 352x224. In one-player mode vdp1_cmdlist_begin sets the local
@@ -160,7 +161,7 @@ static uint16_t gouraud_add(uint16_t colr, uint16_t g)
     return out;
 }
 
-void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
+PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
 {
     unsigned kind = c->ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */

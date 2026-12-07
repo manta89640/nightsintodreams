@@ -111,9 +111,11 @@ Next:
       log moved to bank H), 188–194 KB used with the terrain and the bodies.
 - [x] Real-time pacing on the DSi: 60 game ticks a second whatever the picture rate, drawn
       after each draw tick like the Saturn (`landview.c`); the boot log's `Pace` line measures
-      it. In the Forest demo: 59.8 ticks/s at ~22 pictures/s, the ARM9 going to the music
-      renderer (~38%), the terrain (6 ms a picture), the sky's resampling (5.6 ms), the game
-      ticks (2.5 ms each) and drawing (2.8 ms).
+      it. In the Forest demo with its music: 59.8 ticks/s at ~29 pictures/s (two vblanks a
+      picture, the Saturn's 30). Per picture: terrain 4.3 ms (the ARM9's divider for the
+      projections, `sdiv.h`), drawing 3.0 ms, the sky 0.9 ms (a wrapping ring that only
+      resamples what scrolls in), two game ticks 4.6 ms; the per-polygon loops run from ITCM
+      (`PORT_HOT`). The music renderer is the largest cost left (~13.6 ms a picture).
 - [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
       code at run time, so black for now), the HUD layers, RBG0 as 3D
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "hot.h"
 
 /* 16.16 dot product, summed in 64 bits before the shift (mac.l + xtrct). */
 static inline int32_t dot3(int32_t a0, int32_t b0,
@@ -72,7 +73,7 @@ const struct mtx34 *mtx_top_const(const struct mtx_stack *ms)
 }
 
 /* The rotations post-multiply the top matrix (rotate in object space). */
-void mtx_rot_x(struct mtx_stack *ms, int16_t angle)
+PORT_HOT void mtx_rot_x(struct mtx_stack *ms, int16_t angle)
 {
     if (angle == 0) {
         return;
@@ -89,7 +90,7 @@ void mtx_rot_x(struct mtx_stack *ms, int16_t angle)
     }
 }
 
-void mtx_rot_y(struct mtx_stack *ms, int16_t angle)
+PORT_HOT void mtx_rot_y(struct mtx_stack *ms, int16_t angle)
 {
     if (angle == 0) {
         return;
@@ -106,7 +107,7 @@ void mtx_rot_y(struct mtx_stack *ms, int16_t angle)
     }
 }
 
-void mtx_rot_z(struct mtx_stack *ms, int16_t angle)
+PORT_HOT void mtx_rot_z(struct mtx_stack *ms, int16_t angle)
 {
     if (angle == 0) {
         return;
@@ -191,7 +192,7 @@ void light_set_dir(struct light_state *lt, const uint16_t *ramp,
     lt->dir[2] = lz;
 }
 
-uint32_t light_shade_model(const struct mtx_stack *ms,
+PORT_HOT uint32_t light_shade_model(const struct mtx_stack *ms,
                               const struct light_state *lt,
                               const uint8_t *normals_be, uint32_t num_points,
                               const uint8_t *polygons_be, uint32_t num_polygons,

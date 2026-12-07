@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "hot.h"
 #include "sdiv.h"
 #include "sin_lut.h"
 
@@ -742,7 +743,7 @@ struct zsort_bucket {
 };
 
 /* func_0600F2F0: draw one patch grid. */
-static void render_grid(struct terrain_state *st, struct land *land,
+PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
                         const struct terrain_cam *cam,
                         unsigned grid_idx, int16_t winding_flag,
                         int32_t z_far, int16_t fog_scale,

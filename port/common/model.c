@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "hot.h"
 
 #define MODEL_MAX_VERTS 2048
 #define MODEL_MAX_POLYS 2048
@@ -68,7 +69,7 @@ static const struct dyn_tex_slot *find_dyn_slot(const struct model_render_ctx *c
     return NULL;
 }
 
-uint16_t poly_calc_fog_level(const struct model_render_ctx *ctx, int32_t z)
+PORT_HOT uint16_t poly_calc_fog_level(const struct model_render_ctx *ctx, int32_t z)
 {
     int32_t z_int = (int32_t)((uint32_t)z >> 16);
     int32_t dz = z_int - (int32_t)ctx->fog_near;
@@ -83,7 +84,7 @@ uint16_t poly_calc_fog_level(const struct model_render_ctx *ctx, int32_t z)
     return (uint16_t)level;
 }
 
-uint16_t poly_set_cmdcolr(const struct model_render_ctx *ctx,
+PORT_HOT uint16_t poly_set_cmdcolr(const struct model_render_ctx *ctx,
                           uint16_t cmdpmod, uint16_t tex_colr, int32_t z)
 {
     if ((cmdpmod & 8u) == 0u) {
@@ -93,7 +94,7 @@ uint16_t poly_set_cmdcolr(const struct model_render_ctx *ctx,
     return (uint16_t)(tex_colr + (uint16_t)(level << 2));
 }
 
-uint32_t poly_fog_untextured(const struct model_render_ctx *ctx,
+PORT_HOT uint32_t poly_fog_untextured(const struct model_render_ctx *ctx,
                              uint16_t cmdpmod, uint16_t cmdcolr, int32_t z)
 {
     uint32_t pmod_hi = (uint32_t)cmdpmod << 16;
@@ -128,7 +129,7 @@ uint32_t poly_fog_untextured(const struct model_render_ctx *ctx,
     return pmod_hi | (uint32_t)col;
 }
 
-static void draw_model(struct model_render_ctx *ctx,
+PORT_HOT static void draw_model(struct model_render_ctx *ctx,
                        const struct mtx_stack *ms,
                        struct vdp1_zsort_list *zl,
                        const struct model_obj_params *obj,
