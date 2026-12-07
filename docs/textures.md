@@ -10,10 +10,10 @@ matching `GRD*` landscape file.
 | VDP1 VRAM offset | `CMDSRCA` / `CMDCOLR` (÷ 8) | Contents | Set by |
 |---|---|---|---|
 | `0x00000`–`0x0FFFF` | `0x0000`–`0x1FFF` | VDP1 command lists (double-buffered, `GBR_VDP1_AREA_SIZE`) | `_start`, `0601EB14` |
-| `0x10000`–`0x197FF` | `0x2000`–`0x32FF` | Dynamic 4-bpp CLUTs (`GBR_TEX_VRAM_PTR` starts at `VDP1_VRAM + 0x10000`) | `func_0601EC94` (`0601EC94`) |
-| `0x19800`–`0x687FF` | `0x3300`–`0xD0FF` | Dynamic model & sprite pixels (`GBR_TEX_VRAM_OFS` starts at `0x19800`, 32-byte aligned) | `func_0601EC94`, `func_0601ED20` |
-| `0x68800`–`0x7A7FF` | `0xD100`–`0xF4FF` | Landscape tiles (`GTX*.BIN`, or `GRDREALA.BIN` embedded tiles) | `load_landscape` (`060077BC`), `func_0600EE48` |
-| `0x7A800`–`0x7E7FF` | `0xF500`–`0xFCFF` | Landscape CLUTs (`0x4000` bytes copied from `GRD*.BIN` `hdr[2]`) | `func_0600EE48` (`0600EF18`) |
+| `0x10000`–`0x197FF` | `0x2000`–`0x32FF` | Dynamic 4-bpp CLUTs (`GBR_TEX_VRAM_PTR` starts at `VDP1_VRAM + 0x10000`) | `tex_init_tables` (`0601EC94`) |
+| `0x19800`–`0x687FF` | `0x3300`–`0xD0FF` | Dynamic model & sprite pixels (`GBR_TEX_VRAM_OFS` starts at `0x19800`, 32-byte aligned) | `tex_init_tables`, `tex_load_list` |
+| `0x68800`–`0x7A7FF` | `0xD100`–`0xF4FF` | Landscape tiles (`GTX*.BIN`, or `GRDREALA.BIN` embedded tiles) | `load_landscape` (`060077BC`), `landscape_init` |
+| `0x7A800`–`0x7E7FF` | `0xF500`–`0xFCFF` | Landscape CLUTs (`0x4000` bytes copied from `GRD*.BIN` `hdr[2]`) | `landscape_init` (`0600EF18`) |
 
 ## Landscape textures (`GTX*.BIN` + `GRD*.BIN`)
 
@@ -45,42 +45,42 @@ matching `GRD*` landscape file.
 
 - `+0x00` (`hdr[0]`): primary terrain grid pointer (also marks the end of the tile table).
 - `+0x04` (`hdr[1]`): secondary terrain grid pointer (`0xFFFFFFFF` in `GRDREALA.BIN`).
-- `+0x08` (`hdr[2]`): landscape CLUT block. `func_0600EE48` (`0600EF18`–`0600EF2E`) copies
+- `+0x08` (`hdr[2]`): landscape CLUT block. `landscape_init` (`0600EF18`–`0600EF2E`) copies
   `0x0800 × 8 = 16,384` bytes (`0x4000`) from `hdr[2]` to `VDP1_VRAM_CACHED + 0x7A800`.
   Each palette occupies **256 bytes**: 8 pre-baked depth-fog levels × 16 Saturn RGB555
   colours (MSB `0x8000` set), spaced by `0x20` in `CMDCOLR` units (`0xF500, 0xF520, ...`).
 - `+0x0C` (`hdr[3]`): in `GRDREALA.BIN` (stage 7), points to 28,800 bytes (`0x7080`) of
-  embedded 48×48 4-bpp tiles (25 × 1,152 bytes), copied by `func_0600EE48` (`0600EEFE`–`0600EF16`)
+  embedded 48×48 4-bpp tiles (25 × 1,152 bytes), copied by `landscape_init` (`0600EEFE`–`0600EF16`)
   to `VDP1_VRAM_CACHED + 0x68800`. In other `GRD*` files with non-zero `hdr[3]`, it holds
   extra data referenced via `D_060D9300` (unconfirmed: likely animated landscape tiles/palettes,
   see `0600EF48`–`0600EF5E`).
 - `+0x10`..`hdr[0]`: **1-based tile table** of 4-byte entries `{ u16 cmdcolr, u16 cmdsrca }`.
   Code indexes it from `0x0020000C + index * 4` (`0600F7A0`, `0601ED68`).
 
-Dimensions and colour mode are fixed in `func_0600EE48` (`0600EEC0`–`0600EEEA`):
+Dimensions and colour mode are fixed in `landscape_init` (`0600EEC0`–`0600EEEA`):
 
 - **Size (`CMDSIZE`):** `0x0318` (24×24) for all normal stages; `0x0630` (48×48) for stage 7 (`GRDREALA`).
 - **Colour mode (`CMDPMOD`):** `0x10CC` (4-bpp CLUT mode `001`, Gouraud shading, `SPD=1` opaque pixel 0,
   `ECD=1`, pre-clipping disable) for all stages except stage 10 (`GTXMAGNE`), which uses `0x108C`
   (`SPD=0`, transparent pixel 0).
 
-## Player textures (`PLTEX.BIN`) and the texture loader (`func_0601ED20`)
+## Player textures (`PLTEX.BIN`) and the texture loader (`tex_load_list`)
 
 `PLTEX.PRS` (102,108 bytes = `0x18EDC` decompressed) is loaded by `load_title_data` to Low
 Work RAM at `0x00280000`–`0x00298EDC`. Like `GTX*`, it has **no header**: it is a packed
 blob of raw 4-bpp pixel strips, 16-colour RGB555 palettes, and VDP2 HUD/font cell data at
 the tail.
 
-### Boot-time loading (`func_0601EC94` at `0601EC94`)
+### Boot-time loading (`tex_init_tables` at `0601EC94`)
 
-`func_0601EC94` initializes the VRAM and descriptor cursors:
+`tex_init_tables` initializes the VRAM and descriptor cursors:
 
 - `GBR_VDP1_ADDRTBL_PTR` (`+0x340`) ← `0x060F0400`
 - `GBR_TEX_VRAM_OFS` (`+0x344`, `r3`) ← `0x00019800`
 - `GBR_TEX_VRAM_PTR` (`+0x348`, `r7`) ← `VDP1_VRAM + 0x10000`
 - `r8` ← `VDP1_VRAM` (`0x05C00000`)
 
-It then calls `func_0601ED20` twice:
+It then calls `tex_load_list` twice:
 
 1. `D_06011B94` (5 sublists: `06011BAC`, `06012150`, `060123D8`, `060126C4`, `060127E8`;
    269 entries) → populates `model_texture_table` (`0x060ED000`) and saves the cursor in
@@ -88,11 +88,11 @@ It then calls `func_0601ED20` twice:
 2. `D_06012E00` (1 sublist: `06012E08`; 50 entries) → populates `sprite_texture_table`
    (`0x060EE800`) and saves the cursor in `GBR_TEXDESC_PTR1` (`+0x350`).
 
-Stage-specific textures are appended later from `PRG*` overlays via `func_0601EBA8`
+Stage-specific textures are appended later from `PRG*` overlays via `tex_load_stage`
 (`D_06011AEC` for models, `D_06011B2C` for sprites), `func_0601EBF8`, `func_0601EC24`,
 `func_0601EC48`, and `func_0601ECE8` (`D_06011B6C`).
 
-### Descriptor list format (`func_0601ED20`, `0601ED20`–`0601EF5A`)
+### Descriptor list format (`tex_load_list`, `0601ED20`–`0601EF5A`)
 
 `r2` points to a list of sublist pointers terminated by a negative word (`0xFFFFFFFF`).
 Each sublist contains variable-length entries terminated by `0xFFFFFFFF`:
@@ -155,7 +155,7 @@ Across `D_06011B94` and `D_06012E00`, `PLTEX.BIN` (102,108 bytes) contains:
 
 ## Draw-time texture lookup
 
-`func_0601ED20` writes an 8-byte runtime descriptor into `model_texture_table` (`0x060ED000`)
+`tex_load_list` writes an 8-byte runtime descriptor into `model_texture_table` (`0x060ED000`)
 or `sprite_texture_table` (`0x060EE800`):
 
 ```
@@ -169,28 +169,17 @@ or `sprite_texture_table` (`0x060EE800`):
   - `0`: untextured.
   - `> 0`: 1-based index into `model_texture_table` (`(id - 1) * 8`). A single 32-bit move
     copies `cmdsrca` and `cmdsize` straight into `VCMD_SRCA` (`+8`) and `VCMD_SIZE` (`+10`).
-  - `< 0`: indirect animated/dynamic slot — `(-id - 1) * 4` into `D_060F0000`, which holds
+  - `< 0`: indirect animated/dynamic slot — `(-id - 1) * 4` into `dyn_texture_slots`, which holds
     `{ u16 model_tex_id, u16 extra_cmdctrl }`.
-  - `func_0601FCB0` (`0601FCB0`–`0601FCEB`) computes `VCMD_COLR` (`+6`): if `CMDPMOD` bit 3
+  - `poly_set_cmdcolr` (`0601FCB0`–`0601FCEB`) computes `VCMD_COLR` (`+6`): if `CMDPMOD` bit 3
     is set (4-bpp CLUT), it computes `fog = clamp(((z >> 16) - GBR_FOG_NEAR) * GBR_FOG_STEP >> 16, 0, 7)`
     and writes `desc->cmdcolr + (fog * 4)` (each 16-colour CLUT is 32 bytes = 4 VRAM/8 units);
     otherwise it writes `desc->cmdcolr & 0x7FFF`.
 - **Sprites** (`spr_draw_obj`, `060204E4.s:36`–`65`): same 1-based lookup into
-  `sprite_texture_table`, with `func_06020A7C` (`06020A7C`) applying the same 0..7 depth-fog
+  `sprite_texture_table`, with `spr_set_cmdcolr` (`06020A7C`) applying the same 0..7 depth-fog
   CLUT offset (or reading `VCMD_COLR` from the object at `@(18,r1)` when `CMDPMOD` bit 3 is 0).
 - **Landscape** (`0600EE48.s:1226`): reads `{ cmdcolr, cmdsrca }` directly from `GRD*` at
   `0x0020000C + tile_id * 4` and emits `0x0318` (or `0x0630` for Reala) quads.
-
-## Proposed symbol renames
-
-- `func_0601EC94` → `tex_init_tables`
-- `func_0601ED20` → `tex_load_list`
-- `func_0601EBA8` → `tex_load_stage`
-- `func_0601FCB0` → `poly_set_cmdcolr`
-- `func_06020A7C` → `spr_set_cmdcolr`
-- `func_0600EE48` → `landscape_init`
-- `D_060F0000` → `dyn_texture_slots`
-- `D_060F0400` → `tex_vram_addr_table`
 
 ## Per-stage texture budgets and DS format mapping
 

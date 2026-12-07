@@ -744,7 +744,7 @@
 .L0601E9C0:
 	.long VDP1_REGS
 .L0601E9C4:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L0601E9C8:
 	.long vdp1_list_buf
 .L0601E9CC:

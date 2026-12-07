@@ -314,7 +314,7 @@
 .L0603D578:
 	.long D_060F0008
 .L0603D57C:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L0603D580:
 	.long D_0603D5F0
 .L0603D584:

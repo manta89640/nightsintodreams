@@ -119,7 +119,7 @@
 .L0602B2E0:
 	.long D_060ECFF0
 .L0602B2E4:
-	.long D_060F0400
+	.long tex_vram_addr_table
 	endlabel func_0602B226
 
 	.section .data.0602B2E8,"aw",@progbits

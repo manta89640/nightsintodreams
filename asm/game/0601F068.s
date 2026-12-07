@@ -1463,14 +1463,14 @@
 	mov.w	@(4,r10),r0
 	mov.w	r0,@(4,r3)
 	add	#2,r7
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	bra	.L0601FBE8
 	nop
 .L0601FB7E:
 	.short 0x1000
 .L0601FB80:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L0601FB84:
 	.long model_texture_table
 .L0601FB88:
@@ -1490,7 +1490,7 @@
 	or	r12,r0
 .L0601FBA4:
 	mov.w	r0,@(4,r3)
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	bra	.L0601FBE0
 	nop
@@ -1610,7 +1610,7 @@
 	mov.w	r0,@r3
 	mov.w	@(4,r10),r0
 	mov.w	r0,@(4,r3)
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	mov	#-128,r14
 	shll	r14
@@ -1630,14 +1630,14 @@
 	.short 0x1000
 	.byte 0x00, 0x00
 .L0601FCA4:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L0601FCA8:
 	.long model_texture_table
 .L0601FCAC:
 	.long 0x0000FFFF
 	endlabel func_0601F88C
 
-	glabel func_0601FCB0
+	glabel poly_set_cmdcolr
 	tst	#8,r0
 	bt	.L0601FCD8
 	mov	r6,r14
@@ -1674,7 +1674,7 @@
 	add	r14,r0
 	rts
 	mov.w	r0,@(6,r3)
-	endlabel func_0601FCB0
+	endlabel poly_set_cmdcolr
 
 	glabel func_0601FCEE
 	mov.b	@(20,gbr),r0
@@ -2611,14 +2611,14 @@
 	mov.w	@(4,r10),r0
 	mov.w	r0,@(4,r3)
 	add	#2,r7
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	bra	.L06020418
 	nop
 .L060203AE:
 	.short 0x1000
 .L060203B0:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L060203B4:
 	.long model_texture_table
 .L060203B8:
@@ -2638,7 +2638,7 @@
 	or	r12,r0
 .L060203D4:
 	mov.w	r0,@(4,r3)
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	bra	.L06020410
 	nop
@@ -2760,7 +2760,7 @@
 	mov.w	r0,@r3
 	mov.w	@(4,r10),r0
 	mov.w	r0,@(4,r3)
-	bsr	func_0601FCB0
+	bsr	poly_set_cmdcolr
 	nop
 	mov	#-128,r14
 	shll	r14
@@ -2780,7 +2780,7 @@
 	.short 0x1000
 	.byte 0x00, 0x00
 .L060204D8:
-	.long D_060F0000
+	.long dyn_texture_slots
 .L060204DC:
 	.long model_texture_table
 .L060204E0:
