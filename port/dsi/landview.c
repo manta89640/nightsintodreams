@@ -24,6 +24,8 @@
 #define LIST_BUDGET 758          /* GBR_VDP1_LEFT1 for a 0x6000-byte list */
 #define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
 #define DEMO_TICKS 3600
+#define TICK_US 16683            /* one game tick: a Saturn NTSC field */
+#define MAX_PAIRS 4              /* catching up at most this many pairs a frame */
 
 static uint8_t *vram;            /* image of VDP1 VRAM */
 static struct terrain_state state;
@@ -32,6 +34,9 @@ static struct terrain_cam cam;
 static struct stage_play play;
 static struct stage_files files;
 static unsigned tick;
+static uint64_t clock_us;        /* real time the game has been run up to */
+static unsigned paced_ticks, paced_frames;
+static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
 
 /* The bodies' list (the game's list 0), kept from the last draw tick. */
 #define MODEL_CMDS 1024
@@ -179,6 +184,54 @@ static void draw_sky(void)
     sky_draw((int)((uint16_t)play.cam.yaw * 512 >> 16), 400 - (play.cam.pitch >> 6));
 }
 
+/* Like the Saturn, the game runs at 60 ticks a second and is drawn every
+ * other tick, after the tick that draws. Real time decides how many pairs of
+ * ticks run: when a frame takes longer, the next ones skip pictures, not time.
+ * Returns false when no pair is due yet (the last picture stays up). */
+static bool run_due_ticks(void)
+{
+    uint64_t now = plat_time_us();
+    unsigned pairs = (unsigned)((now - clock_us) / (2 * TICK_US));
+    if (!pairs)
+        return false;
+    if (pairs > MAX_PAIRS) {                /* too far behind: let time go */
+        clock_us = now - 2 * TICK_US * MAX_PAIRS;
+        pairs = MAX_PAIRS;
+    }
+    clock_us += (uint64_t)pairs * 2 * TICK_US;
+    uint64_t t0 = plat_time_us();
+    for (unsigned i = 0; i < pairs; i++) {
+        step();
+        step();
+    }
+    us_ticks += plat_time_us() - t0;
+    paced_ticks += pairs * 2;
+    paced_frames++;
+    return true;
+}
+
+void landview_pace_reset(void)
+{
+    clock_us = plat_time_us();
+    paced_ticks = paced_frames = 0;
+    us_ticks = us_terrain = us_draw = us_sky = 0;
+}
+
+void landview_pace_stats(unsigned *ticks, unsigned *frames)
+{
+    *ticks = paced_ticks;
+    *frames = paced_frames;
+}
+
+void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *draw_ms,
+                         unsigned *sky_ms)
+{
+    *sky_ms = (unsigned)(us_sky / 1000);
+    *ticks_ms = (unsigned)(us_ticks / 1000);
+    *terrain_ms = (unsigned)(us_terrain / 1000);
+    *draw_ms = (unsigned)(us_draw / 1000);
+}
+
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
     (void)held;
@@ -187,10 +240,15 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
         landtex_load(landtex_stage() + 1);
         enter_stage();
         landview_music();
+        landview_pace_reset();
     }
     if (pressed & PAD_A)
         restart_demo();
-    step();
+    if (st) {
+        step();                             /* the boot check: one tick a call */
+    } else if (!run_due_ticks()) {
+        return;
+    }
 
     const struct obj_body *pl = &play.pl_obj->b;
     cam_fill_terrain_cam(&play.cam, &cam);
@@ -198,7 +256,9 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     cam.player_x = pl->x;                   /* stage hooks read the player */
     cam.player_y = pl->y;
     cam.player_z = pl->z;
+    uint64_t ts = plat_time_us();
     draw_sky();
+    us_sky += plat_time_us() - ts;
 
     uint64_t t0 = plat_time_us();
     terrain_render(&state, landtex_land(), &cam, &out);
@@ -220,6 +280,8 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     while (GFX_STATUS & BIT(27))     /* geometry engine busy */
         ;
     uint64_t t2 = plat_time_us();
+    us_terrain += t1 - t0;
+    us_draw += t2 - t1;
     if (st) {
         st->commands = drawn;
         st->missing = vdp1_gx_missing();

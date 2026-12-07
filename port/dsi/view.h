@@ -22,6 +22,12 @@ struct landview_stats {
 void landview_enter(void);      /* the stage's demo, from its start */
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */
+/* With stats, one tick a call (the boot check); without, as many ticks as
+ * real time asks for, in draw pairs. */
 void landview_frame(uint32_t pad_held, uint32_t pad_pressed, struct landview_stats *stats);
+void landview_pace_reset(void);  /* start real-time pacing from now */
+void landview_pace_stats(unsigned *ticks, unsigned *frames);  /* since the reset */
+void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *draw_ms,
+                         unsigned *sky_ms);
 
 #endif

@@ -146,6 +146,39 @@ static bool music_check(void)
  * port still matches the game (docs/game.md). */
 #define CAPTURE_TICK 300
 
+/* The viewer as it runs: three seconds of the Forest demo with its music,
+ * paced by real time. The game should keep 60 ticks a second whatever the
+ * picture rate. */
+static bool pace_check(void)
+{
+    enum { FRAMES = 180 };
+    landtex_load(0);
+    landview_enter();
+    landview_music();
+    landview_pace_reset();
+    uint64_t t0 = plat_time_us();
+    uint64_t wait_us = 0, music_us = 0;
+    for (unsigned i = 0; i < FRAMES; i++) {
+        uint64_t a = plat_time_us();
+        plat_frame_end();
+        uint64_t b = plat_time_us();
+        music_frame();
+        music_us += plat_time_us() - b;
+        wait_us += b - a;
+        landview_frame(0, 0, NULL);
+    }
+    unsigned ticks, frames;
+    landview_pace_stats(&ticks, &frames);
+    unsigned ms = (unsigned)((plat_time_us() - t0) / 1000);
+    music_stop();
+    unsigned t_ms, r_ms, d_ms, s_ms;
+    landview_pace_times(&t_ms, &r_ms, &d_ms, &s_ms);
+    plat_log("Pace: %u ticks, %u pictures\nin %u ms: ticks %u, terrain %u,\ndraw %u, sky %u, music %u,\nvblank wait %u\n",
+             ticks, frames, ms, t_ms, r_ms, d_ms, s_ms,
+             (unsigned)(music_us / 1000), (unsigned)(wait_us / 1000));
+    return ticks * 1000u >= ms * 57u;       /* within 5% of 60 a second */
+}
+
 static bool self_check(void)
 {
     view_init();
@@ -177,7 +210,7 @@ static bool self_check(void)
     }
     landtex_load(0);
     landview_enter();
-    return sound_check() && music_check();
+    return sound_check() && music_check() && pace_check();
 }
 
 int main(void)
@@ -204,8 +237,10 @@ int main(void)
     plat_set_result(ok);
 
     bool land = true;
-    if (ok)
+    if (ok) {
         landview_music();
+        landview_pace_reset();
+    }
     while (ok && plat_frame_end()) {
         if (plat_pad_pressed() & PAD_START) {
             land = !land;
@@ -213,6 +248,7 @@ int main(void)
             if (land) {
                 landview_enter();
                 landview_music();
+                landview_pace_reset();
             } else {
                 tileview_enter();
             }
