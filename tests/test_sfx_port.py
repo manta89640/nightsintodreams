@@ -26,6 +26,7 @@ SND_SEQ_START, SND_SEQ_STOP = 0x0600E4C4, 0x0600E4F6
 
 # The calls (jsr) the port makes too, and where (port/common/player.c, stage.c)
 SITES = {
+    0x06018878,                                        # paraloop formed
     0x060235E0, 0x0602363A, 0x06023668, 0x06023694,    # the child's jump
     0x06023764, 0x06023790, 0x060237C2,                # a held jump's bounce on landing
     0x060241D2,                                        # NiGHTS' dash
@@ -33,7 +34,16 @@ SITES = {
     0x06024B96,                                        # the L+R loop
     0x06032520,                                        # the dream's opening
     0x06033370,                                        # the Ideya closing in
+    0x06034796,                                        # Nightmaren #1 arriving at player
     0x0603E486,                                        # dualizing at the Ideya Palace
+    0x0603F6B6,                                        # Ideya Capture #0 breaking
+    0x06040598,                                        # booster
+    0x06042978,                                        # blue chip direct pickup
+    0x06042BF4,                                        # yellow star direct pickup
+    0x060B0716,                                        # Ocean geyser
+    0x060B0E48, 0x060B0EA8,                            # Ocean launcher
+    0x060BAB80,                                        # Alps waterfall stream
+    0x060BD35A,                                        # Rubber spring
 }
 
 HARNESS = r"""

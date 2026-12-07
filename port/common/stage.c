@@ -1472,7 +1472,8 @@ static void paraloop_form_handler(struct obj_sys *sys, struct obj_node *obj, voi
     sp->paraloop_live = -1;
     obj->b.rot_y = sp->pl_obj->b.rot_y;
     w0_set16(obj, LOOP_TIMER, 30);
-    /* Also: the loop's size for the score (D_060FFE70), a sound, and the
+    sfx_play(1, 1, 6);          /* 0x06018878 */
+    /* Also: the loop's size for the score (D_060FFE70) and the
      * ring it draws (func_06018A14, on obj_list_stage). */
     obj->handler = paraloop_handler;
     obj->handler_id = 0x06018910u;
@@ -1588,6 +1589,7 @@ static void blue_chip_handler(struct obj_sys *sys, struct obj_node *obj, void *u
         if (sp->chips_held < 99u) {
             sp->chips_held++;
         }
+        sfx_play(5, 1, 15);     /* 0x06042978 */
         stage_collect_free(sp, sys, obj);
     }
 }
@@ -1626,6 +1628,7 @@ static void yellow_star_handler(struct obj_sys *sys, struct obj_node *obj, void 
         if (sp->stars_held < 255u) {
             sp->stars_held++;
         }
+        sfx_play(4, 1, 22);     /* 0x06042BF4 */
         stage_collect_free(sp, sys, obj);
     }
 }
@@ -1757,6 +1760,7 @@ static void capture0_absorb_handler(struct obj_sys *sys, struct obj_node *obj, v
             obj->b.work0[9] = 0x6Cu;
             obj->handler = capture0_break_handler;
             obj->handler_id = 0x0603F714u;
+            sfx_play(4, 1, 32); /* 0x0603F6B6 */
             return;
         }
         sp->chips_held = 0;
@@ -1937,6 +1941,9 @@ static void geyser_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     struct obj_node *pl = sp->pl_obj;
     if (obj->b.anim_timer == 0u) {
         int16_t cnt = (int16_t)((uint32_t)obj->b.work76 >> 16);
+        if (obj->b.anim_index != 0u && (sp->gs.tick_count & 15u) == 0u) {
+            sfx_play(3, 3, 11); /* PRG4P 0x060B0716 */
+        }
         if (obj->b.anim_index != 0u && pl->b.work0[6] == 0u &&
             pl->b.course == obj->b.course) {
             sp->pl.thrust -= (sp->pl.thrust >> 4);
@@ -2313,6 +2320,7 @@ static void launcher_handler(struct obj_sys *sys, struct obj_node *obj, void *us
         /* PRG4P 0x060B0E88: ready again once NiGHTS has left. */
         if (!near) {
             obj->b.anim_timer = 0;
+            sfx_play(3, 3, 5);  /* PRG4P 0x060B0EA8 */
         }
         return;
     }
@@ -2359,6 +2367,7 @@ static void launcher_handler(struct obj_sys *sys, struct obj_node *obj, void *us
     }
     obj->b.anim_timer = 1;
     player_launch(&sp->pl, pl, (int16_t)(0x8000u + away), 0x00040000);
+    sfx_play(3, 3, 5);          /* PRG4P 0x060B0E48 */
 }
 
 /* PRG4P 0x060B0C58: the launcher's init. */
@@ -3069,8 +3078,8 @@ static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     }
     if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 40 << 16) >= 0) {
         player_dash_launch(&sp->pl, sp->pl_obj, obj, 0x00040000);
-        /* Also a sound, and it restarts the current's animation
-         * (D_06040538, func_060404CE). */
+        sfx_play(3, 1, 27);     /* 0x06040598 */
+        /* Also restarts the current's animation (D_06040538, func_060404CE). */
     }
 }
 
@@ -3532,7 +3541,7 @@ static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *
             sp->nightmaren.target_z = sp->pl_obj->b.z;
             nightmaren_launch(sp);
             if (sp->nightmaren.dist_rem <= 0) {
-                sfx_play(4, 1, 31);     /* 0x06034798 */
+                sfx_play(4, 1, 31);     /* 0x06034796 */
                 sp->nightmaren.state = 2;
             }
         }
