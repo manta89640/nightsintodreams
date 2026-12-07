@@ -166,6 +166,11 @@ class SaturnSys(interp.CPU):
         buf, off = self._resolve_ram(a)
         if buf is not None:
             buf[off:off + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "big")
+            if buf is self.hwram and self.cache:
+                for k in range(0, n, 2):
+                    self.cache.pop((a + k) & ~1, None)
+                if n == 1:
+                    self.cache.pop(a & ~1, None)
             return
         if 0xFFFFFF00 <= a <= 0xFFFFFF1F:
             self.divu.write(a - 0xFFFFFF00, v)

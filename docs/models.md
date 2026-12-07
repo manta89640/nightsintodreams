@@ -80,21 +80,21 @@ Implemented in `src/game/0600C9C8.s` and `src/game/0600CF6C.s` (constants in `in
   `[m00, m01, m02, tx; m10, m11, m12, ty; m20, m21, m22, tz]`.
 - **Stack:** 20 entries (`mtx_stack` at `0x0600C608`). `GBR_MTX` (`GBR+0x78`) points to the current top matrix; `GBR_MTX_DEPTH` (`GBR+0x7C`) holds the depth (`0..19`).
   - `mtx_init` (`0x0600C9C8`): resets stack to depth 0 with the identity matrix.
-  - `mtx_push` (`0x0600C9FA`): copies current 48-byte matrix to `top + 48`, increments `GBR_MTX_DEPTH`.
-  - `mtx_push_identity` (`0x0600C9E2`): pushes an identity matrix onto the stack.
-  - `mtx_pop` (`0x0600CA10`): decrements `GBR_MTX` by 48 and `GBR_MTX_DEPTH` by 1.
+  - `mtx_push` (`0x0600CA24`): copies current 48-byte matrix to `top + 48`, increments `GBR_MTX_DEPTH`.
+  - `mtx_push_identity` (`0x0600C9F2`): pushes an identity matrix onto the stack.
+  - `mtx_pop` (`0x0600CA4E`): decrements `GBR_MTX` by 48 and `GBR_MTX_DEPTH` by 1.
 - **Angles and trigonometry (`math_sincos` at `0x0600CA24`, `math_sincos_fx` at `0x0600CA48`):**
   - 16-bit full circle (`0..65535` = `0..2π`).
   - Rounded to 12 bits: `idx = ((uint16_t)(angle + 8)) >> 4`, indexing the 4,096-entry 2.14 tables `sin_table` (`0x06007E04`) and `cos_table` (`0x06008604`), which are exact `trunc(sin(idx * 2π / 4096) * 16384)`.
   - `math_sincos_fx` shifts left by 2 (`<< 2`) to produce 16.16 `s` and `c`.
 - **Fixed-point multiply:** `dmuls.l a, b; sts mach, hi; sts macl, lo; xtrct hi, lo` computes `(int32_t)(((int64_t)a * b) >> 16)` (truncating toward `-∞`, i.e., arithmetic right shift by 16).
 - **Transformations (all post-multiply `M = M * T`):**
-  - `mtx_rot_x` (`0x0600CA7A`), `mtx_rot_y` (`0x0600CB02`), `mtx_rot_z` (`0x0600CB7A`): right-hand post-multiplication of columns `(1,2)`, `(0,2)`, `(0,1)` respectively:
-    - `rot_x`: `c1' = c1*c + c2*s`, `c2' = c2*c - c1*s`
-    - `rot_y`: `c0' = c0*c - c2*s`, `c2' = c2*c + c0*s`
-    - `rot_z`: `c0' = c0*c + c1*s`, `c1' = c1*c - c0*s`
-  - `mtx_translate` (`0x0600CBF2`): `tx += m00*x + m01*y + m02*z` (using 48-bit `mac.l` accumulation followed by `xtrct`), and similarly for `ty`, `tz`.
-  - `mtx_scale` (`0x0600D04A`): scales column 0 by `sx`, column 1 by `sy`, column 2 by `sz` (`dmuls.l` + `xtrct`).
+  - `mtx_rot_x` (`0x0600CA7A`), `mtx_rot_y` (`0x0600CAF8`), `mtx_rot_z` (`0x0600CB68`): right-hand post-multiplication of columns `(1,2)`, `(0,2)`, `(0,1)` using 64-bit `mac.l` accumulation + `xtrct`:
+    - `rot_x`: `c1' = (c1*c + c2*s)>>16`, `c2' = (c2*c + c1*(-s))>>16`
+    - `rot_y`: `c0' = (c0*c + c2*(-s))>>16`, `c2' = (c2*c + c0*s)>>16`
+    - `rot_z`: `c0' = (c0*c + c1*s)>>16`, `c1' = (c1*c + c0*(-s))>>16`
+  - `mtx_translate` (`0x0600CBDA`): `tx += m00*x + m01*y + m02*z` (using `mac.l` accumulation followed by `xtrct`), and similarly for `ty`, `tz`.
+  - `mtx_scale` (`0x0600D018`): scales column 0 by `sx`, column 1 by `sy`, column 2 by `sz` (`dmuls.l` + `xtrct`).
   - `mtx_transform_points` (`0x0600CC34`): transforms `r9` vectors from `r10` to `r11` using `mac.l` + `xtrct` + translation.
 
 ---
@@ -139,9 +139,9 @@ If culled, `GBR_CULL_PARITY ^= 1` and `obj+30 = (obj+30 & ~1) | 0x80 | GBR_CULL_
 
 ## 5. Lighting, Gouraud Shading, and Fog
 
-- **`light_set_dir` (`0x0600CCA0`, `src/game/0600C9C8.s`):** Takes colour ramp pointer `r8`, 16.16 direction `(r5, r6, r7)`, and object scale `r4`. If `r4 != 0x10000`, divides each component by `r4` using `DIVU` (`(v << 16) / r4`). Rotates the direction by `GBR_CAM_YAW` (Y-axis) and `-GBR_CAM_PITCH` (X-axis), storing `{ramp, lx, ly, lz}` at `light` (`0x0600CD50`).
+- **`light_set_dir` (`0x0600CC8E`, `src/game/0600C9C8.s`):** Takes colour ramp pointer `r8`, 16.16 direction `(r5, r6, r7)`, and object scale `r4`. If `r4 != 0x10000`, divides each component by `r4` using `DIVU` (`(v << 16) / r4`). Rotates the direction by `GBR_CAM_YAW` (Y-axis) and `-GBR_CAM_PITCH` (X-axis), storing `{ramp, lx, ly, lz}` at `light` (`0x0600CD50`).
 - **`light_shade_model` (`0x0600CF6C`, `src/game/0600CF6C.s`):**
-  1. For each vertex normal `n` in `model->normals`: rotates `n` by the top matrix's 3×3 rotation, computes `dot = rx*lx + ry*ly + rz*lz` (`mac.l` + `xtrct`), computes `idx = clamp(((dot >> 10) + 62), 0, 126) & ~1`, and fetches the RGB555 colour `light.ramp[idx >> 1]` into `light_vertex_colors[i]`.
+  1. For each vertex normal `n` in `model->normals`: rotates `n` by the top matrix's 3×3 rotation, computes `dot = rx*lx + ry*ly + rz*lz` (`mac.l` + `xtrct`), computes `idx = max(((int16_t)((uint32_t)dot >> 10)) + 62, 0) & 126` (no upper clamp; wraps mod 128), and fetches the RGB555 colour `light.ramp[idx >> 1]` into `light_vertex_colors[i]`.
   2. For each polygon in `model->polygons`: looks up the 4 vertex colours (handling `v2 < 0` as `(-v2 - 8)`) and writes 4 `u16` values (8 bytes) into `GBR_GOURAUD_PTR`, advancing `GBR_GOURAUD_PTR`.
 - **Fog (`poly_set_cmdcolr` `0x0601FCB0`, `func_0601FCEE` `0x0601FCEE`):**
   - `dz = (z >> 16) - GBR_FOG_NEAR` (default `0x140`). If `dz < 0`, `fog = 0`; else `fog = min((dz * GBR_FOG_SCALE) >> 16, 7)` (default `GBR_FOG_SCALE = 0x555`).
