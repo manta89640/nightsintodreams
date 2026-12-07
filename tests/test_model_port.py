@@ -90,6 +90,7 @@ HARNESS_C = r"""
 #include "model.h"
 #include "sprite.h"
 #include "vdp1_cmd.h"
+#include "be.h"
 
 #define MAX_CMDS 2048
 
@@ -194,10 +195,10 @@ static int run_mtx_mode(FILE *fin, FILE *fout, const uint8_t *nights)
         /* Shade NiGHTS part 0 (0x06052BCC) */
         uint32_t mod_ofs = 0x06052BCCu - 0x06004000u;
         const uint8_t *mh = nights + mod_ofs;
-        uint32_t npts = ((uint32_t)mh[4]<<24)|((uint32_t)mh[5]<<16)|((uint32_t)mh[6]<<8)|mh[7];
-        uint32_t poly_a = ((uint32_t)mh[8]<<24)|((uint32_t)mh[9]<<16)|((uint32_t)mh[10]<<8)|mh[11];
-        uint32_t npolys = ((uint32_t)mh[12]<<24)|((uint32_t)mh[13]<<16)|((uint32_t)mh[14]<<8)|mh[15];
-        uint32_t norm_a = ((uint32_t)mh[20]<<24)|((uint32_t)mh[21]<<16)|((uint32_t)mh[22]<<8)|mh[23];
+        uint32_t npts = be32(mh + 4);
+        uint32_t poly_a = be32(mh + 8);
+        uint32_t npolys = be32(mh + 12);
+        uint32_t norm_a = be32(mh + 20);
         uint16_t gouraud[256];
         uint32_t nw = light_shade_model_be(&ms, &lt,
             nights + (norm_a - 0x06004000u), npts,
@@ -226,14 +227,11 @@ static int run_model_mode(FILE *fin, FILE *fout, const uint8_t *bin, uint32_t ba
         const uint8_t *mh = bin + (mod_addr - base_addr);
 
         struct model_raw mr;
-        uint32_t pts_a = ((uint32_t)mh[0]<<24)|((uint32_t)mh[1]<<16)|((uint32_t)mh[2]<<8)|mh[3];
-        mr.points = bin + (pts_a - base_addr);
-        mr.num_points = ((uint32_t)mh[4]<<24)|((uint32_t)mh[5]<<16)|((uint32_t)mh[6]<<8)|mh[7];
-        uint32_t pol_a = ((uint32_t)mh[8]<<24)|((uint32_t)mh[9]<<16)|((uint32_t)mh[10]<<8)|mh[11];
-        mr.polygons = bin + (pol_a - base_addr);
-        mr.num_polygons = ((uint32_t)mh[12]<<24)|((uint32_t)mh[13]<<16)|((uint32_t)mh[14]<<8)|mh[15];
-        uint32_t atr_a = ((uint32_t)mh[16]<<24)|((uint32_t)mh[17]<<16)|((uint32_t)mh[18]<<8)|mh[19];
-        mr.attrs = bin + (atr_a - base_addr);
+        mr.points = bin + (be32(mh) - base_addr);
+        mr.num_points = be32(mh + 4);
+        mr.polygons = bin + (be32(mh + 8) - base_addr);
+        mr.num_polygons = be32(mh + 12);
+        mr.attrs = bin + (be32(mh + 16) - base_addr);
         mr.normals = NULL;
 
         struct mtx_stack ms;
@@ -361,19 +359,19 @@ static int run_sprite_mode(FILE *fin, FILE *fout)
             struct sprite_2d_entry ents[32];
             for (uint32_t i = 0; i < n_desc; i++) {
                 const uint8_t *q = blob + i * 16;
-                descs[i].colr_base = (uint16_t)(((uint16_t)q[0]<<8)|q[1]);
-                descs[i].pmod      = (uint16_t)(((uint16_t)q[2]<<8)|q[3]);
-                descs[i].srca_ofs  = (uint16_t)(((uint16_t)q[4]<<8)|q[5]);
-                descs[i].size      = (uint16_t)(((uint16_t)q[6]<<8)|q[7]);
+                descs[i].colr_base = be16(q);
+                descs[i].pmod      = be16(q + 2);
+                descs[i].srca_ofs  = be16(q + 4);
+                descs[i].size      = be16(q + 6);
             }
             const uint8_t *ebase = blob + n_desc * 16;
             for (uint32_t i = 0; i < n_ent; i++) {
                 const uint8_t *q = ebase + i * 8;
-                ents[i].desc_idx = (int16_t)(((uint16_t)q[0]<<8)|q[1]);
+                ents[i].desc_idx = (int16_t)be16(q);
                 ents[i].pal_hi   = q[2];
                 ents[i].ctrl_lo  = q[3];
-                ents[i].x        = (int16_t)(((uint16_t)q[4]<<8)|q[5]);
-                ents[i].y        = (int16_t)(((uint16_t)q[6]<<8)|q[7]);
+                ents[i].x        = (int16_t)be16(q + 4);
+                ents[i].y        = (int16_t)be16(q + 6);
             }
             if (path_kind == 3) {
                 sprite_draw_2d(&zl, &ents[0], descs, srca_base, fixed_z);
