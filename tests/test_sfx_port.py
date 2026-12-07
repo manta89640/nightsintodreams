@@ -111,9 +111,9 @@ def build(tmp):
     src, exe = os.path.join(tmp, "harness.c"), os.path.join(tmp, "harness")
     with open(src, "w") as f:
         f.write(HARNESS)
-    names = ["obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain", "stage", "player_draw", "light", "tex", "sfx"]
+    from test_game_port import PORT_SOURCES
     subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{PORT_COMMON}", src] +
-                   [os.path.join(PORT_COMMON, n + ".c") for n in names] + ["-o", exe], check=True)
+                   PORT_SOURCES + ["-o", exe], check=True)
     return exe
 
 

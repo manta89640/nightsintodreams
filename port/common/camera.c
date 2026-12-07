@@ -585,12 +585,13 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
     }
 
     /* func_0603098C: with a child, L and R turn the view by 90 degrees. */
-    if (form != 0 && (w->pad_trig & 0x18u)) {
+    uint8_t trig_hi = (uint8_t)(w->pad_trig >> 8);
+    if (form != 0 && (trig_hi & 0x18u)) {
         int16_t turn = 0;
-        if (w->pad_trig & 0x10u) {
+        if (trig_hi & 0x10u) {
             turn = 0x4000;
         }
-        if (w->pad_trig & 0x08u) {
+        if (trig_hi & 0x08u) {
             turn = (int16_t)0xC000;
         }
         cs->yaw_offset = (int16_t)(((uint16_t)cs->yaw_offset + (uint16_t)turn) & 0xC000u);

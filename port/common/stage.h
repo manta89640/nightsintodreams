@@ -18,6 +18,7 @@
 #include "obj.h"
 #include "player.h"
 #include "player_draw.h"
+#include "spawn.h"
 #include "terrain.h"
 
 /* The game files a stage needs, as loaded. */
@@ -40,6 +41,13 @@ struct stage_files {
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
     uint32_t demo_size;
+};
+
+/* player_trail: where NiGHTS has been, a point a tick. */
+struct trail_point {
+    int32_t x, y, z;
+    uint32_t cp_rot;   /* +12: course_pos >> 16, then rot_z; a solid object
+                          pushing NiGHTS stores the whole course_pos here */
 };
 
 struct stage_play {
@@ -78,9 +86,23 @@ struct stage_play {
         uint8_t step;        /* its handler: 0 func_060221B0, 1 func_06022208, 2 waiting */
         uint8_t wake;        /* r12+40: its reaction to the child (P2_*) */
     } p2;
-    uint8_t p2_spawned;      /* the palace's obj+14 */
+    struct obj_node *palace; /* D_060F30F4: the Ideya Palace while it is spawned */
     struct terrain_state terrain;
     struct land land;
+    struct spawn_sys spawn;
+    struct ground_box next_solids[GROUND_MAX_BOXES];
+    uint8_t next_n_solids;
+    struct trail_point trail[256]; /* player_trail (0x060F1000) */
+    uint16_t trail_head;     /* player_trail_head: byte offset (step 16, mask 0x0FF0) */
+    struct {                 /* the trail manager's fields (func_06017F80) */
+        int16_t turn_was;    /* obj+18: the last way NiGHTS rolled */
+        int16_t turn;        /* obj+20: which way NiGHTS is rolling: -1, 0, 1 */
+        int32_t turn_tick;   /* obj+32: when NiGHTS last stopped rolling */
+        int32_t loop_tick;   /* obj+36: where a paraloop may start, or -1 */
+    } trail_mgr;
+    struct obj_node *paraloop; /* D_060F3090: the latest paraloop */
+    int8_t paraloop_live;    /* D_060F30EC: -1 the frame a paraloop forms */
+    int16_t paraloop_bigger; /* play_state+12: paraloops count 1.5 times as big */
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */
@@ -102,8 +124,17 @@ struct stage_play {
     int16_t opening_timer;
     int16_t opening_signal;  /* D_060329D2: -1 Ideya gone, -2 cutscene done */
     int16_t opening_done;    /* D_060329D4: 1 once opening cutscene ends */
-    int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS */
+    int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS, 1 capture broken */
+    uint8_t stars_held;      /* play_state[6]: yellow stars collected */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
+    uint8_t chips_held;      /* play_state[8]: blue chips held */
+    int32_t chips_needed;    /* chips_needed: blue chips left to break Capture #0 */
+    int32_t push_vx;         /* GBR_PUSH_VX (0x240) */
+    int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
+    struct touch_list touch; /* D_060FB7F8 */
+    int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
+    uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */
+    uint32_t rng;            /* GBR+752: LCG RNG */
     uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */
     uint32_t nights_size;
