@@ -106,6 +106,7 @@ static void send_levels(int16_t *lr, unsigned level, unsigned pan)
 static void slot_write(struct snd_song *s, unsigned n, unsigned r, unsigned v)
 {
     struct snd_slot *t = &s->slot[n];
+    t->touched = true;
     switch (r) {
     case 0:
         if (v & 0x1000)

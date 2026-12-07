@@ -83,3 +83,9 @@ bool snd_stage_start(const struct snd_stage *st, struct snd_song *song)
     snd_driver(st->tsk, st->tsk_size);
     return snd_song_start(song, &st->banks, st->parts, st->nparts, st->playlist);
 }
+
+bool snd_stage_start_fast(const struct snd_stage *st, struct snd_fast *fast, unsigned rate)
+{
+    snd_driver(st->tsk, st->tsk_size);
+    return snd_fast_start(fast, &st->banks, st->parts, st->nparts, st->playlist, rate);
+}

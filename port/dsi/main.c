@@ -58,33 +58,55 @@ static bool load_main_program(void)
     return true;
 }
 
-/* How long the exact sound player (port/common/snd.c) takes for a second of
- * music, before any DSi-specific backend exists. */
+#define SOUND_RATE 32728    /* the DS mixer's own rate */
+
+/* How long the music takes to make: a second of the exact player
+ * (port/common/snd.c), which the DSi can't afford, then the fast renderer on
+ * every stage's song, as milliseconds of ARM9 per second of music: on average
+ * and for the busiest second. */
 static bool sound_check(void)
 {
+    static const char *const stems[] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
     static struct snd_stage stage;
-    static struct snd_song song;
+    static struct snd_fast fast;
     static int16_t buf[2 * 1024];
-    if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &song)) {
+    enum { SECONDS = 8 };
+
+    if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &fast.song)) {
         plat_log("Sound: can't load ALPS\n");
         return false;
     }
     uint64_t t0 = plat_time_us();
-    for (unsigned done = 0; done < SND_RATE; done += 1024) {
-        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
-        snd_render(&song, buf, n);
-    }
-    uint64_t us = plat_time_us() - t0;
-    song.no_effect = true;
-    t0 = plat_time_us();
-    for (unsigned done = 0; done < SND_RATE; done += 1024) {
-        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
-        snd_render(&song, buf, n);
-    }
-    uint64_t dry = plat_time_us() - t0;
-    plat_log("\nSound: 1 s of ALPS takes %lu ms\n(%lu ms without the DSP)\n",
-             (unsigned long)(us / 1000), (unsigned long)(dry / 1000));
+    for (unsigned done = 0; done < SND_RATE; done += 1024)
+        snd_render(&fast.song, buf, SND_RATE - done < 1024 ? SND_RATE - done : 1024);
+    plat_log("\nSound: 1 s of ALPS takes\n%lu ms played exactly\n", (unsigned long)((plat_time_us() - t0) / 1000));
     snd_stage_free(&stage);
+
+    plat_log("Fast, %u Hz: ms per second,\naverage and worst of %u s\n", SOUND_RATE, SECONDS);
+    for (unsigned i = 0; i < sizeof stems / sizeof stems[0]; i++) {
+        if (!snd_stage_load(&stage, stems[i], 0) || !snd_stage_start_fast(&stage, &fast, SOUND_RATE)) {
+            plat_log("Sound: can't load %s\n", stems[i]);
+            return false;
+        }
+        uint32_t total = 0, worst = 0, sum = 0;
+        for (unsigned sec = 0; sec < SECONDS; sec++) {
+            t0 = plat_time_us();
+            for (unsigned done = 0; done < SOUND_RATE; done += 1024) {
+                unsigned n = SOUND_RATE - done < 1024 ? SOUND_RATE - done : 1024;
+                snd_fast_render(&fast, buf, n);
+                for (unsigned k = 0; k < n * 2; k++)
+                    sum = sum * 31 + (uint16_t)buf[k];
+            }
+            uint32_t us = (uint32_t)(plat_time_us() - t0);
+            total += us;
+            if (us > worst)
+                worst = us;
+        }
+        /* the sum is what tools/snd_render.py --fast prints for the same sound */
+        plat_log("%-4s %3lu %3lu  sum %08lx\n", stems[i], (unsigned long)(total / SECONDS / 1000),
+                 (unsigned long)(worst / 1000), (unsigned long)sum);
+        snd_stage_free(&stage);
+    }
     return true;
 }
 

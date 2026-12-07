@@ -18,6 +18,9 @@ OBJECTS := $(patsubst $(ROOT)/%.c,$(OUT)/obj/%.o,$(SOURCES))
 ARCH    := -march=armv5te -mtune=arm946e-s
 CFLAGS  := -std=gnu11 -g -O2 -Wall -Wextra -ffunction-sections -fdata-sections $(ARCH) \
            -DARM9 $(_EXTRADEFS) -I$(ROOT)/port -I$(LIBNDS)/include
+# The music's mixing loops and their buffers go in the ARM9's fast memory (ITCM, DTCM).
+CFLAGS  += '-DSND_FAST_CODE=__attribute__((section(".itcm.snd")))' \
+           '-DSND_FAST_WORK=__attribute__((section(".sbss.snd")))'
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
 LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm

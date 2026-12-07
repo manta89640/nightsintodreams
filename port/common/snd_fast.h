@@ -1,0 +1,91 @@
+/*
+ * The music for machines that can't afford the exact player (snd.h): the same
+ * driver and sequencer deciding what every slot plays, and a mixer that works
+ * a sequencer period (2 ms) at a time instead of a sample at a time, at any
+ * output rate. What it approximates is in docs/sound.md; tests/test_snd_fast.py
+ * holds it to the exact player.
+ */
+#ifndef PORT_COMMON_SND_FAST_H
+#define PORT_COMMON_SND_FAST_H
+
+#include "snd.h"
+
+#define SND_FAST_RATE_MIN 8000
+#define SND_FAST_RATE_MAX 48000
+#define SND_FAST_FRAMES   100       /* most output frames in one sequencer period */
+#define SND_FAST_BUSES    4         /* left, right, and what is sent to the echo and to the tone filter */
+#define SND_FAST_DELAY    16384     /* echo memory, in output frames */
+#define SND_FAST_PAST     4         /* samples back that FM can listen */
+#define SND_FAST_WAVES    4         /* FM samples kept in the machine's byte order */
+#define SND_FAST_WAVE     3072      /* the longest of them, in samples, with FM's reach either side */
+
+/* The stage's effect program (docs/sound.md), recognised and rebuilt for the
+ * output rate: an echo with two taps, each fed back through a low-pass... */
+struct snd_fast_echo {
+    bool on;
+    uint8_t input;              /* the DSP input (ISEL) it takes */
+    uint8_t out[2];             /* the DSP outputs (EFREG) of its two taps */
+    uint16_t tap[2];            /* their delays, in output frames */
+    int16_t damp_a, damp_b;     /* the low-pass: y = a * y + b * (x + x'), 1.12 */
+    int16_t feedback, wet, dry, gain;
+    int32_t low[2], held;       /* low-pass state, and the input of the frame before */
+    uint32_t at;                /* where the next frame is written */
+};
+
+/* ...and a two-pole filter on another input: y = b . x + a . y, 1.14. */
+struct snd_fast_tone {
+    bool on;
+    uint8_t input, out;
+    int32_t b[3], a[2];
+    int32_t x[2], y[2], held;
+};
+
+/* An ordinary slot as its mixing loop takes it and leaves it. */
+struct snd_fast_voice {
+    const uint8_t *data;        /* the sample */
+    uint32_t pos, step;         /* read position and its step per frame, 15 bits of fraction */
+    uint32_t owed;              /* steps' lost bits added up: 15 more bits of position */
+    uint16_t step_rest;         /* the 15 bits of the step below its last */
+    uint32_t end, loop_len;     /* where the sample ends and how far back it loops (0: it stops) */
+    int32_t level, ramp;        /* its level (0x7FFFFFFF: full) and what each frame adds */
+    int16_t left, right, sent;  /* what it adds to each bus, 1.14 */
+    uint8_t wide, send;         /* which loop mixes it: 16-bit samples, and the bus it sends to (0: none) */
+};
+
+struct snd_fast {
+    struct snd_song song;       /* the driver, and the slots' registers and envelopes */
+    uint32_t rate;
+    uint32_t pitch_scale;       /* SCSP samples per output frame, 8.24 */
+    uint32_t per_rate;          /* (1 << 28) / rate */
+    uint32_t ahead;             /* from the start of the next block to the next output frame, in 1/SND_RATE of a frame */
+    bool started;
+    uint16_t until_pitch;       /* SCSP samples until the driver's next pitch pass */
+    int32_t level[SND_SLOTS];   /* each slot's level where the last block left it */
+    struct snd_fast_voice voice[SND_SLOTS];
+    uint32_t plain;             /* the slots the last block mixed as ordinary voices and left playing */
+    /* Slots rendered at the SCSP's rate, FM and what it listens to: which they
+     * were in the last block (bit per slot) and how many samples it had, their
+     * outputs then after the few before, and their sum after its last before. */
+    uint32_t careful;
+    uint8_t careful_samples;
+    int16_t past[SND_SLOTS][SND_FAST_PAST + 88];
+    int32_t careful_last[SND_FAST_BUSES];
+    const uint8_t *copied[SND_FAST_WAVES];      /* the samples in wave[], and where they end */
+    uint16_t copied_end[SND_FAST_WAVES];
+    struct snd_fast_echo echo;
+    struct snd_fast_tone tone;
+    /* frames rendered and not yet taken */
+    unsigned out_at, out_left;
+    int16_t out[SND_FAST_FRAMES * 2];
+    int16_t delay[SND_FAST_DELAY];
+    int16_t wave[SND_FAST_WAVES][SND_FAST_WAVE];
+};
+
+/* As snd_song_start, for output at `rate` frames a second. */
+bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,
+                    unsigned nparts, const uint8_t *playlist, unsigned rate);
+
+/* Renders frames of interleaved stereo at the rate it was started with. */
+void snd_fast_render(struct snd_fast *f, int16_t *out, unsigned frames);
+
+#endif

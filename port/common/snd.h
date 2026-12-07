@@ -55,7 +55,7 @@ struct snd_slot {
     uint8_t eg_phase;
     uint16_t eg_level;          /* attenuation, 0-0x3FF */
     bool playing, in_loop;
-    bool struck;                /* keyed on; a renderer that wants to know clears it */
+    bool struck, touched;       /* keyed on, a register written: a renderer that wants to know clears them */
     uint16_t addr;              /* sample position */
     uint16_t frac;              /* and its 14-bit fraction */
     uint8_t lfo_count;

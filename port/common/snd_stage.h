@@ -4,6 +4,7 @@
 #define PORT_COMMON_SND_STAGE_H
 
 #include "snd.h"
+#include "snd_fast.h"
 
 struct snd_stage {
     uint8_t *snd, *seq, *tsk;
@@ -20,5 +21,7 @@ bool snd_stage_load(struct snd_stage *st, const char *stem, unsigned variant);
 void snd_stage_free(struct snd_stage *st);
 
 bool snd_stage_start(const struct snd_stage *st, struct snd_song *song);
+/* The same for the fast renderer, at `rate` frames a second. */
+bool snd_stage_start_fast(const struct snd_stage *st, struct snd_fast *fast, unsigned rate);
 
 #endif
