@@ -112,6 +112,8 @@ static uint32_t atlas_tex_param;
 static uint32_t atlas_pal_base;
 static bool atlas_ready;
 static bool gx_ready;
+static int32_t fog_far;                 /* the far edge the fog table was made for */
+static void set_bands(void);
 static int16_t stage_double_size;
 static uint16_t stage_cmdsize;
 static uint16_t stage_cmdpmod;
@@ -827,18 +829,12 @@ bool terrain_gx_init(struct terrain_state *st, const struct land *land,
         free(grid_map[g]);
     }
 
-    /* Configure DS hardware fog: gentle atmospheric depth cueing far away so
-     * the entire stage stays clearly visible without hard pop-in. */
+    /* A haze towards the stage's fog colour, at most half, over distance:
+     * the land stays there to the stage's edge. */
     glEnable(GL_FOG);
-    uint16_t fc = (uint16_t)((fog_r & 0x001Fu) | (fog_g & 0x03E0u) | (fog_b & 0x7C00u));
-    glFogColor(fc & 31, (fc >> 5) & 31, (fc >> 10) & 31, 31);
-    glFogShift(2);
-    glFogOffset(0x7600);
-    for (int i = 0; i < 32; i++) {
-        int d = i * 4;
-        if (d > 96) d = 96;   /* cap at 75% haze so distant silhouettes remain readable */
-        glFogDensity(i, d);
-    }
+    glFogColor(fog_r & 31, (fog_g >> 5) & 31, (fog_b >> 10) & 31, 31);
+    fog_far = 0;
+    set_bands();
 
     gx_ready = true;
     plat_log("terrain_gx: %u patches, %u KB DL, atlas %s\n",
@@ -859,17 +855,24 @@ struct cull_ctx {
     bool snow_alt;
 };
 
-/* The DS keeps 6144 vertices a frame and drops what comes after, the bodies
- * drawn last among it. Two distances follow what the last picture stored:
- * how far anything is drawn, and how far full detail reaches. Near the limit
- * the far edge comes in first, down to a ring of coarse land FAR_MIN_RING
- * wide; only then does full detail give way. With room, full detail grows
- * back to LOD0_DIST first, then the far edge to FAR_MAX. */
+/* The whole stage is drawn every frame: nothing is culled by distance, only
+ * made coarser. The DS keeps 6144 vertices a frame and drops what comes after
+ * (the bodies, drawn last, among it), so the levels of detail follow what the
+ * last picture stored. Near the limit the middle bands narrow first (`mid`,
+ * 0..256: at 0 land past full detail is at once the coarsest), and only then
+ * does full detail (at most LOD0_DIST) give way; with room, full detail grows
+ * back first. Past the bands, 2x2 patches are one quad, to the stage's edge. */
 #define VERTS_HIGH 5200
 #define VERTS_LOW  4400
-#define FAR_MAX 8192
-#define FAR_MIN_RING 600
-static int32_t lod0_dist = LOD0_DIST, far_dist = FAR_MAX;
+static int32_t lod0_dist = LOD0_DIST, mid = 256;
+static int32_t lod1_dist, lod2_dist, lod3_dist;
+
+static void set_bands(void)
+{
+    lod1_dist = lod0_dist + ((LOD1_DIST - LOD0_DIST) * mid >> 8);
+    lod2_dist = lod1_dist + ((LOD2_DIST - LOD1_DIST) * mid >> 8);
+    lod3_dist = lod2_dist + ((LOD3_DIST - LOD2_DIST) * mid >> 8);
+}
 
 unsigned terrain_gx_lod0_dist(void)
 {
@@ -878,26 +881,66 @@ unsigned terrain_gx_lod0_dist(void)
 
 unsigned terrain_gx_far_dist(void)
 {
-    return (unsigned)far_dist;
+    return (unsigned)mid;
 }
 
 void terrain_gx_feedback(unsigned vertices)
 {
     if (vertices > VERTS_HIGH) {
-        if (far_dist - far_dist / 8 >= lod0_dist + FAR_MIN_RING)
-            far_dist -= far_dist / 8;
+        if (mid > 0)
+            mid = mid > 32 ? mid - 32 : 0;
         else if (lod0_dist > 512)
             lod0_dist -= lod0_dist / 8;
     } else if (vertices < VERTS_LOW) {
         if (lod0_dist < LOD0_DIST)
             lod0_dist += 16;
-        else if (far_dist < FAR_MAX)
-            far_dist += 64;
+        else if (mid < 256)
+            mid += 8;
     }
     if (lod0_dist < 512)
         lod0_dist = 512;
-    if (far_dist < lod0_dist + FAR_MIN_RING)
-        far_dist = lod0_dist + FAR_MIN_RING;
+    if (lod0_dist > LOD0_DIST)
+        lod0_dist = LOD0_DIST;
+    set_bands();
+}
+
+/* The 15-bit depth the fog reads for a point `dist` world units in front:
+ * the projection (terrain_gx_draw) gives z/w = 4104/4096 - 4100/(4096 z) for
+ * z in GX units (32 world units, 64 on Reala), and depth = 0x3FFF + 0x4000 z/w.
+ * And back. */
+static int32_t fog_depth(int32_t dist)
+{
+    int64_t z = (int64_t)dist * 4096 / (stage_double_size ? 64 : 32);   /* fx12 GX */
+    if (z < 4096)
+        z = 4096;
+    return 0x3FFF + (int32_t)(((4104 * z - 4100 * 4096) * 0x4000) / (4096 * z));
+}
+
+static int32_t fog_dist(int32_t depth)
+{
+    int32_t den = 16416 - (depth - 0x3FFF);
+    if (den <= 0)
+        return INT32_MAX;
+    return (int32_t)((int64_t)16400 * (stage_double_size ? 64 : 32) / den);
+}
+
+/* Haze from 3/8 of `far`, none, to `far`, half; the same past it. */
+static void set_fog(int32_t far)
+{
+    if (far == fog_far)
+        return;
+    fog_far = far;
+    int32_t start = far * 3 / 8, d0 = fog_depth(start), d1 = fog_depth(far);
+    int shift = 10;
+    while (shift > 0 && (0x400 >> shift) * 31 < d1 - d0)
+        shift--;
+    glFogShift(shift);
+    glFogOffset(d0);
+    for (int i = 0; i < 32; i++) {
+        int32_t dist = fog_dist(d0 + i * (0x400 >> shift));
+        int32_t f = dist >= far ? 64 : dist <= start ? 0 : (int32_t)((int64_t)(dist - start) * 64 / (far - start));
+        glFogDensity(i, f);
+    }
 }
 
 static int16_t vis_lod[2][4][MAX_VIS_PER_LOD];
@@ -949,12 +992,8 @@ static PORT_HOT void cull_qt(const struct cull_ctx *cc, unsigned g, int16_t ni)
         return;
 
     int32_t min_z = cz - ez;
-    if (min_z >= far_dist)
-        return;
-    if (g == 1 && min_z >= GRID1_MAX_DIST)
-        return;
 
-    if (!(TGX_DEBUG & 2) && g == 0 && n->size == 2 && min_z >= LOD3_DIST && n->lod4_words) {
+    if (!(TGX_DEBUG & 2) && g == 0 && n->size == 2 && min_z >= lod3_dist && n->lod4_words) {
         if (vis_lod4_n < MAX_VIS_PER_LOD)
             vis_lod4[vis_lod4_n++] = ni;
         return;
@@ -975,11 +1014,12 @@ static PORT_HOT void cull_qt(const struct cull_ctx *cc, unsigned g, int16_t ni)
                 return;
             lod = 0;
         } else if (min_z < lod0_dist)      lod = 0;
-        else if (min_z < LOD1_DIST) lod = 1;
-        else if (min_z < LOD2_DIST) lod = 2;
+        else if (min_z < lod1_dist) lod = 1;
+        else if (min_z < lod2_dist) lod = 2;
         else                        lod = 3;
-        if (g == 1 && lod == 3)
-            return;
+        /* a partly empty patch keeps the level that still draws its cells */
+        if (!patches[pi].full && lod > 1)
+            lod = 1;
         if (lod == 0 && min_z <= 16) {
             if (vis_near_n[g] < MAX_VIS_PER_LOD)
                 vis_near[g][vis_near_n[g]++] = pi;
@@ -1086,6 +1126,7 @@ PORT_HOT void terrain_gx_draw(struct terrain_state *st, struct land *land,
     cc.patch_units = stage_double_size ? 512 : 256;
     cc.snow_alt = (stage_id == 2 && (uint32_t)cam->player_y <= 0x0B800000u);
 
+    set_fog(8192);
     memset(vis_n, 0, sizeof vis_n);
     memset(vis_near_n, 0, sizeof vis_near_n);
     vis_lod4_n = 0;

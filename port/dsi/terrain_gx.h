@@ -42,6 +42,6 @@ void terrain_gx_draw(struct terrain_state *st, struct land *land,
  * after its swap): sets how far full detail reaches. */
 void terrain_gx_feedback(unsigned vertices);
 unsigned terrain_gx_lod0_dist(void);   /* how far full detail reaches now */
-unsigned terrain_gx_far_dist(void);    /* and how far anything is drawn */
+unsigned terrain_gx_far_dist(void);    /* and how wide the middle bands are, of 256 */
 
 #endif

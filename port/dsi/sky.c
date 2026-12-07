@@ -142,8 +142,10 @@ void sky_show(bool on)
         bgShow(front.bg);
     else
         bgHide(front.bg);
-    REG_BLDCNT = on && front.layer && front_adds
-                 ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP : BLEND_NONE;
+    /* The 3D layer blends by its own alpha over what is under it (far land
+     * fading out); the front layer, in Forest and Magnet, adds to the back. */
+    REG_BLDCNT = BLEND_ALPHA | BLEND_SRC_BG0 | (on && front.layer && front_adds ? BLEND_SRC_BG2 : 0) |
+                 BLEND_DST_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP;
     REG_BLDALPHA = 16 | 16 << 8;
 }
 
