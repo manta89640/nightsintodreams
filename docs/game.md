@@ -122,7 +122,7 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 | DEMO04 (Forest) | 1852 | 1853 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 3600 | 3600 | (exact to the end) |
 | DEMO08 (Rubber) | 3600 | 3600 | (exact to the end) |
-| DEMO10 (Magnet) | 2023 | 2025 | A Magnet enemy (`PRG6P 0x060B8B4C` / `0x060B920A`) grabs NiGHTS |
+| DEMO10 (Magnet) | 3600 | 3600 | (exact to the end) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
@@ -150,8 +150,13 @@ Magnet's body-turn manager (`PRG6P 0x060BC4E4`) and magnet objects (`PRG6P 0x060
 -> `0x060BBC14`), the Palace end-of-mare transition (`func_0603D9E8 .L0603DE18`, `func_06026728`,
 `func_06022152`, `func_0603E638/E66C/E688`, `func_0603E74E`, `func_0603E964`), wind currents
 (`0x0603EDA0`/`func_0603EDCC`, `func_0601762C`), and Spring Valley's waterfall (`PRG1P 0x060BAC72`,
-`0x060BA9F0`, `0x060BAB20`). Not ported: most other stage objects (rings, enemies, currents, course
-triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
+`0x060BA9F0`, `0x060BAB20`), Magnet's grabber (`PRG6P 0x060B8B4C` -> `0x060B8BBC`: walking,
+springing at NiGHTS, carrying him down with his input locked, `0x060B920A`, and throwing him at the
+ground; cutting the paraloop trail, `func_06018B1E`; its sprite script steps, `spr_anim_step`), and
+NiGHTS hurt (`func_0602543A`, `lbl_0602552A`, the hurt trick `func_06024D8C`) with the clock that
+takes 300 ticks off the time (`func_0601B1A4`, `func_0601B2C4`, `func_0601B280`). Not ported: most
+other stage objects (rings, enemies, currents, course triggers), holding on to an object (player
+mode 16, `func_06022988`), the other tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
 ticks, and the slave SH-2's and VBlank's drawing, which only the emulator runs.

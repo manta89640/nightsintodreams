@@ -1750,6 +1750,35 @@ static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
     }
 }
 
+/* func_06024D8C (D_06024C60[4]): while the hurt motions play, NiGHTS
+ * shrinks and grows back (obj+44 is his scale). */
+static void trick_hurt(struct player_state *ps, struct obj_node *obj)
+{
+    int16_t m = ps->anim.motion_req;
+    int16_t f = ps->anim.frame;
+    if (m == 2 || m == 3 || m == 7) {
+        return;
+    }
+    if (m == 8) {
+        if (f >= 5) {
+            ps->anim.morph_id = (f >= 21) ? 0 : 10;
+        }
+    } else if (m != 0xE6) {
+        ps->anim.morph_id = 0;
+        obj->b.gfx = 0x00010000u;
+        ps->trick = 0;
+        return;
+    }
+    if (f < 9) {
+        return;
+    }
+    if (f < 17) {
+        obj->b.gfx += 0x0800u;
+    } else if (obj->b.gfx != 0x00010000u) {
+        obj->b.gfx -= 0x0400u;
+    }
+}
+
 void player_common(struct player_state *ps, struct obj_node *obj,
                           const struct player_world *w)
 {
@@ -1761,8 +1790,12 @@ void player_common(struct player_state *ps, struct obj_node *obj,
         anim_morph_step(w->morph, &ps->anim, body_word6(obj), w->mem);
     }
     face_step(ps, obj, w);
+    if ((ps->trick & 15u) == 4u) {
+        trick_hurt(ps, obj);
+        return;
+    }
     if (ps->trick & 15u) {
-        return;   /* trick moves (D_06024C60): not ported */
+        return;   /* the other trick moves (D_06024C60): not ported */
     }
     if (!(w->gs->stage & 1) && ps->anim.motion_req == 0x3D) {
         /* Idle long enough and NiGHTS gets bored: the high half counts. */
@@ -2055,6 +2088,101 @@ void player_enter_flight(struct player_state *ps, struct obj_node *obj,
     ps->face[0] = 0;
     ps->face[1] = 1;
     face_step(ps, obj, w);
+}
+
+int player_hurt(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    /* func_0602543A */
+    if (ps->dash != 0) {
+        /* func_06024354 */
+        ps->dash = 0;
+        ps->dash_timer = 0;
+        dash_textures_restore(obj, w);
+        sfx_stop((body_word6(obj) & 0x70u) == 0x30u ? 3 : 1);  /* 0x06024374, 0x06024394 */
+    }
+    uint16_t form = body_word6(obj) & 0x70u;
+    int16_t m = (obj->b.vx >= 0) ? 2 : 3;
+    if (form == 0x30u) {
+        m = (obj->b.vx >= 0) ? 0xE3 : 0xE4;
+    }
+    ps->anim.motion_req = m;
+    ps->motion_wait = -1;
+    ps->flags &= 0xCFu;
+    if (form == 0x10u) {
+        sfx_play(1, 2, 1);      /* 0x060254A0 */
+    } else if (form == 0x20u) {
+        sfx_play(1, 3, 8);      /* 0x060254A0 */
+    } else if (form == 0x30u) {
+        sfx_play(5, 2, 9);      /* 0x060254A0 */
+    } else {
+        sfx_play(1, 1, 38);     /* 0x060254A0 */
+    }
+    int clock = 0;
+    if (w->gs->two_player == 0u && !player_is_p2(obj)) {
+        clock = 1;              /* func_0601B1A4, by the caller */
+    }
+    if (ps->mode == PLAYER_MODE_HOLD) {
+        /* func_06024F04: let go. */
+        ps->held_obj->b.draw_flags &= (uint8_t)~2u;
+        ps->mode = PLAYER_MODE_FLIGHT;
+    }
+    if (clock) {
+        ps->mode = PLAYER_MODE_FLIGHT;
+    }
+    obj->b.work0[0] = 0;
+    obj->b.work0[1] = 0;
+    obj->b.work0[2] = 0;
+    obj->b.work0[3] = 0;
+    ps->thrust = 0;
+    ps->inertia = 0;
+    ps->grav_y = 0;
+    ps->steer_lock = 0;
+    ps->dash = 0;
+    ps->anim.morph_id = 0;
+    ps->face[0] = 1;
+    ps->jump_kind = 120;
+    obj->b.work64 = (int32_t)(((uint32_t)obj->b.work64 & 0x00FFFFFFu) | (0xB4u << 24));
+    if ((ps->trick & 127u) == 0u) {
+        ps->trick = 4;
+    }
+    return clock;
+}
+
+int player_hurt_step(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    /* lbl_0602552A */
+    obj->b.course_pos += obj->b.vx;
+    obj->b.y += obj->b.vy;
+    obj->b.vx -= obj->b.vx >> 4;
+    obj->b.vy -= obj->b.vy >> 4;
+    int32_t a = obj->b.rot_z;
+    if (a != 0) {
+        a += (a >= 0) ? -0x400 : 0x400;
+        a &= -0x400;
+    }
+    obj->b.rot_z = (int16_t)a;
+    set_body_word4(obj, (uint16_t)a);
+    ps->inertia_ang = (int16_t)a;
+    ps->pitch_ang = (int16_t)a;
+    if ((ps->flags & PLAYER_FREE_FLIGHT) == 0u && w->path) {
+        path_place_obj(w->path, obj);
+    }
+    int done = 0;
+    if (--ps->jump_kind == 0u) {
+        ps->jump_kind = 64;
+        done = 1;
+    }
+    player_common(ps, obj, w);
+    /* func_06022E5C */
+    if (w->anim_dir && w->plmot) {
+        anim_step(&ps->anim, w->anim_dir, w->plmot, w->plmot_size,
+                  &obj->b.rot_x, obj->b.rot_z, body_word6(obj));
+    }
+    flight_ground_collide(ps, obj, w);
+    if (w->touch && !player_is_p2(obj)) {
+        w->touch->count = 0;   /* func_06016818 */
+    }
+    return done;
 }
 
 void player_update(struct player_state *ps, struct obj_node *obj,

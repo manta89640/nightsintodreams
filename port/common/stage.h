@@ -166,6 +166,7 @@ struct stage_play {
         int16_t timer;       /* 0x060BC4BA */
         uint8_t polarity;    /* D_06043AB9 (0 or 4) */
     } mag;
+    uint8_t grab_busy;       /* D_060FF12C: a Magnet grabber holds NiGHTS */
 };
 
 /* Loads stage (0, 2, ..., 10) for its demo. While the game loads, the

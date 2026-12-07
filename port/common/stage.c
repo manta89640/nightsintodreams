@@ -2872,6 +2872,546 @@ static void magnet_init_handler(struct obj_sys *sys, struct obj_node *obj, void 
     obj->handler_id = 0x060BBC14u;
 }
 
+/* ---- NiGHTS hurt (func_0602543A) and the time it costs (func_0601B1A4) ---- */
+
+/* func_0601B2C4: the clock's flight to the time display, its size
+ * pulsing. Returns 1 once it is there. */
+static int hurt_clock_fly(struct obj_node *obj)
+{
+    uint16_t ph = (uint16_t)(obj->b.rot_x + 0x0800);
+    int32_t pulse = (int16_t)(((uint32_t)(int32_t)math_sin(ph) << 7) >> 16);
+    obj->b.rot_x = (int16_t)(0x0100 + pulse);
+    int16_t to = math_atan2(0x00BC0000 - obj->b.x, 0x00180000 - obj->b.y);
+    int16_t dir = obj->b.rot_z;
+    math_angle_step_toward(&dir, to, 0x0200);
+    obj->b.rot_z = dir;
+    int32_t s, c;
+    math_sincos(dir, &s, &c);
+    /* The x step multiplies cos by the high word of the y step's product
+     * (the game reuses r4, which held the speed), so the clock flies
+     * nearly straight up the screen. */
+    int64_t p = (int64_t)(s << 2) * obj->b.vx;
+    obj->b.x += fxmul(c << 2, (int32_t)(p >> 32));
+    obj->b.y += (int32_t)(p >> 16);
+    return obj->b.y <= 0x00180000;
+}
+
+/* func_0601B24C: the clock face. */
+static void hurt_clock_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)user;
+    if (hurt_clock_fly(obj)) {
+        obj_free(sys, obj);
+    }
+}
+
+/* func_0601B280: the "-5": it takes 300 ticks off the time when there. */
+static void hurt_minus_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (hurt_clock_fly(obj)) {
+        int32_t t = sp->gs.time_left - 300;
+        sp->gs.time_left = (t > 0) ? t : 1;
+        obj_free(sys, obj);
+    }
+}
+
+/* func_0601B200 / func_0601B210, .L0601B220: they start low on the screen. */
+static void hurt_clock_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    if (obj->handler_id == 0x0601B200u) {
+        obj->handler = hurt_clock_handler;
+        obj->handler_id = 0x0601B24Cu;
+    } else {
+        obj->handler = hurt_minus_handler;
+        obj->handler_id = 0x0601B280u;
+    }
+    obj->b.x = 0x00B00000;
+    obj->b.y = 0x00700000;
+    obj->b.gfx = 0x0601440Eu;
+    obj->b.rot_z = 0x4000;
+    obj->b.vx = 0x00040000;
+}
+
+/* func_0601B1A4 */
+static void hurt_clock_spawn(struct obj_sys *sys)
+{
+    static const uint32_t init_id[2] = { 0x0601B200u, 0x0601B210u };
+    static const int32_t z[2] = { 0x00140000, 0x00100000 };
+    struct obj_node *o[2];
+    for (int k = 0; k < 2; k++) {
+        int failed = 0;
+        o[k] = obj_alloc(sys, OBJ_LIST_STAGE, &failed);
+        if (failed) {
+            return;
+        }
+        o[k]->handler = hurt_clock_init_handler;
+        o[k]->handler_id = init_id[k];
+    }
+    for (int k = 0; k < 2; k++) {
+        o[k]->b.z = z[k];
+        o[k]->b.frame = (int16_t)(3 + k);
+        o[k]->b.color = (uint16_t)(0x40 + 0x10 * k);
+    }
+}
+
+/* lbl_0602552A: knocked back. */
+static void player_hurt_step_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    if (player_hurt_step(&sp->pl, obj, &sp->pw)) {
+        obj->handler = player_handler;
+        obj->handler_id = 0x060225E0u;
+    }
+    draw_body(sp, obj, &sp->pl, 0);
+}
+
+/* func_0602543A */
+static void player_hurt_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (player_hurt(&sp->pl, obj, &sp->pw)) {
+        hurt_clock_spawn(sys);
+    }
+    obj->handler = player_hurt_step_handler;
+    obj->handler_id = 0x0602552Au;
+    player_hurt_step_handler(sys, obj, user);
+}
+
+/* ---- Magnet (stage 10): the grabber (PRG6P 0x060B8B4C) ----
+ * It walks along the course; when NiGHTS comes near it springs at him, and
+ * if it touches him it carries him down to the ground, holding his input,
+ * until he shakes free (pressing buttons) or it lands. */
+
+#define GRAB_STATE   4   /* obj+4 */
+#define GRAB_SPRINGS 5   /* obj+5: springs left before it rests */
+#define GRAB_MARE    6   /* obj+6 */
+#define GRAB_SHAKES  7   /* obj+7: buttons pressed while held */
+#define GRAB_STEPS   10  /* obj+10: steps since it last turned */
+#define GRAB_REST    11  /* obj+11: ticks before it springs again */
+#define GRAB_TIMER   12  /* obj+12 (s16) */
+
+/* PRG6P 0x060B8D7C: the sprite script of each state. */
+static const uint32_t grab_anim[8] = {
+    0x060B517Cu, 0x060B5196u, 0x060B53D4u, 0x060B5214u,
+    0x060B523Eu, 0x060B51B0u, 0x060B517Cu, 0x060B5214u,
+};
+
+/* spr_anim_step (0x0601EF98): the next frame of a sprite script, (frame,
+ * ticks) pairs ending in a negative frame. */
+static void spr_anim_step(const struct stage_play *sp, struct obj_node *obj, uint32_t script)
+{
+    int8_t t = (int8_t)(obj->b.anim_timer - 1u);
+    if (t > 0) {
+        obj->b.anim_timer = (uint8_t)t;
+        return;
+    }
+    uint32_t i = (uint32_t)obj->b.anim_index * 4u;
+    const uint8_t *s = stage_mem(sp, script + i, 4u);
+    if (s == NULL) {
+        return;
+    }
+    if ((int16_t)be16(s) < 0) {
+        i = 0;
+        s = stage_mem(sp, script, 4u);
+    }
+    obj->b.frame = (int16_t)be16(s);
+    obj->b.anim_timer = (uint8_t)be16(s + 2);
+    obj->b.anim_index = (uint8_t)((i + 4u) >> 2);
+}
+
+/* math_sqrt32 (0x06007D10): square root, rounded down, always 16 steps. */
+static uint32_t stage_sqrt32(uint32_t v)
+{
+    uint32_t root = 0, rem = 0;
+    for (int i = 0; i < 16; i++) {
+        rem = (rem << 2) | (v >> 30);
+        v <<= 2;
+        root = root * 2u + 1u;
+        if (root > rem) {
+            root -= 1u;
+        } else {
+            rem -= root;
+            root += 1u;
+        }
+    }
+    return root >> 1;
+}
+
+/* math_normalize2d (0x06007DC6): (x, y), 16.16, scaled to length 1. The
+ * divider gets each value with its halves swapped below its high half. */
+static void stage_normalize2d(int32_t *x, int32_t *y)
+{
+    uint32_t sq = (uint32_t)(((int64_t)*x * *x) >> 16) + (uint32_t)(((int64_t)*y * *y) >> 16);
+    int32_t len = (int32_t)(stage_sqrt32(sq) << 8);
+    uint32_t ux = (uint32_t)*x, uy = (uint32_t)*y;
+    *x = math_div64((int16_t)(ux >> 16), ux << 16 | ux >> 16, len);
+    *y = math_div64((int16_t)(uy >> 16), uy << 16 | uy >> 16, len);
+}
+
+static void grab_set_state(struct obj_node *obj, int8_t st)
+{
+    obj->b.work0[GRAB_STATE] = (uint8_t)st;
+    obj->b.anim_timer = 0;
+    obj->b.anim_index = 0;
+    w0_set16(obj, GRAB_TIMER, 0);
+}
+
+/* func_06018B1E: obj within sqrt(r2) units of the trail NiGHTS has drawn
+ * since loop_tick cuts it there: a paraloop can only start after that
+ * point. Returns -1 if so. (While D_060FFE70 > 0, the two-handed ribbon,
+ * it returns 0; nothing in the demos sets it.) */
+static int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, int32_t r2)
+{
+    if (sp->trail_mgr.loop_tick < 0) {
+        return 0;
+    }
+    int32_t n = (int32_t)sp->gs.tick_count - sp->trail_mgr.loop_tick;
+    if (n <= 0) {
+        return 0;
+    }
+    if (n > 0x98) {
+        n = 0x98;
+    }
+    uint32_t k = sp->trail_head;
+    for (int32_t back = 1;; back++) {
+        k = (k - 16u) & 0x0FF0u;
+        const struct trail_point *tp = &sp->trail[k >> 4];
+        /* func_06017C6C */
+        int32_t d = sq_hi(tp->x - obj->b.x);
+        if (d < r2) {
+            d += sq_hi(tp->y - obj->b.y);
+            if (d < r2 && d + sq_hi(tp->z - obj->b.z) < r2) {
+                sp->trail_mgr.loop_tick = (int32_t)sp->gs.tick_count - back;
+                /* The ribbon there fades (D_060F6DF8): drawing. */
+                return -1;
+            }
+        }
+        if (--n == 0) {
+            return 0;
+        }
+    }
+}
+
+/* PRG6P 0x060B9358: NiGHTS within ahead units of it along the course and
+ * dy of its height. */
+static int grab_sees_player(const struct stage_play *sp, const struct obj_node *obj,
+                            int32_t ahead, int32_t dy)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                          pl->b.course, pl->b.course_pos);
+    ahead <<= 16;
+    if (d > ahead || -ahead > d) {
+        return 0;
+    }
+    if (obj->b.y > pl->b.y) {
+        return pl->b.y >= obj->b.y - dy;
+    }
+    return obj->b.y + dy > pl->b.y;
+}
+
+/* PRG6P 0x060B93A0: keeps it 24 units under the ceiling and 16 above the
+ * ground (y grows downward). Returns 1 if it had to. */
+static int grab_clamp(const struct stage_play *sp, struct obj_node *obj)
+{
+    int32_t top, ground;
+    ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
+    top += 24 << 16;
+    ground -= 16 << 16;
+    if (top > obj->b.y) {
+        obj->b.y = top;
+        return 1;
+    }
+    if (ground >= obj->b.y) {
+        return 0;
+    }
+    obj->b.y = ground;
+    return 1;
+}
+
+/* PRG6P 0x060B9168: a step along the course, the way it faces. Returns 1
+ * when it should turn: it hit the ground or ceiling, or has gone 128 steps. */
+static int grab_walk(const struct stage_play *sp, struct obj_node *obj)
+{
+    if (grab_clamp(sp, obj)) {
+        obj->b.work0[GRAB_STEPS] = 0;
+        return 1;
+    }
+    obj->b.course_pos += (obj->b.draw_flags & 0x40u) ? 0x00028000 : -0x00028000;
+    if ((int8_t)obj->b.work0[GRAB_MARE] != sp->mare) {
+        return 0;
+    }
+    int8_t n = (int8_t)obj->b.work0[GRAB_STEPS];
+    if (n >= 127) {
+        obj->b.work0[GRAB_STEPS] = 0;
+        return 1;
+    }
+    obj->b.work0[GRAB_STEPS] = (uint8_t)(n + 1);
+    return 0;
+}
+
+/* PRG6P 0x060B920A: carries NiGHTS down, 48 units over it, locking his
+ * input. Returns 1 once he is free (*hurt 1: it reached the ground and
+ * threw him; 0: he shook free). */
+static int grab_carry(struct stage_play *sp, struct obj_node *obj, int *hurt)
+{
+    struct obj_node *pl = sp->pl_obj;
+    int32_t top, ground;
+    ground_height(&sp->ground, pl->b.x, pl->b.z, obj->b.y, &top, &ground);
+    if (ground - (16 << 16) < obj->b.y) {
+        /* 0x060B9288: on the ground, it throws NiGHTS back, hurt. */
+        pl->b.vx = (int32_t)((uint32_t)-pl->b.vx << 1);
+        pl->b.vy = (int32_t)((uint32_t)-pl->b.vy << 1);
+        pl->handler = player_hurt_handler;
+        pl->handler_id = 0x0602543Au;
+        for (int k = 0; k < 3; k++) {
+            /* A spark (func_06043F5A, drawing) from a random draw and
+             * four more of its own. */
+            for (int n = 0; n < 5; n++) {
+                sp->rng = sp->rng * 0x41C64E6Du + 0x3039u;
+            }
+            sfx_play(4, 1, 55);         /* PRG6P 0x060B92D2 */
+        }
+        *hurt = 1;
+        sp->grab_busy = 0;
+        return 1;
+    }
+    obj->b.y += 0x00028000;
+    pl->b.y = obj->b.y - 0x00300000;
+    obj->b.course_pos = pl->b.course_pos;
+    obj->b.course = pl->b.course;
+    w0_set16(pl, 4, 0);
+    pl->b.rot_z = 0;
+    obj->b.rot_z = (obj->b.draw_flags & 0x40u) ? -0x4000 : 0x4000;
+    sp->pl.flags |= PLAYER_INPUT_LOCK;
+    sp->pl.held = 0;
+    if (sp->gs.pad1.trig & 0x70u) {
+        obj->b.work0[GRAB_SHAKES]++;
+        if ((int8_t)obj->b.work0[GRAB_SHAKES] > 3) {
+            /* 0x060B92E8: shaken off. */
+            sfx_play(3, 3, 3);          /* PRG6P 0x060B92F8 */
+            sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
+            obj->b.work0[GRAB_REST] = 60;
+            obj->b.x -= pl->b.vx;
+            obj->b.y -= pl->b.vy;
+            obj->b.rot_z = 0;
+            *hurt = 0;
+            sp->grab_busy = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* PRG6P 0x060B8BBC: the grabber. */
+static void grabber_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int8_t mare = (int8_t)obj->b.work0[GRAB_MARE];
+    if (sp->mare != mare) {
+        if (sp->mare > mare) {
+            obj_free(sys, obj);   /* and its drawing slot (0x06035FE4) */
+        }
+        return;
+    }
+    if (obj->spawn_slot != 0u && sp->spawn.slots[obj->spawn_slot - 1u].state == -128) {
+        sp->spawn.slots[obj->spawn_slot - 1u].state = 1;
+        obj_free(sys, obj);
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    if (sp->gs.freeze != 0) {
+        goto draw;
+    }
+    if ((int8_t)obj->b.work0[GRAB_STATE] == -34) {
+        /* Caught: spins into the paraloop (func_0603C594), scores 200 and
+         * goes. Not ported; nothing in the demos catches one. */
+        return;
+    }
+    int hit = stage_paraloop_hit(sp, obj, 20);
+    if (hit >= 0) {
+        /* 0x060B8C60: caught in a paraloop (spun by func_0603C4C4). */
+        obj->b.draw_flags = 0;
+        obj->b.work0[0] = (uint8_t)hit;
+        sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
+        obj->b.work0[GRAB_STATE] = (uint8_t)-34;
+        obj->b.anim_timer = 0;
+        obj->b.anim_index = 0;
+        obj->b.rot_x = 0x0100;
+        return;
+    }
+    if (obj->b.draw_flags & 4u) {
+        /* 0x060B8CF0: dashed into, it flies off (0x0603C724). Not ported;
+         * nothing in the demos dashes into one. */
+        return;
+    }
+    if (obj->b.draw_flags & 2u) {
+        obj->b.work0[GRAB_STATE] = (uint8_t)-2;   /* held by NiGHTS */
+        goto offer;
+    }
+    if ((int8_t)obj->b.work0[GRAB_STATE] < 0) {
+        grab_set_state(obj, 0);
+    }
+    int8_t st = (int8_t)obj->b.work0[GRAB_STATE];
+    spr_anim_step(sp, obj, grab_anim[st & 7]);
+    switch (st) {
+    case 0:     /* 0x060B8E6C: walking */
+        if (grab_walk(sp, obj)) {
+            grab_set_state(obj, 1);
+        }
+        if (w0_s16(obj, GRAB_TIMER) != 0) {
+            w0_set16(obj, GRAB_TIMER, (int16_t)(w0_s16(obj, GRAB_TIMER) - 1));
+            break;
+        }
+        if (stage_trail_cut(sp, obj, 36) == -1) {
+            grab_set_state(obj, 7);
+            break;
+        }
+        if (grab_sees_player(sp, obj, 105, 0x00600000) && obj->b.work0[GRAB_REST] == 0u) {
+            grab_set_state(obj, 3);
+            w0_set16(obj, GRAB_TIMER, 8);
+            obj->b.work0[GRAB_SPRINGS] = 3;
+        }
+        break;
+    case 1:     /* 0x060B8ED8: turning round */
+        if (obj->b.anim_index == 5u) {
+            obj->b.draw_flags ^= 0x40u;
+            grab_set_state(obj, 0);
+        }
+        break;
+    case 3: {   /* 0x060B8EEE: crouching to spring at NiGHTS */
+        int16_t t = (int16_t)(w0_s16(obj, GRAB_TIMER) - 1);
+        w0_set16(obj, GRAB_TIMER, t);
+        if (t > 0) {
+            break;
+        }
+        int32_t dx = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                               pl->b.course, pl->b.course_pos);
+        int32_t dy = pl->b.y - obj->b.y;
+        obj->b.rot_z = math_atan2(dx, dy);
+        stage_normalize2d(&dx, &dy);
+        obj->b.vx = (int32_t)((uint32_t)dx << 3);
+        obj->b.vy = (int32_t)((uint32_t)dy << 3);
+        grab_set_state(obj, 2);
+        obj->b.work0[GRAB_SHAKES] = 0;
+        w0_set16(obj, GRAB_TIMER, 36);
+        goto draw;
+    }
+    case 2:     /* 0x060B8F5C: springing */
+        if (((uint32_t)pl->b.work64 >> 24) != 0u || sp->pl.mode == PLAYER_MODE_HOLD ||
+            sp->pl.mode == 20u || sp->grab_busy != 0u || pl->b.work0[6] != 0u) {
+            goto rest;
+        }
+        if (grab_sees_player(sp, obj, 21, 0x00180000)) {
+            if (sp->pl.dash_timer != 0u) {
+                /* 0x060B9068: NiGHTS dashing knocks it off (0x0603C724).
+                 * Not ported; nothing in the demos does. */
+                return;
+            }
+            sfx_play(3, 3, 2);          /* PRG6P 0x060B903C */
+            grab_set_state(obj, 4);
+            obj->b.work0[GRAB_SHAKES] = 0;
+            goto draw;
+        }
+        if (stage_trail_cut(sp, obj, 36) == -1) {
+            grab_set_state(obj, 7);
+        } else {
+            int16_t t = (int16_t)(w0_s16(obj, GRAB_TIMER) - 1);
+            w0_set16(obj, GRAB_TIMER, t);
+            if (t <= 0) {
+                obj->b.work0[GRAB_SPRINGS]--;
+                if (obj->b.work0[GRAB_SPRINGS] == 0u) {
+                    goto rest;
+                }
+                grab_set_state(obj, 3);
+                w0_set16(obj, GRAB_TIMER, 10);
+            }
+        }
+        goto spring;
+    rest:
+        grab_set_state(obj, 0);
+        w0_set16(obj, GRAB_TIMER, 100);
+        obj->b.rot_z = 0;
+    spring:
+        obj->b.course_pos += obj->b.vx;
+        obj->b.y += obj->b.vy;
+        if (grab_clamp(sp, obj)) {
+            obj->b.vy = -obj->b.vy;
+        }
+        goto draw;
+    case 4: {   /* 0x060B9094: holding NiGHTS */
+        int hurt;
+        pl->b.work64 = (int32_t)(((uint32_t)pl->b.work64 & 0x00FFFFFFu) | (60u << 24));
+        sp->grab_busy = 1;
+        if (pl->b.work0[6] != 0u) {
+            /* The child: goes on to 0x060B90C4 with r14 as it was. Not
+             * ported; the child can't reach it. */
+            goto draw;
+        }
+        if (grab_carry(sp, obj, &hurt)) {
+            grab_set_state(obj, hurt ? 6 : 5);
+        }
+        goto draw;
+    }
+    case 5:     /* 0x060B90EA: resting after NiGHTS shook free */
+        if ((int8_t)obj->b.work0[GRAB_REST] > 0) {
+            obj->b.work0[GRAB_REST]--;
+            if (obj->b.work0[GRAB_REST] != 0u) {
+                goto draw;
+            }
+        }
+        obj->b.work0[GRAB_REST] = 0;
+        grab_set_state(obj, 0);
+        w0_set16(obj, GRAB_TIMER, 100);
+        goto draw;
+    case 6:     /* 0x060B910E: gone, after throwing NiGHTS */
+        sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
+        if (obj->spawn_slot != 0u) {
+            sp->spawn.slots[obj->spawn_slot - 1u].state = -2;
+        }
+        obj_free(sys, obj);
+        return;
+    case 7:     /* 0x060B9138: cut the trail: shrinks back */
+        if (obj->b.anim_index > 5u) {
+            const uint8_t *d = stage_mem(sp, 0x060B5214u + 32u, 8u);
+            obj->b.x -= (int32_t)be32(d);
+            obj->b.y -= (int32_t)be32(d + 4);
+            obj->b.rot_z = 0;
+            grab_set_state(obj, 0);
+        }
+        break;
+    }
+offer:
+    touch_add(&sp->touch, obj, 40, 0x100u);
+draw:
+    if (sp->gs.draw_pass != 0u) {
+        path_place_obj(&sp->path, obj);
+    }
+}
+
+/* PRG6P 0x060B8B4C: the grabber's init. */
+static void grabber_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    sp->grab_busy = 0;
+    obj->b.gfx = 0x060B4738u;
+    obj->b.rot_x = 0x0100;
+    obj->b.work0[GRAB_STATE] = 0;
+    obj->b.anim_timer = 0;
+    obj->b.anim_index = 0;
+    w0_set16(obj, GRAB_TIMER, 0);
+    obj->b.work0[GRAB_MARE] = (uint8_t)((uint32_t)(int32_t)obj->b.rot_z >> 12);
+    obj->b.rot_z = 0;
+    /* 0x0603CE70: a drawing slot for its shading. */
+    obj->handler = grabber_handler;
+    obj->handler_id = 0x060B8BBCu;
+}
+
 /* func_0601762C: point-in-shape test (returns 0 if inside, -1 if outside). */
 static int shape_contains_point(const uint8_t *shape, int32_t scale,
                                 int32_t ox, int32_t oy, int32_t oz,
@@ -3153,6 +3693,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     if (sp->gs.stage == 10 &&
         (obj->handler_id == 0x060BBBB0u || obj->handler_id == 0x060BBBB6u)) {
         obj->handler = magnet_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 10 && obj->handler_id == 0x060B8B4Cu) {
+        obj->handler = grabber_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;

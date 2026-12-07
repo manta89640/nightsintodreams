@@ -207,6 +207,15 @@ void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
 void player_dash_launch(struct player_state *ps, struct obj_node *obj,
                         const struct obj_node *src, int32_t boost);
 
+/* func_0602543A: NiGHTS is hurt and knocked back along vx, vy, for 120
+ * ticks of lbl_0602552A (player_hurt_step). Returns 1 if the hurt costs
+ * time: the caller spawns the clock (func_0601B1A4). */
+int player_hurt(struct player_state *ps, struct obj_node *obj, const struct player_world *w);
+
+/* lbl_0602552A: a tick of being knocked back. Returns 1 on the last, when
+ * the handler goes back to func_060225E0. */
+int player_hurt_step(struct player_state *ps, struct obj_node *obj, const struct player_world *w);
+
 /* The player's object handler (func_060225E0). */
 void player_update(struct player_state *ps, struct obj_node *obj,
                    const struct player_world *w);
