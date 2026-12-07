@@ -102,6 +102,7 @@ static inline int16_t sh2_sin_idx(uint16_t idx)
     return (int16_t)-sin_quarter_lut[4096u - idx];
 }
 
+/* angle: 0x10000 per turn, rounded to the table's 4096 steps */
 static inline int16_t sh2_sin(uint16_t angle)
 {
     return sh2_sin_idx((uint16_t)(angle + 8u) >> 4);
