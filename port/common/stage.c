@@ -1845,6 +1845,22 @@ static void launcher_init_handler(struct obj_sys *sys, struct obj_node *obj, voi
     obj->handler_id = 0x060B0C7Cu;
 }
 
+/* 0x0604053C: a booster: flying within 40 units of it sends NiGHTS dashing
+ * along its rot_z (func_0602441C). */
+static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj) || sp->gs.freeze != 0 ||
+        ((uint32_t)sp->pl_obj->b.work64 >> 24) != 0u) {
+        return;
+    }
+    if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 40 << 16) >= 0) {
+        player_dash_launch(&sp->pl, sp->pl_obj, obj, 0x00040000);
+        /* Also a sound, and it restarts the current's animation
+         * (D_06040538, func_060404CE). */
+    }
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -1875,6 +1891,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0528u) {
         obj->handler = geyser_init_handler;
+        return;
+    }
+    if (obj->handler_id == 0x0604053Cu) {
+        obj->handler = booster_handler;
         return;
     }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0C58u) {

@@ -1749,15 +1749,14 @@ static void player_boost(struct player_state *ps, int32_t boost)
     ps->steer_lock = 0;
 }
 
-void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
-                   int32_t boost)
+/* The flight half of func_060243A8 and func_0602441C: NiGHTS dashes off
+ * in direction dir, in the given form and motion. */
+static void launch_flight(struct player_state *ps, struct obj_node *obj,
+                          int8_t morph, int16_t motion, int16_t dir, int32_t boost)
 {
-    if (ps->mode == PLAYER_MODE_CHILD) {
-        return;
-    }
-    ps->anim.morph_id = 11;
-    ps->anim.motion_req = 100;
-    ps->anim.alt_next = 100;
+    ps->anim.morph_id = morph;
+    ps->anim.motion_req = motion;
+    ps->anim.alt_next = motion;
     if (ps->motion_wait >= 0) {
         ps->motion_wait = -1;
         ps->flags &= 0xCFu;
@@ -1775,6 +1774,42 @@ void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
     ps->inertia_ang = dir;
     ps->pitch_ang = dir;
     player_boost(ps, boost);
+}
+
+/* (Both launches leave NiGHTS alone while its handler is func_060258A0 or
+ * func_060250B6, which the port never uses.) */
+void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
+                   int32_t boost)
+{
+    if (ps->mode == PLAYER_MODE_CHILD) {
+        return;
+    }
+    launch_flight(ps, obj, 11, 100, dir, boost);
+}
+
+void player_dash_launch(struct player_state *ps, struct obj_node *obj,
+                        const struct obj_node *src, int32_t boost)
+{
+    if (ps->mode != PLAYER_MODE_CHILD) {
+        launch_flight(ps, obj, 1, 51, src->b.rot_z, boost);
+        return;
+    }
+    /* .L060244C8: the child is thrown along src's facing. */
+    obj->b.rot_y = src->b.rot_y;
+    obj->b.rot_z = (src->b.rot_z > 0) ? (int16_t)-src->b.rot_z : src->b.rot_z;
+    int32_t s, c;
+    math_sincos(src->b.rot_z, &s, &c);
+    int32_t push = shl(-boost, 4);
+    ps->thrust = math_fxmul(push, s);
+    obj->b.vy = math_fxmul(push, c);
+    ps->action = -127;
+    ps->anim.motion_req = 0x8D;
+    ps->anim.motion_cur = 0;
+    if (ps->motion_wait >= 0) {
+        ps->motion_wait = -1;
+        ps->flags &= 0xCFu;
+    }
+    ps->face[0] = 3;
 }
 
 /* ---- Touching stage objects (func_060268F8) ---- */

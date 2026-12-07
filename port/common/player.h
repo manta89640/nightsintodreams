@@ -188,6 +188,11 @@ void player_enter_flight(struct player_state *ps, struct obj_node *obj,
 void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
                    int32_t boost);
 
+/* func_0602441C: the same from a booster: NiGHTS dashes off along src's
+ * rot_z; the child is thrown along src's facing instead. */
+void player_dash_launch(struct player_state *ps, struct obj_node *obj,
+                        const struct obj_node *src, int32_t boost);
+
 /* The player's object handler (func_060225E0). */
 void player_update(struct player_state *ps, struct obj_node *obj,
                    const struct player_world *w);

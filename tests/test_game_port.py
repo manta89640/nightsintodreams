@@ -1369,12 +1369,11 @@ def replay_one(exe, stage, ticks):
 #  - DEMO02 (Snow): exact to the end.
 #  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
 #    0x060B10B8; player mode 16, func_06022988, not ported).
-#  - DEMO06 (Ocean) tick 2651: an object near 0x06040588 sends NiGHTS
-#    dashing (func_0602441C).
+#  - DEMO06 (Ocean): exact to the end.
 #  - DEMO08 (Rubber) tick 2909: r13+4 differs.
 #  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
 #    NiGHTS' body (r13+20).
-EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 2651, 8: 2909, 10: 1709}
+EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 2909, 10: 1709}
 
 
 def test_demo_replay(exe, ticks, jobs):

@@ -116,7 +116,7 @@ GBR's camera block and the two objects' places in the lists match from the start
 | DEMO00 (Alps) | 2519 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
 | DEMO02 (Snow) | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
-| DEMO06 (Ocean) | 2651 | An object near `0x06040588` sends NiGHTS dashing (`func_0602441C`) |
+| DEMO06 (Ocean) | 3600 | (exact to the end) |
 | DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
 | DEMO10 (Magnet) | 1709 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
@@ -139,7 +139,7 @@ Ideya Palace bringing collected items back (`func_0603D9E8`, `func_0603E6C4`), b
 yellow stars (`func_06042880`, `0x06042B70`),
 Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`), solid models
 (`func_060176FC`), Ocean's geyser (`PRG4P 0x060B0554`) and launchers (`PRG4P 0x060B0C7C`,
-`func_060243A8`), and Snow's hopping snowman while it hops
+`func_060243A8`), boosters (`0x0604053C`, `func_0602441C`), and Snow's hopping snowman while it hops
 (`PRG2P 0x060BD0A0`). Not ported: most other stage objects (rings, enemies, currents, course
 triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
