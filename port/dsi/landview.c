@@ -367,6 +367,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     us_sky += plat_time_us() - ts;
 
     uint64_t t0 = plat_time_us();
+    terrain_gx_feedback(frame_gx_vertices());
     vdp1_gx_begin_3d();
     terrain_gx_draw(&state, landtex_land(), &cam, &last_gx_stats);
     uint64_t t1 = plat_time_us();

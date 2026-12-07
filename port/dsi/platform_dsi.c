@@ -105,6 +105,22 @@ uint32_t frame_vblanks(void)
     return vblanks;
 }
 
+/* The 3D engine's vertex count, sampled at line 190: its counters reset at
+ * the swap, in the vblank that follows. */
+static volatile uint32_t gx_vertices;
+
+static void sample_gx(void)
+{
+    uint32_t v = GFX_VERTEX_RAM_USAGE;
+    if (v)
+        gx_vertices = v;
+}
+
+uint32_t frame_gx_vertices(void)
+{
+    return gx_vertices;
+}
+
 static volatile bool idle_on;
 static volatile uint32_t idle_cycles_hi, idle_cycles_lo;   /* bus cycles */
 static Thread idle_thread;
@@ -151,6 +167,9 @@ bool plat_init(void)
 {
     irqSet(IRQ_VBLANK, count_vblank);
     irqEnable(IRQ_VBLANK);
+    lcdSetVCountCompare(true, 190);
+    irqSet(IRQ_VCOUNT, sample_gx);
+    irqEnable(IRQ_VCOUNT);
     /* The log on the bottom screen, in bank H (32 KB), so bank C is free for
      * 3D textures (vdp1_gx.c). */
     videoSetModeSub(MODE_0_2D);

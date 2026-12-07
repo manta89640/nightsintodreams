@@ -8,6 +8,9 @@
 /* Vblanks since boot: the game logic runs one pair of ticks per two. */
 uint32_t frame_vblanks(void);
 
+/* The vertices the 3D engine stored for the last picture it showed. */
+uint32_t frame_gx_vertices(void);
+
 /* While on, a thread below every other soaks up the CPU's idle time and
  * counts it: what the game and the music leave over. */
 void frame_idle_meter(bool on);

@@ -28,6 +28,9 @@ ifdef PACE_SOAK
 CFLAGS  += -DPACE_SOAK
 endif
 CFLAGS  += -DTERRAIN_PROFILE=terrain_clock
+ifdef TGX_DEBUG
+CFLAGS  += -DTGX_DEBUG=$(TGX_DEBUG)
+endif
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
 LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm

@@ -12,6 +12,7 @@
 #include "common/sdiv.h"
 #include "common/snd_stage.h"
 #include "frame.h"
+#include "terrain_gx.h"
 #include "landtex.h"
 #include "music.h"
 #include "view.h"
@@ -374,6 +375,8 @@ static bool self_check(void)
         plat_capture_screen(label);
         plat_log("%-5s %3u(%u) %3u/%4u %5u+%u\n", landtex_name(s), st.commands, st.missing,
                  st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
+        plat_log(" %u verts; full detail to %u, all to %u\n", (unsigned)frame_gx_vertices(), terrain_gx_lod0_dist(),
+                 terrain_gx_far_dist());
         struct landview_profile pr;
         landview_profile(&pr);
         /* ARM9 cycles (4 bus cycles) per quad / per body command */

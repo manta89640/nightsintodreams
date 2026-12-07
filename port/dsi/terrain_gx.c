@@ -9,6 +9,9 @@
 #include "vdp1_gx.h"
 
 #define GRD_LOAD_ADDR 0x00200000u
+#ifndef TGX_DEBUG
+#define TGX_DEBUG 0      /* experiments: 1 no grid 1, 2 full detail to 1008 units and nothing past */
+#endif
 #define PACK(a, b, c, d) \
     ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define FIFO_MTX_MODE     REG2ID(MATRIX_CONTROL)
@@ -20,12 +23,14 @@
 #define FIFO_MTX_TRANS    REG2ID(MATRIX_TRANSLATE)
 
 /* Distance thresholds (world units, 1 patch = 256) for the 5 LOD bands. */
-#define LOD0_DIST 512     /* < 512:  8x8 full Saturn detail */
-#define LOD1_DIST 1024    /* < 1024: 4x4 baked atlas quad strips */
-#define LOD2_DIST 2048    /* < 2048: 2x2 baked atlas quad strips */
-#define LOD3_DIST 4096    /* < 4096: 1x1 baked atlas quad (grid0 only) */
+/* Full detail as far as the DS's polygon store allows: Alps keeps 4400 of its
+ * 6144 vertices with full detail to 1008 units, so about 1100 is the most. */
+#define LOD0_DIST 1100    /* < 1100: 8x8 full Saturn detail, at most */
+#define LOD1_DIST 1800    /* < 1800: 4x4 baked atlas quad strips */
+#define LOD2_DIST 3000    /* < 3000: 2x2 baked atlas quad strips */
+#define LOD3_DIST 4500    /* < 4500: 1x1 baked atlas quad (grid0 only) */
                           /* >=4096: 2x2 super-patch untextured (grid0 only) */
-#define GRID1_MAX_DIST 2048
+#define GRID1_MAX_DIST 3000
 
 /* Atlas dimensions: 256x256 4-bpp = 32 KB, 32x32 slots of 8x8 texels. */
 #define ATLAS_W 256
@@ -77,6 +82,7 @@ struct gx_patch {
     uint16_t atlas_slot;
     uint16_t avg_rgb;        /* average tile RGB555 for LOD4 */
     int16_t alt_idx;         /* Snow alternate patch index, or -1 (none), -2 (hide) */
+    bool full;               /* all 64 quads there: coarse levels stand for it whole */
 };
 
 struct qt_node {
@@ -283,6 +289,24 @@ static bool build_atlas(const struct land *land)
 
 /* Helper: fetch a patch vertex's raw word, or fall back to nearest valid vertex
  * inside a coarse LOD sub-block so silhouettes never spike to -1. */
+/* Whether quad (qr, qc) of a patch is drawn at all: it has a tile and its four
+ * corners are there. */
+static bool quad_present(const uint8_t *patch, int qr, int qc)
+{
+    if (be16(patch + 8 + 81 * 4 + (qr * 8 + qc) * 4) == 0xFFFFu)
+        return false;
+    return (be32(patch + 8 + ((qr + 1) * 9 + qc) * 4) | be32(patch + 8 + ((qr + 1) * 9 + qc + 1) * 4) |
+            be32(patch + 8 + (qr * 9 + qc + 1) * 4) | be32(patch + 8 + (qr * 9 + qc) * 4)) != 0xFFFFFFFFu;
+}
+
+/* The shade a corner of quad (qr, qc) is drawn with: the quad's own if it is
+ * flat-shaded (bit 14), else the vertex's. */
+static uint16_t corner_shade(const uint8_t *patch, int qr, int qc, uint32_t vertex_g)
+{
+    const uint8_t *q = patch + 8 + 81 * 4 + (qr * 8 + qc) * 4;
+    return (be16(q) & 0x4000u) ? be16(q + 2) : (uint16_t)vertex_g;
+}
+
 static uint32_t sample_vert(const uint8_t *patch, int vr, int vc, int step)
 {
     uint32_t raw = be32(patch + 8 + (vr * 9 + vc) * 4);
@@ -312,10 +336,19 @@ struct sort_quad {
     uint16_t w0, flat_g;
 };
 
+/* A patch near the camera: its vertices' depth in front of the camera, world
+ * units. Like the Saturn (terrain.c), a quad with a corner 16 units or less
+ * in front is left out whole; the DS would clip it to the near plane and show
+ * the inside of what the camera is up against. */
+struct near_ctx {
+    int32_t depth[81];
+};
+
 /* Bake LOD0 (8x8 full Saturn detail, texture-sorted, VTX_10) into `dst`.
  * Returns word count written and quad count in `*out_polys`. */
 static unsigned bake_lod0(const struct land *land, const struct gx_patch *gp,
-                          uint32_t *dst, unsigned max_words, uint16_t *out_polys)
+                          uint32_t *dst, unsigned max_words, uint16_t *out_polys,
+                          const struct near_ctx *near)
 {
     const uint8_t *patch = land->grd + gp->grd_off;
     const uint8_t *qptr = patch + 8 + 81 * 4;
@@ -332,6 +365,9 @@ static unsigned bake_lod0(const struct land *land, const struct gx_patch *gp,
             uint32_t r2 = be32(patch + 8 + (qr * 9 + qc + 1) * 4);
             uint32_t r3 = be32(patch + 8 + (qr * 9 + qc) * 4);
             if ((r0 | r1 | r2 | r3) == 0xFFFFFFFFu)
+                continue;
+            if (near && (near->depth[(qr + 1) * 9 + qc] <= 16 || near->depth[(qr + 1) * 9 + qc + 1] <= 16 ||
+                         near->depth[qr * 9 + qc + 1] <= 16 || near->depth[qr * 9 + qc] <= 16))
                 continue;
             uint16_t tid = w0 & 0x07FFu;
             const uint8_t *tile = land->grd + 0x0C + (size_t)tid * 4;
@@ -445,53 +481,63 @@ static unsigned bake_lod_strip(const struct land *land, const struct gx_patch *g
     if (stage_double_size)
         y_sh++;
 
+    /* A coarse cell is drawn only if every quad it stands for is there: the
+     * patches at an island's edge or under an overhang are partly empty, and
+     * filling them would stretch the land over the gaps. */
+    bool quad_ok[8][8];
+    for (int qr = 0; qr < 8; qr++)
+        for (int qc = 0; qc < 8; qc++)
+            quad_ok[qr][qc] = quad_present(patch, qr, qc);
+
     unsigned polys = 0;
     for (int r = 0; r < 8; r += step) {
         bool in_strip = false;
-        unsigned strip_cols = 0;
-        for (int c = 0; c <= 8; c += step) {
-            uint32_t ra = sample_vert(patch, r, c, step / 2);
-            uint32_t rb = sample_vert(patch, r + step, c, step / 2);
-            if (ra == 0xFFFFFFFFu || rb == 0xFFFFFFFFu) {
-                if (in_strip) {
-                    if (o + 1 <= end) *o++ = PACK(FIFO_END, 0, 0, 0);
-                    in_strip = false;
-                    strip_cols = 0;
-                }
+        for (int c = 0; c < 8; c += step) {
+            bool ok = true;
+            for (int qr = r; qr < r + step && ok; qr++)
+                for (int qc = c; qc < c + step && ok; qc++)
+                    ok = quad_ok[qr][qc];
+            if (!ok) {
+                if (in_strip && o < end)
+                    *o++ = PACK(FIFO_END, 0, 0, 0);
+                in_strip = false;
                 continue;
             }
-            if (!in_strip) {
-                if (o + 12 > end) break;
-                *o++ = PACK(FIFO_BEGIN, 0, 0, 0);
-                *o++ = GL_QUAD_STRIP;
-                in_strip = true;
-                strip_cols = 0;
+            /* columns c (if the strip starts here) and c + step */
+            for (int cc = in_strip ? c + step : c; cc <= c + step; cc += step) {
+                if (o + 12 > end)
+                    goto full;
+                if (!in_strip) {
+                    *o++ = PACK(FIFO_BEGIN, 0, 0, 0);
+                    *o++ = GL_QUAD_STRIP;
+                    in_strip = true;
+                }
+                uint32_t ra = be32(patch + 8 + (r * 9 + cc) * 4);
+                uint32_t rb = be32(patch + 8 + ((r + step) * 9 + cc) * 4);
+                /* a flat-shaded quad keeps its shade in its entry, not its corners */
+                int qc = cc < 8 ? cc : 7;
+                ra = (ra & 0xFFFFu) | (uint32_t)corner_shade(patch, r, qc, ra >> 16) << 16;
+                rb = (rb & 0xFFFFu) | (uint32_t)corner_shade(patch, r + step - 1, qc, rb >> 16) << 16;
+                int16_t ha = (int16_t)(ra & 0xFFFFu);
+                int16_t hb = (int16_t)(rb & 0xFFFFu);
+                uint32_t uva = (((sy + (unsigned)r) << 4) << 16) | ((sx + (unsigned)cc) << 4);
+                uint32_t uvb = (((sy + (unsigned)(r + step)) << 4) << 16) | ((sx + (unsigned)cc) << 4);
+                o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX10, FIFO_COLOR);
+                o[1] = vertex_colour(ra >> 16);
+                o[2] = uva;
+                o[3] = vtx10((cc - 4) << 6, ((int32_t)ha - y_mid) >> y_sh, (r - 4) << 6);
+                o[4] = vertex_colour(rb >> 16);
+                o[5] = PACK(FIFO_TEX_COORD, FIFO_VERTEX10, 0, 0);
+                o[6] = uvb;
+                o[7] = vtx10((cc - 4) << 6, ((int32_t)hb - y_mid) >> y_sh, (r + step - 4) << 6);
+                o += 8;
             }
-            if (o + 8 > end)
-                break;
-            /* Emit pair (A = (r, c), B = (r + step, c)) -> CW quad (A0, B0, B1, A1). */
-            int16_t ha = (int16_t)(ra & 0xFFFFu);
-            int16_t hb = (int16_t)(rb & 0xFFFFu);
-            uint32_t ca = vertex_colour(ra >> 16);
-            uint32_t cb = vertex_colour(rb >> 16);
-            uint32_t uva = (((sy + (unsigned)r) << 4) << 16) | ((sx + (unsigned)c) << 4);
-            uint32_t uvb = (((sy + (unsigned)(r + step)) << 4) << 16) | ((sx + (unsigned)c) << 4);
-            uint32_t pa = vtx10((c - 4) << 6, ((int32_t)ha - y_mid) >> y_sh, (r - 4) << 6);
-            uint32_t pb = vtx10((c - 4) << 6, ((int32_t)hb - y_mid) >> y_sh, (r + step - 4) << 6);
-
-            /* 6 commands = 2 headers + 6 params = 8 words per column pair. */
-            o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX10, FIFO_COLOR);
-            o[1] = ca; o[2] = uva; o[3] = pa; o[4] = cb;
-            o[5] = PACK(FIFO_TEX_COORD, FIFO_VERTEX10, 0, 0);
-            o[6] = uvb; o[7] = pb;
-            o += 8;
-            if (strip_cols > 0)
-                polys++;
-            strip_cols++;
+            polys++;
         }
-        if (in_strip && o + 1 <= end)
+        if (in_strip && o < end)
             *o++ = PACK(FIFO_END, 0, 0, 0);
     }
+full:
     *out_polys = (uint16_t)polys;
     return (unsigned)(o - dst);
 }
@@ -513,6 +559,9 @@ static void bake_lod4_node(const struct land *land, struct qt_node *node)
     const int lx_map[4] = { -4, 4, 4, -4 };
     const int lz_map[4] = { 4, 4, -4, -4 };
 
+    for (int k = 0; k < 4; k++)
+        if (c_idx[k] < 0 || !patches[c_idx[k]].full)
+            return;             /* only whole land: no sheet over a gap */
     uint32_t raw[4];
     uint16_t avg[4];
     int valid = 0;
@@ -640,7 +689,7 @@ static void bake_all_lods_for_patch(const struct land *land, struct gx_patch *gp
             gp->lod_polys[3] = 0;
             continue;
         }
-        unsigned w = (l == 0) ? bake_lod0(land, gp, tmp, 1400, &gp->lod_polys[0])
+        unsigned w = (l == 0) ? bake_lod0(land, gp, tmp, 1400, &gp->lod_polys[0], NULL)
                               : bake_lod_strip(land, gp, steps[l], tmp, 1400, &gp->lod_polys[l]);
         if (w && dl_grow(w)) {
             gp->lod_off[l] = dl_used;
@@ -724,6 +773,9 @@ bool terrain_gx_init(struct terrain_state *st, const struct land *land,
                 gp->y_mid = (int16_t)(((int32_t)gp->y_min + (int32_t)gp->y_max) >> 1);
                 gp->y_shift = calc_y_shift(gp->y_min, gp->y_max);
                 gp->grid = (uint8_t)g;
+                gp->full = true;
+                for (int q = 0; q < 64 && gp->full; q++)
+                    gp->full = quad_present(p, q >> 3, q & 7);
                 gp->atlas_slot = (uint16_t)(atlas_next < ATLAS_SLOTS ? atlas_next++ : 0);
                 gp->alt_idx = -1;
                 grid_map[g][r * gr->cols + c] = pi;
@@ -748,6 +800,9 @@ bool terrain_gx_init(struct terrain_state *st, const struct land *land,
                             agp->y_shift = calc_y_shift(agp->y_min, agp->y_max);
                             agp->atlas_slot = (uint16_t)(atlas_next < ATLAS_SLOTS ? atlas_next++ : 0);
                             agp->alt_idx = -1;
+                            agp->full = true;
+                            for (int q = 0; q < 64 && agp->full; q++)
+                                agp->full = quad_present(ap, q >> 3, q & 7);
                             gp->alt_idx = api;
                         }
                     }
@@ -804,9 +859,52 @@ struct cull_ctx {
     bool snow_alt;
 };
 
+/* The DS keeps 6144 vertices a frame and drops what comes after, the bodies
+ * drawn last among it. Two distances follow what the last picture stored:
+ * how far anything is drawn, and how far full detail reaches. Near the limit
+ * the far edge comes in first, down to a ring of coarse land FAR_MIN_RING
+ * wide; only then does full detail give way. With room, full detail grows
+ * back to LOD0_DIST first, then the far edge to FAR_MAX. */
+#define VERTS_HIGH 5200
+#define VERTS_LOW  4400
+#define FAR_MAX 8192
+#define FAR_MIN_RING 600
+static int32_t lod0_dist = LOD0_DIST, far_dist = FAR_MAX;
+
+unsigned terrain_gx_lod0_dist(void)
+{
+    return (unsigned)lod0_dist;
+}
+
+unsigned terrain_gx_far_dist(void)
+{
+    return (unsigned)far_dist;
+}
+
+void terrain_gx_feedback(unsigned vertices)
+{
+    if (vertices > VERTS_HIGH) {
+        if (far_dist - far_dist / 8 >= lod0_dist + FAR_MIN_RING)
+            far_dist -= far_dist / 8;
+        else if (lod0_dist > 512)
+            lod0_dist -= lod0_dist / 8;
+    } else if (vertices < VERTS_LOW) {
+        if (lod0_dist < LOD0_DIST)
+            lod0_dist += 16;
+        else if (far_dist < FAR_MAX)
+            far_dist += 64;
+    }
+    if (lod0_dist < 512)
+        lod0_dist = 512;
+    if (far_dist < lod0_dist + FAR_MIN_RING)
+        far_dist = lod0_dist + FAR_MIN_RING;
+}
+
 static int16_t vis_lod[2][4][MAX_VIS_PER_LOD];
 static unsigned vis_n[2][4];
 static int16_t vis_lod4[MAX_VIS_PER_LOD];
+static int16_t vis_near[2][MAX_VIS_PER_LOD];   /* LOD0 patches with a corner close to the camera */
+static unsigned vis_near_n[2];
 static unsigned vis_lod4_n;
 
 static inline int32_t iabs32(int32_t x) { return x < 0 ? -x : x; }
@@ -851,10 +949,12 @@ static PORT_HOT void cull_qt(const struct cull_ctx *cc, unsigned g, int16_t ni)
         return;
 
     int32_t min_z = cz - ez;
+    if (min_z >= far_dist)
+        return;
     if (g == 1 && min_z >= GRID1_MAX_DIST)
         return;
 
-    if (g == 0 && n->size == 2 && min_z >= LOD3_DIST && n->lod4_words) {
+    if (!(TGX_DEBUG & 2) && g == 0 && n->size == 2 && min_z >= LOD3_DIST && n->lod4_words) {
         if (vis_lod4_n < MAX_VIS_PER_LOD)
             vis_lod4[vis_lod4_n++] = ni;
         return;
@@ -870,12 +970,21 @@ static PORT_HOT void cull_qt(const struct cull_ctx *cc, unsigned g, int16_t ni)
                 pi = alt;
         }
         int lod;
-        if (min_z < LOD0_DIST)      lod = 0;
+        if (TGX_DEBUG & 2) {
+            if (min_z >= 1008)
+                return;
+            lod = 0;
+        } else if (min_z < lod0_dist)      lod = 0;
         else if (min_z < LOD1_DIST) lod = 1;
         else if (min_z < LOD2_DIST) lod = 2;
         else                        lod = 3;
         if (g == 1 && lod == 3)
             return;
+        if (lod == 0 && min_z <= 16) {
+            if (vis_near_n[g] < MAX_VIS_PER_LOD)
+                vis_near[g][vis_near_n[g]++] = pi;
+            return;
+        }
         if (vis_n[g][lod] < MAX_VIS_PER_LOD)
             vis_lod[g][lod][vis_n[g][lod]++] = pi;
         return;
@@ -930,7 +1039,7 @@ static const uint32_t *get_patch_dl(const struct land *land, struct gx_patch *gp
             unsigned avail = DYN_WORDS - dyn_used;
             if (avail > 64) {
                 uint32_t *dst = dyn_buf + dyn_used;
-                unsigned w = (lod == 0) ? bake_lod0(land, gp, dst, avail, &polys)
+                unsigned w = (lod == 0) ? bake_lod0(land, gp, dst, avail, &polys, NULL)
                                         : bake_lod_strip(land, gp, 2, dst, avail, &polys);
                 dyn_used += w;
                 *out_words = w;
@@ -978,9 +1087,11 @@ PORT_HOT void terrain_gx_draw(struct terrain_state *st, struct land *land,
     cc.snow_alt = (stage_id == 2 && (uint32_t)cam->player_y <= 0x0B800000u);
 
     memset(vis_n, 0, sizeof vis_n);
+    memset(vis_near_n, 0, sizeof vis_near_n);
     vis_lod4_n = 0;
     cull_qt(&cc, 0, qt_root[0]);
-    cull_qt(&cc, 1, qt_root[1]);
+    if (!(TGX_DEBUG & 1))
+        cull_qt(&cc, 1, qt_root[1]);
     uint64_t t1 = plat_time_us();
 
     /* Emit 3D perspective projection + camera rotation (stored in slot 0). */
@@ -1024,7 +1135,7 @@ PORT_HOT void terrain_gx_draw(struct terrain_state *st, struct land *land,
 
     /* Pass 1: LOD0 (8x8 full-detail textured patches). */
     for (unsigned g = 0; g < 2; g++) {
-        if (!vis_n[g][0])
+        if (!vis_n[g][0] && !vis_near_n[g])
             continue;
         uint32_t *h = vdp1_gx_reserve(2);
         if (h) {
@@ -1046,6 +1157,35 @@ PORT_HOT void terrain_gx_draw(struct terrain_state *st, struct land *land,
             vdp1_gx_append(dl, w);
             total_words += w + 8;
             total_polys += gp->lod_polys[0];
+        }
+        for (unsigned i = 0; i < vis_near_n[g]; i++) {
+            struct gx_patch *gp = &patches[vis_near[g][i]];
+            const uint8_t *p = land->grd + gp->grd_off;
+            struct near_ctx nc;
+            int32_t step = cc.patch_units >> 3;
+            for (int vr = 0; vr < 9; vr++)
+                for (int vc = 0; vc < 9; vc++) {
+                    int32_t wx = gp->col * cc.patch_units + vc * step - cc.cam_x;
+                    int32_t wz = gp->row * cc.patch_units + vr * step - cc.cam_z;
+                    int32_t wy = ((int16_t)(be32(p + 8 + (vr * 9 + vc) * 4) & 0xFFFFu) >> 2) - cc.cam_y;
+                    nc.depth[vr * 9 + vc] = dot16(cc.r20, wx) + dot16(cc.r21, wy) + dot16(cc.r22, wz);
+                }
+            unsigned avail = DYN_WORDS - dyn_used;
+            if (avail < 1024)
+                break;
+            uint16_t polys = 0;
+            uint32_t *dst = dyn_buf + dyn_used;
+            unsigned w = bake_lod0(land, gp, dst, avail, &polys, &nc);
+            dyn_used += w;
+            if (!w)
+                continue;
+            int32_t px = ((int32_t)gp->col * 8 + 4) * 4096 - cam_x_gx;
+            int32_t py = ((int32_t)gp->y_mid << ymid_sh) - cam_y_gx;
+            int32_t pz = ((int32_t)gp->row * 8 + 4) * 4096 - cam_z_gx;
+            emit_patch_xform(px, py, pz, gp->y_shift, 0);
+            vdp1_gx_append(dst, w);
+            total_words += w + 8;
+            total_polys += polys;
         }
     }
 

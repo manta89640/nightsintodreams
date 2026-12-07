@@ -38,4 +38,10 @@ void terrain_gx_draw(struct terrain_state *st, struct land *land,
                      const struct terrain_cam *cam,
                      struct terrain_gx_stats *stats);
 
+/* The vertices the DS stored for the last picture (GFX_VERTEX_RAM_USAGE, read
+ * after its swap): sets how far full detail reaches. */
+void terrain_gx_feedback(unsigned vertices);
+unsigned terrain_gx_lod0_dist(void);   /* how far full detail reaches now */
+unsigned terrain_gx_far_dist(void);    /* and how far anything is drawn */
+
 #endif
