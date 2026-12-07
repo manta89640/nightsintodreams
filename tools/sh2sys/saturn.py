@@ -1,11 +1,7 @@
-"""Saturn SH-2 system-level interpreter harness.
-
-Extends tools/c2asm/interp.py with:
-- Real Saturn address decoding: LWRAM (0x00200000/0x20200000), HWRAM (0x06000000/0x26000000),
-  VDP1 VRAM (0x05C00000/0x25C00000), SH-2 cache-as-RAM (0xC0000000), and on-chip registers.
-- Exact SH7604 DIVU (0xFFFFFF00..0xFFFFFF1F) 32/32 and 64/32 signed division with overflow saturation.
-- Logging no-ops for FTCSR (0xFFFFFE11), CCR (0xFFFFFE92), and Slave FRT kick (0x21000000).
-- Whole call-tree execution (no per-section stubbing; runs until RTS to SENTINEL).
+"""Runs 0NIGHTS code in the SH-2 interpreter from tools/c2asm/interp.py, with
+the Saturn memory map (low and high work RAM, VDP1 VRAM, cache-as-RAM), the
+on-chip divider, and a few hardware registers that are only logged. A call
+runs its whole call tree, until it returns to SENTINEL.
 """
 import os
 import struct
@@ -36,7 +32,7 @@ def _s32(v):
 
 
 def _c_div_trunc(num, den):
-    """Signed division truncating toward zero (matches SH7604 DIVU and C99 /)."""
+    """Signed division rounding toward zero, as the divider and C do."""
     q = abs(num) // abs(den)
     if (num < 0) != (den < 0):
         q = -q
@@ -45,7 +41,8 @@ def _c_div_trunc(num, den):
 
 
 class DIVU:
-    """SH7604 on-chip 32/32 and 64/32 signed hardware divider (0xFFFFFF00..0xFFFFFF1F)."""
+    """The SH7604's signed divider at 0xFFFFFF00. On overflow it sets
+    DVCR bit 0 and saturates the quotient."""
 
     def __init__(self):
         self.dvsr = 0
@@ -91,17 +88,15 @@ class DIVU:
         if ofs == 0x00:
             self.dvsr = val
         elif ofs == 0x04:
-            # 32-bit signed dividend -> 32/32 division
             self._div64(_s32(val), _s32(self.dvsr))
         elif ofs == 0x08:
-            # Bit 0 (OVF) is cleared by writing 0; bit 1 is OVFIE
             self.dvcr = val & 3
         elif ofs == 0x0C:
             self.vcrdiv = val & 0xFFFF
         elif ofs in (0x10, 0x18):
             self.dvdnth = val
         elif ofs in (0x14, 0x1C):
-            # 64-bit signed dividend -> 64/32 division
+            # Writing the low word starts a 64/32 division.
             num = (_s32(self.dvdnth) << 32) | val
             self._div64(num, _s32(self.dvsr))
         else:
@@ -109,7 +104,7 @@ class DIVU:
 
 
 class SaturnSys(interp.CPU):
-    """SH-2 CPU wired to Saturn LWRAM, HWRAM, VDP1 VRAM, cache-as-RAM, and DIVU."""
+    """SH-2 CPU with the Saturn memory map."""
 
     def __init__(self, limit=5_000_000):
         self.lwram = bytearray(0x100000)
@@ -119,7 +114,6 @@ class SaturnSys(interp.CPU):
         self.divu = DIVU()
         self.hw_log = []
 
-        # Base CPU fields (we override rd/wr/img/decode/run)
         super().__init__(
             mem=self.hwram,
             image=self.hwram,
@@ -129,7 +123,7 @@ class SaturnSys(interp.CPU):
             limit=limit,
             insns=None,
         )
-        self.r[15] = 0x060FFC00 - 0x400  # default stack below gbr_block
+        self.r[15] = GBR_BLOCK - 0x400  # stack
         self.gbr = GBR_BLOCK
 
     def _resolve_ram(self, addr):
@@ -203,7 +197,7 @@ class SaturnSys(interp.CPU):
         return len(data)
 
     def load_stage(self, stem):
-        """Load GRD<stem>.BIN at 0x00200000 and GTX<stem>.BIN (if present) at VDP1+0x68800."""
+        """Loads GRD<stem>.BIN to low work RAM and GTX<stem>.BIN, if any, to VDP1 VRAM."""
         prs_dir = os.path.join(ROOT, "extracted", "usa", "prs")
         grd = open(os.path.join(prs_dir, "GRD%s.BIN" % stem), "rb").read()
         self.lwram[:len(grd)] = grd
@@ -214,7 +208,7 @@ class SaturnSys(interp.CPU):
         return len(grd)
 
     def run(self, entry):
-        """Run a whole call tree starting at entry until RTS returns to SENTINEL."""
+        """Runs from entry until it returns to SENTINEL."""
         self.pr = SENTINEL
         self.pc = entry
         self.steps = 0

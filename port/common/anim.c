@@ -1,7 +1,4 @@
-/* Exact integer C port of PLMOT.BIN decoding, pose blending, 15-bone skeleton
- * traversal, and 15-part vertex morphing (060289B0.s, 060294B0.s, 06029E70.s,
- * 0602AFD4.s).
- */
+/* asm/game/060289B0.s, 060294B0.s, 06029E70.s, 0602AFD4.s */
 #include "anim.h"
 
 #include <string.h>
@@ -27,8 +24,8 @@ static inline int32_t rd_be32s(const uint8_t *p)
     return (int32_t)rd_be32u(p);
 }
 
-/* Roll-angle next-motion lookup table D_06029CB2 (48 x int16_t). */
-static const int16_t s_roll_table[48] = {
+/* D_06029CB2: motion to play next for end_mode 5, picked by roll angle. */
+static const int16_t roll_motion_table[48] = {
     0x001B, 0x001A, 0x0018, 0x0019, 0x0019, 0x001E, 0x001C, 0x001B,
     0x001B, 0x001A, 0x001D, 0x0018, 0x0019, 0x0019, 0x0017, 0x001B,
     0x0066, 0x001A, 0x0018, 0x0065, 0x0065, 0x0064, 0x0064, 0x0066,
@@ -66,10 +63,12 @@ uint32_t anim_motion_frame_count(const uint8_t *plmot, uint32_t plmot_size,
     return n;
 }
 
-static void decode_keyframe_raw(const uint8_t *kf,
-                                int32_t trans_out[3],
-                                int16_t angles_out[ANIM_ANGLE_COUNT],
-                                int8_t *fmt_out)
+/* A keyframe: a header (translation axes present, angle format), then the
+ * root translation and the bone angles. */
+static void unpack_keyframe(const uint8_t *kf,
+                            int32_t trans_out[3],
+                            int16_t angles_out[ANIM_ANGLE_COUNT],
+                            int8_t *fmt_out)
 {
     uint16_t hdr = rd_be16u(kf);
     kf += 2;
@@ -95,7 +94,7 @@ static void decode_keyframe_raw(const uint8_t *kf,
             kf += 2;
         }
     } else if (fmt < 0) {
-        /* Bone 0 has 3 axes; bones 1..14 have 2 axes (rx = 0). */
+        /* All 3 axes for bone 0, only rz and ry for the rest. */
         angles_out[0] = rd_be16s(kf + 0);
         angles_out[1] = rd_be16s(kf + 2);
         angles_out[2] = rd_be16s(kf + 4);
@@ -107,7 +106,7 @@ static void decode_keyframe_raw(const uint8_t *kf,
             kf += 4;
         }
     } else {
-        /* All 15 bones have 2 axes (rx = 0). */
+        /* Only rz and ry. */
         for (k = 0; k < ANIM_BONE_COUNT; k++) {
             angles_out[k * 3 + 0] = rd_be16s(kf + 0);
             angles_out[k * 3 + 1] = rd_be16s(kf + 2);
@@ -136,11 +135,11 @@ int anim_decode_keyframe(const uint8_t *plmot, uint32_t plmot_size,
     if (kf_off >= plmot_size) {
         return 0;
     }
-    decode_keyframe_raw(plmot + kf_off, pose->trans, pose->angles, &pose->model_flag);
+    unpack_keyframe(plmot + kf_off, pose->trans, pose->angles, &pose->model_flag);
     return 1;
 }
 
-static uint32_t pow2_shift(uint16_t n)
+static uint32_t log2_floor(uint16_t n)
 {
     uint32_t sh = 0;
     uint32_t v = n;
@@ -151,15 +150,15 @@ static uint32_t pow2_shift(uint16_t n)
     return sh;
 }
 
-/* Mirrors func_06029E08 + func_06029E72 + func_06029EB2. */
+/* func_06029E08: the first blend step is applied at once. */
 static void start_blend(struct anim_state *st, const uint8_t *kf, uint16_t blend_frames)
 {
     int32_t target_t[3];
     int16_t target_a[ANIM_ANGLE_COUNT];
     int8_t fmt = 0;
-    decode_keyframe_raw(kf, target_t, target_a, &fmt);
+    unpack_keyframe(kf, target_t, target_a, &fmt);
 
-    uint32_t sh = pow2_shift(blend_frames);
+    uint32_t sh = log2_floor(blend_frames);
     st->blend_timer = (uint8_t)(blend_frames - 2u);
 
     int k;
@@ -183,6 +182,8 @@ void anim_step(struct anim_state *st,
                const uint8_t *plmot, uint32_t plmot_size,
                int16_t *obj_rot_x, int16_t obj_rot_z, uint16_t obj_work6)
 {
+    /* A motion that ends by switching to another goes round again; the cap
+     * only guards against a cycle in the table. */
     int guard;
     for (guard = 0; guard < 8; guard++) {
         if (st->motion_req < 0) {
@@ -200,14 +201,14 @@ void anim_step(struct anim_state *st,
             anim_read_dir_entry(dir_be, st->motion_req, &ent);
             if (ent.blend_frames != 0) {
                 uint32_t base = ent.ptr - PLMOT_BASE_ADDR;
-                uint32_t ofs_idx = (uint32_t)(uint16_t)st->frame & ~1u;
-                int16_t rel = rd_be16s(plmot + base + ofs_idx);
+                uint32_t ofs = (uint32_t)(uint16_t)st->frame & ~1u;
+                int16_t rel = rd_be16s(plmot + base + ofs);
                 start_blend(st, plmot + (uint32_t)((int32_t)base + (int32_t)rel),
                             (uint16_t)ent.blend_frames);
                 return;
             }
         } else if (st->blend_timer != 0u) {
-            /* Mirrors func_06029DCE */
+            /* func_06029DCE */
             st->blend_timer--;
             int k;
             for (k = 0; k < 3; k++) {
@@ -227,8 +228,8 @@ void anim_step(struct anim_state *st,
             return;
         }
         int16_t f = st->frame;
-        uint32_t ofs_idx = (uint32_t)(uint16_t)f & ~1u;
-        int16_t rel = rd_be16s(plmot + base + ofs_idx);
+        uint32_t ofs = (uint32_t)(uint16_t)f & ~1u;
+        int16_t rel = rd_be16s(plmot + base + ofs);
 
         if (rel == 0) {
             if (ent.end_mode == 2) {
@@ -255,7 +256,7 @@ void anim_step(struct anim_state *st,
                 } else if ((obj_work6 & 112u) == 48u) {
                     idx += 32u;
                 }
-                int16_t nxt = s_roll_table[idx];
+                int16_t nxt = roll_motion_table[idx];
                 if (nxt == st->motion_req) {
                     f = 0;
                     rel = rd_be16s(plmot + base);
@@ -273,14 +274,14 @@ void anim_step(struct anim_state *st,
                 }
             } else {
                 f = (int16_t)(f - 1);
-                ofs_idx = (uint32_t)(uint16_t)f & ~1u;
-                rel = rd_be16s(plmot + base + ofs_idx);
+                ofs = (uint32_t)(uint16_t)f & ~1u;
+                rel = rd_be16s(plmot + base + ofs);
             }
         }
 
         st->frame = (int16_t)(f + 1);
         uint32_t kf_off = (uint32_t)((int32_t)base + (int32_t)rel);
-        decode_keyframe_raw(plmot + kf_off, st->pose.trans, st->pose.angles, &st->pose.model_flag);
+        unpack_keyframe(plmot + kf_off, st->pose.trans, st->pose.angles, &st->pose.model_flag);
         return;
     }
 }
@@ -290,7 +291,7 @@ void anim_morph_start(struct anim_morph_buf *mb,
                       const uint32_t part_npts[ANIM_BONE_COUNT],
                       uint8_t duration)
 {
-    uint32_t sh = pow2_shift(duration);
+    uint32_t sh = log2_floor(duration);
     mb->timer = (duration >= 2u) ? (uint8_t)(duration - 2u) : 0u;
 
     uint32_t vi = 0;
@@ -370,45 +371,45 @@ void anim_draw_skeleton(struct model_render_ctx *ctx,
                         const struct light_state *lt,
                         uint16_t *gouraud_out)
 {
-    uint16_t *gcur = gouraud_out;
+    uint16_t *gouraud = gouraud_out;
 
     mtx_push(ms);
-    /* Bone 0: Pelvis (root) */
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[0], 0, lt, &gcur);
+    /* Pelvis */
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[0], 0, lt, &gouraud);
 
-    /* Upper body subtree under pelvis: Torso (1) -> Head (2), L arm (3-5), R arm (6-8) */
+    /* Torso, with the head and arms under it */
     mtx_push(ms);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[1], 1, lt, &gcur);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[1], 1, lt, &gouraud);
 
-    /* Head (2) */
+    /* Head */
     mtx_push(ms);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[2], 2, lt, &gcur);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[2], 2, lt, &gouraud);
     mtx_pop(ms);
 
-    /* Left arm (3 -> 4 -> 5) */
+    /* Left arm */
     mtx_push(ms);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[3], 3, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[4], 4, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[5], 5, lt, &gcur);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[3], 3, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[4], 4, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[5], 5, lt, &gouraud);
     mtx_pop(ms);
 
-    /* Right arm (6 -> 7 -> 8) */
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[6], 6, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[7], 7, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[8], 8, lt, &gcur);
-    mtx_pop(ms); /* back to pelvis */
+    /* Right arm */
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[6], 6, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[7], 7, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[8], 8, lt, &gouraud);
+    mtx_pop(ms); /* back to the pelvis */
 
-    /* Left leg (9 -> 10 -> 11) */
+    /* Left leg */
     mtx_push(ms);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[9], 9, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[10], 10, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[11], 11, lt, &gcur);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[9], 9, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[10], 10, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[11], 11, lt, &gouraud);
     mtx_pop(ms);
 
-    /* Right leg (12 -> 13 -> 14) */
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[12], 12, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[13], 13, lt, &gcur);
-    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[14], 14, lt, &gcur);
+    /* Right leg */
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[12], 12, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[13], 13, lt, &gouraud);
+    draw_bone_part(ctx, ms, zl, obj, pose, bones_be, &parts[14], 14, lt, &gouraud);
 
     mtx_pop(ms);
 }

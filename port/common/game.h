@@ -1,6 +1,5 @@
-/* Exact integer C port of the Saturn main mode dispatch and per-frame loop:
- * game_mode_table (0x06004214), game_mode_play (0x0602F104),
- * game_frame (0x0602F266), and DEMO input replay (func_0602FD70).
+/* Main mode dispatch (game_mode_table, 0x06004214), the per-frame loop and
+ * DEMO input replay (asm/game/0602F104.s).
  */
 #ifndef PORT_COMMON_GAME_H
 #define PORT_COMMON_GAME_H
@@ -33,29 +32,29 @@ enum game_mode_id {
     GAME_MODE_18           = 18, /* func_0604DEA0 */
 };
 
-/* Mirrors the controller + analog state at D_060D9050 and GBR pad words. */
+/* Pad 1: button words from GBR, analog bytes from D_060D9050. */
 struct pad_state {
     uint16_t held;      /* GBR_PAD1_HELD (+76) */
     uint16_t trig;      /* GBR_PAD1_TRIG (+78) */
-    uint8_t pad_type;   /* D_060D9050+2: 7 = 3D Control Pad, 5/4 = digital/etc. */
-    uint8_t analog[4];  /* D_060D9050+12..15: stick X, stick Y, R trigger, L trigger */
+    uint8_t pad_type;   /* D_060D9050+2: 7 = 3D Control Pad (analog) */
+    uint8_t analog[4];  /* D_060D9050+12: stick X, stick Y, R, L; 0x80 = centre */
 };
 
-/* Mirrors DEMO replay state (D_060D9074..D_060D907E, buffer at 0x06073000). */
+/* DEMO replay state (D_060D9074..D_060D907E). */
 struct demo_replay {
-    const uint8_t *buf; /* DEMO*.BIN bytes (36864 bytes, 7 bytes/tick) */
+    const uint8_t *buf; /* DEMO*.BIN, 7 bytes per tick */
     uint32_t size;
-    uint32_t pos;       /* byte offset into buf (advances +7 per tick) */
-    int16_t mode;       /* D_060D9074: <0 or odd = playback, 0 = off */
-    uint16_t timer;     /* D_060D9076: remaining demo ticks */
-    uint8_t exit_mode;  /* D_060D907E: next_game_mode when demo ends */
+    uint32_t pos;
+    int16_t mode;       /* D_060D9074: negative or odd = playback, 0 = off */
+    uint16_t timer;     /* D_060D9076: ticks left */
+    uint8_t exit_mode;  /* D_060D907E: next_game_mode when the demo ends */
 };
 
 struct game_state;
 
 typedef void (*game_mode_fn)(struct game_state *gs);
 
-/* Core per-frame game state mirrored from GBR (0x060FFC00). */
+/* Global state the game keeps at GBR (0x060FFC00); comments give offsets. */
 struct game_state {
     struct obj_sys objs;
 
@@ -76,7 +75,7 @@ struct game_state {
     uint16_t paused;        /* GBR_PAUSED (+0x046) */
     int8_t demo_mode;       /* GBR_DEMO_MODE (+0x06B) */
     uint8_t tick_mod5;      /* GBR_TICK_MOD5 (+0x06D) */
-    uint8_t draw_pass;      /* GBR_DRAW_PASS (+0x06E): 0 = logic, 1 = logic+draw */
+    uint8_t draw_pass;      /* GBR_DRAW_PASS (+0x06E): 1 on the frame that draws */
     int8_t pause_lock;      /* GBR_PAUSE_LOCK (+0x07F) */
     uint8_t debug_opts;     /* GBR_DEBUG_OPTS (+0x095) */
     uint32_t play_time;     /* GBR_PLAY_TIME (+0x2C8) */
@@ -84,7 +83,7 @@ struct game_state {
     struct pad_state pad1;
     struct demo_replay demo;
 
-    /* Optional hooks invoked by game_frame / game_mode_play. */
+    /* Optional. */
     void (*on_vdp1_begin)(struct game_state *gs, void *user);
     void (*on_vdp1_end)(struct game_state *gs, void *user);
     void (*on_time_warning)(struct game_state *gs, void *user);
@@ -93,27 +92,22 @@ struct game_state {
     game_mode_fn mode_table[GAME_MODE_COUNT];
 };
 
-/* Initialize game_state, object system, and default mode_table. */
 void game_init(struct game_state *gs);
 
-/* Attach a DEMO*.BIN buffer for playback (mode = 1, pos = 0). */
 void game_demo_start(struct game_state *gs, const uint8_t *buf, uint32_t size,
                      uint16_t timer);
 
-/* Step DEMO replay by one tick (mirrors func_0602FD70 playback path).
- * Updates gs->pad1 (held, trig, pad_type, analog[0..3]) and advances demo.pos. */
+/* Reads one tick of DEMO input into gs->pad1 (playback path of func_0602FD70). */
 void game_demo_step(struct game_state *gs);
 
-/* Mirrors game_frame (0x0602F266): runs one 60Hz tick (demo step, VDP1 begin,
- * the 5 object lists core/manager/stage/effect/pause, tick/timer updates, and
- * VDP1 end when draw_pass != 0). */
+/* One 60 Hz tick (game_frame, 0x0602F266). */
 void game_frame(struct game_state *gs);
 
-/* Mirrors game_mode_play (0x0602F104): advances tick_mod5, runs pass 0
- * (draw_pass = 0) and pass 1 (draw_pass = 1), and applies next_game_mode. */
+/* Runs game_frame twice, once without drawing and once with
+ * (game_mode_play, 0x0602F104). */
 void game_mode_play(struct game_state *gs);
 
-/* Dispatch one iteration of the main loop via gs->mode_table[gs->game_mode]. */
+/* Runs the handler for the current game_mode. */
 void game_step_mode(struct game_state *gs);
 
 #endif
