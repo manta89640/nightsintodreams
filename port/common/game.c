@@ -1,11 +1,10 @@
-/* Exact integer C port of game_mode_play (0x0602F104), game_frame (0x0602F266),
- * and DEMO input replay (func_0602FD70) in asm/game/0602F104.s.
- */
+/* Mode dispatch, frame loop and DEMO replay: asm/game/0602F104.s. */
 #include "game.h"
 
 #include <stddef.h>
 #include <string.h>
 
+/* The game loads demos at 0x06073000 and stops advancing at 0x0607BFF2. */
 #define DEMO_MAX_OFFSET (0x0607BFF2u - 0x06073000u)
 
 void game_init(struct game_state *gs)
@@ -32,7 +31,7 @@ void game_demo_start(struct game_state *gs, const uint8_t *buf, uint32_t size,
     gs->demo_mode = 1;
 }
 
-/* Mirrors func_0602FD70 (.L0602FDEC .. .L0602FF16) playback path. */
+/* func_0602FD70, .L0602FDEC to .L0602FF16. */
 void game_demo_step(struct game_state *gs)
 {
     struct demo_replay *d = &gs->demo;
@@ -40,32 +39,33 @@ void game_demo_step(struct game_state *gs)
         return;
     }
     if (d->mode >= 0 && (d->mode & 1) == 0) {
-        /* Recording mode (not playback). */
-        return;
+        return; /* recording, not playback */
     }
     if (d->pos + 14u > d->size) {
         return;
     }
 
-    const uint8_t *r6 = d->buf + d->pos;
-    uint16_t prev_held = (uint16_t)(((uint16_t)r6[1] << 8) | (uint16_t)(r6[2] & 0x7Fu));
-    uint16_t held = (uint16_t)(((uint16_t)r6[8] << 8) | (uint16_t)(r6[9] & 0x7Fu));
+    /* Each tick reads the previous record's buttons from rec[1..2] and its
+     * own from rec[7..13]. */
+    const uint8_t *rec = d->buf + d->pos;
+    uint16_t prev_held = (uint16_t)(((uint16_t)rec[1] << 8) | (uint16_t)(rec[2] & 0x7Fu));
+    uint16_t held = (uint16_t)(((uint16_t)rec[8] << 8) | (uint16_t)(rec[9] & 0x7Fu));
     uint16_t trig = (uint16_t)(held & (uint16_t)(~prev_held));
 
     gs->pad1.held = held;
     gs->pad1.trig = trig;
 
-    uint8_t ptype = r6[7];
-    gs->pad1.pad_type = ptype;
-    if (ptype == 7u) {
-        gs->pad1.analog[0] = r6[10];
-        gs->pad1.analog[1] = r6[11];
-        gs->pad1.analog[2] = r6[12];
-        gs->pad1.analog[3] = r6[13];
-    } else if (ptype == 5u) {
-        gs->pad1.analog[0] = r6[10];
-        gs->pad1.analog[1] = r6[11];
-        gs->pad1.analog[2] = r6[12];
+    uint8_t pad_type = rec[7];
+    gs->pad1.pad_type = pad_type;
+    if (pad_type == 7u) {
+        gs->pad1.analog[0] = rec[10];
+        gs->pad1.analog[1] = rec[11];
+        gs->pad1.analog[2] = rec[12];
+        gs->pad1.analog[3] = rec[13];
+    } else if (pad_type == 5u) {
+        gs->pad1.analog[0] = rec[10];
+        gs->pad1.analog[1] = rec[11];
+        gs->pad1.analog[2] = rec[12];
     }
 
     uint32_t next_pos = d->pos + 7u;
@@ -85,7 +85,6 @@ void game_demo_step(struct game_state *gs)
 
 void game_frame(struct game_state *gs)
 {
-    /* If paused (and not unpausing), only obj_list_pause runs (.L0602F5D6). */
     if (gs->paused != 0u) {
         obj_run_list(&gs->objs, OBJ_LIST_PAUSE, gs->user);
         if (gs->two_player != 0u) {
@@ -94,14 +93,12 @@ void game_frame(struct game_state *gs)
         return;
     }
 
-    /* Demo playback / input update (func_0602FD70). */
     game_demo_step(gs);
 
     if (gs->on_vdp1_begin) {
         gs->on_vdp1_begin(gs, gs->user);
     }
 
-    /* Run the 5 active object lists in exact Saturn order (0602F4E8..0602F516). */
     obj_run_list(&gs->objs, OBJ_LIST_CORE, gs->user);
     obj_run_list(&gs->objs, OBJ_LIST_MANAGER, gs->user);
     obj_run_list(&gs->objs, OBJ_LIST_STAGE, gs->user);
@@ -143,14 +140,13 @@ void game_mode_play(struct game_state *gs)
         gs->tick_mod5 = 0u;
     }
 
-    /* Pass 0: logic-only tick (GBR_DRAW_PASS = 0). */
     gs->draw_pass = 0u;
     if (gs->two_player != 0u) {
         gs->player_idx = 0u;
     }
     game_frame(gs);
 
-    /* Pass 1: logic + draw tick (GBR_DRAW_PASS = 1), unless already set. */
+    /* Skipped if something in the first pass set draw_pass. */
     if (gs->draw_pass == 0u) {
         gs->draw_pass = 1u;
         if (gs->two_player != 0u) {

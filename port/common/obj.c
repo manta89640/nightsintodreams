@@ -1,11 +1,10 @@
-/* Exact integer C port of src/game/0600CF6C.s (obj_init/obj_alloc)
- * and src/game/0600D1A0.s (obj_free/obj_run_list/obj_move_to_list/obj_chain_*).
- */
+/* Object pool and lists: src/game/0600CF6C.s and 0600D1A0.s. */
 #include "obj.h"
 
 #include <stddef.h>
 #include <string.h>
 
+/* Negative link that stands for a list's head (see obj.h). */
 static inline int32_t list_term(enum obj_list_id list_id)
 {
     return -(int32_t)list_id - 1;
@@ -65,7 +64,6 @@ struct obj_node *obj_alloc(struct obj_sys *sys, enum obj_list_id list_id, int *f
     int32_t tail = lh->tail_idx;
     n->prev_idx = tail;
     if (tail < 0) {
-        /* List was empty: head_idx holds the terminator. */
         n->next_idx = lh->head_idx;
         lh->head_idx = idx;
     } else {
@@ -126,8 +124,8 @@ void obj_run_list(struct obj_sys *sys, enum obj_list_id list_id, void *user)
         if (n->handler) {
             n->handler(sys, n, user);
         }
-        /* Mirrors 0600D212: if the handler freed itself, it now sits at
-         * free_head, while its prev_idx still points into this list. */
+        /* A node that freed itself is now free_head; its prev link still
+         * points into this list (0600D212). */
         if (sys->free_head == cur) {
             int32_t p = n->prev_idx;
             if (p < 0) {
@@ -229,7 +227,7 @@ struct obj_node *obj_chain_alloc(struct obj_sys *sys, int32_t *chain_head_idx, i
     n->next_idx = *chain_head_idx;
     *chain_head_idx = idx;
 
-    /* Mirrors 0600D2E0: clears body bytes 4..79 (all except first long). */
+    /* Unlike obj_alloc, keeps the first 4 body bytes. */
     memset(((uint8_t *)&n->b) + 4, 0, OBJ_BODY_SIZE - 4);
     sys->count++;
     return n;
@@ -248,6 +246,6 @@ void obj_chain_free(struct obj_sys *sys, int32_t *chain_head_idx)
         cur = sys->pool[cur].next_idx;
     }
     sys->pool[cur].next_idx = old_free;
-    /* Original quirk (0600D3B8): decrements obj_count by 1 for the whole chain. */
+    /* Only 1 for the whole chain, as in the game (0600D3B8). */
     sys->count--;
 }
