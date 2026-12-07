@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Host 3D model viewer using the exact C port (port/common/{mtx,model}.c).
+"""Render game models to PNG with the C model renderer (port/common/model.c).
 
-Compiles the C port for the host, runs it on Saturn model data with real
-VDP1 VRAM textures populated via tex_init_tables + tex_load_stage, and
-rasterizes the emitted VDP1 commands (Distorted Sprites, Polygons, Scaled
-Sprites) in Z-sorted painter's order to PNGs under build/models/.
-
-Stdlib + zlib only (reuses tools/tex2png.py for RGB555/CLUT/PNG helpers).
+Builds the renderer for the host and runs it on the game's model data. VDP1
+VRAM and the texture table come from running tex_init_tables and
+tex_load_stage in tools/sh2sys. The resulting VDP1 commands are drawn in
+Z-sorted order into PNGs under build/models/.
 
 Usage:
     python3 tools/model_render.py --all-presets
@@ -43,14 +41,15 @@ RUNNER_C = r"""
 #include "model.h"
 #include "anim.h"
 #include "vdp1_cmd.h"
+#include "be.h"
 
 #define MAX_CMDS 4096
 
-static struct vdp1_cmd g_cmds[MAX_CMDS];
-static int32_t g_next[MAX_CMDS];
-static uint16_t g_order[MAX_CMDS];
-static struct tex_entry g_tex[1024];
-static struct dyn_tex_slot g_dyn[64];
+static struct vdp1_cmd cmd_buf[MAX_CMDS];
+static int32_t next_buf[MAX_CMDS];
+static uint16_t order[MAX_CMDS];
+static struct tex_entry tex_table[1024];
+static struct dyn_tex_slot dyn_slots[64];
 
 static uint8_t *read_all(const char *path, size_t *out_len)
 {
@@ -84,29 +83,29 @@ int main(int argc, char **argv)
     if (n_tex > 1024) n_tex = 1024;
     for (uint32_t i = 0; i < n_tex; i++) {
         const uint8_t *p = tex_raw + i * 8;
-        g_tex[i].srca = (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
-        g_tex[i].size = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
-        g_tex[i].colr = (uint16_t)(((uint16_t)p[4] << 8) | p[5]);
-        g_tex[i].pad  = (uint16_t)(((uint16_t)p[6] << 8) | p[7]);
+        tex_table[i].srca = be16(p);
+        tex_table[i].size = be16(p + 2);
+        tex_table[i].colr = be16(p + 4);
+        tex_table[i].pad  = be16(p + 6);
     }
-    memset(g_dyn, 0, sizeof(g_dyn));
+    memset(dyn_slots, 0, sizeof(dyn_slots));
 
     struct model_render_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.focal = 0x100;
     ctx.far_clip_obj = 0x03000000;
     ctx.far_clip = 0x03000000;
-    ctx.fog_near = 0x7FFF; /* disable distance fog in viewer for clean colours */
+    ctx.fog_near = 0x7FFF; /* no fog */
     ctx.fog_scale = 0;
     ctx.stage = 0;
     ctx.aspect_mode = 0;
-    ctx.model_tex_table = g_tex;
+    ctx.model_tex_table = tex_table;
     ctx.model_tex_count = n_tex;
-    ctx.dyn_tex_slots = g_dyn;
+    ctx.dyn_tex_slots = dyn_slots;
     ctx.dyn_tex_count = 64;
 
     struct vdp1_zsort_list zl;
-    vdp1_zsort_begin(&zl, g_cmds, g_next, MAX_CMDS, MAX_CMDS - 16, 0, 3);
+    vdp1_zsort_begin(&zl, cmd_buf, next_buf, MAX_CMDS, MAX_CMDS - 16, 0, 3);
 
     if (argc == 9) {
         size_t plmot_len = 0;
@@ -127,17 +126,12 @@ int main(int argc, char **argv)
         const uint8_t *ptbl = bin + (0x06055BCCu - base_addr);
         struct model_raw parts[ANIM_BONE_COUNT];
         for (int i = 0; i < ANIM_BONE_COUNT; i++) {
-            uint32_t pa = ((uint32_t)ptbl[i*4]<<24)|((uint32_t)ptbl[i*4+1]<<16)|
-                          ((uint32_t)ptbl[i*4+2]<<8)|ptbl[i*4+3];
-            const uint8_t *mh = bin + (pa - base_addr);
-            uint32_t pts_a = ((uint32_t)mh[0]<<24)|((uint32_t)mh[1]<<16)|((uint32_t)mh[2]<<8)|mh[3];
-            parts[i].points = bin + (pts_a - base_addr);
-            parts[i].num_points = ((uint32_t)mh[4]<<24)|((uint32_t)mh[5]<<16)|((uint32_t)mh[6]<<8)|mh[7];
-            uint32_t pol_a = ((uint32_t)mh[8]<<24)|((uint32_t)mh[9]<<16)|((uint32_t)mh[10]<<8)|mh[11];
-            parts[i].polygons = bin + (pol_a - base_addr);
-            parts[i].num_polygons = ((uint32_t)mh[12]<<24)|((uint32_t)mh[13]<<16)|((uint32_t)mh[14]<<8)|mh[15];
-            uint32_t atr_a = ((uint32_t)mh[16]<<24)|((uint32_t)mh[17]<<16)|((uint32_t)mh[18]<<8)|mh[19];
-            parts[i].attrs = bin + (atr_a - base_addr);
+            const uint8_t *mh = bin + (be32(ptbl + i * 4) - base_addr);
+            parts[i].points = bin + (be32(mh) - base_addr);
+            parts[i].num_points = be32(mh + 4);
+            parts[i].polygons = bin + (be32(mh + 8) - base_addr);
+            parts[i].num_polygons = be32(mh + 12);
+            parts[i].attrs = bin + (be32(mh + 16) - base_addr);
             parts[i].normals = NULL;
         }
 
@@ -157,65 +151,62 @@ int main(int argc, char **argv)
                            bin + (0x06055C08u - base_addr), parts, NULL, NULL);
         free(plmot);
     } else {
-    uint32_t n_parts = 0;
-    if (fread(&n_parts, 4, 1, fsc) != 1) return 4;
+        uint32_t n_parts = 0;
+        if (fread(&n_parts, 4, 1, fsc) != 1) return 4;
 
-    for (uint32_t i = 0; i < n_parts; i++) {
-        /* Per-part record: mod_addr, kind(0=direct,1=bsphere),
-         * root_tx, root_ty, root_tz, root_ry, root_rx, root_rz, scale,
-         * n_ops, followed by n_ops x {op, a, b, c} (op: 1=translate, 2=rotx, 3=roty, 4=rotz) */
-        int32_t hdr[10];
-        if (fread(hdr, 4, 10, fsc) != 10) return 5;
-        uint32_t mod_addr = (uint32_t)hdr[0];
-        uint32_t kind = (uint32_t)hdr[1];
-        uint32_t n_ops = (uint32_t)hdr[9];
+        for (uint32_t i = 0; i < n_parts; i++) {
+            /* Part: model address, kind (1 = has bounding header), translation,
+             * rotation y, x, z, scale, op count, then ops {op, a, b, c}
+             * (op 1 = translate, 2 = rot_x, 3 = rot_y, 4 = rot_z). */
+            int32_t hdr[10];
+            if (fread(hdr, 4, 10, fsc) != 10) return 5;
+            uint32_t mod_addr = (uint32_t)hdr[0];
+            uint32_t kind = (uint32_t)hdr[1];
+            uint32_t n_ops = (uint32_t)hdr[9];
 
-        struct mtx_stack ms;
-        mtx_init(&ms);
-        mtx_translate(&ms, hdr[2], hdr[3], hdr[4]);
-        mtx_rot_y(&ms, (int16_t)hdr[5]);
-        mtx_rot_x(&ms, (int16_t)hdr[6]);
-        mtx_rot_z(&ms, (int16_t)hdr[7]);
-        mtx_scale(&ms, hdr[8], hdr[8], hdr[8]);
+            struct mtx_stack ms;
+            mtx_init(&ms);
+            mtx_translate(&ms, hdr[2], hdr[3], hdr[4]);
+            mtx_rot_y(&ms, (int16_t)hdr[5]);
+            mtx_rot_x(&ms, (int16_t)hdr[6]);
+            mtx_rot_z(&ms, (int16_t)hdr[7]);
+            mtx_scale(&ms, hdr[8], hdr[8], hdr[8]);
 
-        for (uint32_t op_i = 0; op_i < n_ops; op_i++) {
-            int32_t op[4];
-            if (fread(op, 4, 4, fsc) != 4) return 6;
-            if (op[0] == 1) mtx_translate(&ms, op[1], op[2], op[3]);
-            else if (op[0] == 2) mtx_rot_x(&ms, (int16_t)op[1]);
-            else if (op[0] == 3) mtx_rot_y(&ms, (int16_t)op[1]);
-            else if (op[0] == 4) mtx_rot_z(&ms, (int16_t)op[1]);
-        }
+            for (uint32_t op_i = 0; op_i < n_ops; op_i++) {
+                int32_t op[4];
+                if (fread(op, 4, 4, fsc) != 4) return 6;
+                if (op[0] == 1) mtx_translate(&ms, op[1], op[2], op[3]);
+                else if (op[0] == 2) mtx_rot_x(&ms, (int16_t)op[1]);
+                else if (op[0] == 3) mtx_rot_y(&ms, (int16_t)op[1]);
+                else if (op[0] == 4) mtx_rot_z(&ms, (int16_t)op[1]);
+            }
 
-        const uint8_t *mh = bin + (mod_addr - base_addr);
-        struct model_raw mr;
-        uint32_t pts_a = ((uint32_t)mh[0]<<24)|((uint32_t)mh[1]<<16)|((uint32_t)mh[2]<<8)|mh[3];
-        mr.points = bin + (pts_a - base_addr);
-        mr.num_points = ((uint32_t)mh[4]<<24)|((uint32_t)mh[5]<<16)|((uint32_t)mh[6]<<8)|mh[7];
-        uint32_t pol_a = ((uint32_t)mh[8]<<24)|((uint32_t)mh[9]<<16)|((uint32_t)mh[10]<<8)|mh[11];
-        mr.polygons = bin + (pol_a - base_addr);
-        mr.num_polygons = ((uint32_t)mh[12]<<24)|((uint32_t)mh[13]<<16)|((uint32_t)mh[14]<<8)|mh[15];
-        uint32_t atr_a = ((uint32_t)mh[16]<<24)|((uint32_t)mh[17]<<16)|((uint32_t)mh[18]<<8)|mh[19];
-        mr.attrs = bin + (atr_a - base_addr);
-        mr.normals = NULL;
+            const uint8_t *mh = bin + (mod_addr - base_addr);
+            struct model_raw mr;
+            mr.points = bin + (be32(mh) - base_addr);
+            mr.num_points = be32(mh + 4);
+            mr.polygons = bin + (be32(mh + 8) - base_addr);
+            mr.num_polygons = be32(mh + 12);
+            mr.attrs = bin + (be32(mh + 16) - base_addr);
+            mr.normals = NULL;
 
-        struct model_obj_params obj;
-        memset(&obj, 0, sizeof(obj));
-        obj.scale_4 = 0x0100;
-        obj.scale_16 = 0x0100;
+            struct model_obj_params obj;
+            memset(&obj, 0, sizeof(obj));
+            obj.scale_4 = 0x0100;
+            obj.scale_16 = 0x0100;
 
-        if (kind == 1) {
-            poly_draw_model_color(&ctx, &ms, &zl, &obj, &mr, 0);
-        } else {
-            poly_draw_model(&ctx, &ms, &zl, &obj, &mr, 0, 0);
+            if (kind == 1) {
+                poly_draw_model_color(&ctx, &ms, &zl, &obj, &mr, 0);
+            } else {
+                poly_draw_model(&ctx, &ms, &zl, &obj, &mr, 0, 0);
+            }
         }
     }
-    }
 
-    uint32_t linked_n = vdp1_zsort_end(&zl, g_order, zl.base_slot + zl.count);
+    uint32_t linked_n = vdp1_zsort_end(&zl, order, zl.base_slot + zl.count);
     fwrite(&linked_n, 4, 1, fout);
     for (uint32_t i = 0; i < linked_n; i++) {
-        const struct vdp1_cmd *c = &zl.cmds[g_order[i]];
+        const struct vdp1_cmd *c = &zl.cmds[order[i]];
         uint16_t words[16] = {
             c->ctrl, c->link, c->pmod, c->colr,
             c->srca, c->size, (uint16_t)c->xa, (uint16_t)c->ya,
@@ -235,8 +226,8 @@ int main(int argc, char **argv)
 
 
 def load_saturn_vram_and_tex_table(stage=0):
-    """Run tex_init_tables (on PLTEX) then tex_load_stage (on PCOM+RD1P) in
-    tools/sh2sys to populate real VDP1 VRAM and model_texture_table."""
+    """Run tex_init_tables and tex_load_stage in the emulator; return VDP1
+    VRAM and model_texture_table."""
     emu = SaturnSys()
     emu.load_prog()
     emu.gbr = 0x060FFC00
@@ -245,14 +236,13 @@ def load_saturn_vram_and_tex_table(stage=0):
     emu.wr(0x060FFC00 + 144, 2, 0x0200)
     emu.wr(0x060FFC00 + 146, 2, 0x4000)
 
-    # 1. Boot textures: PLTEX.BIN at 0x00280000 -> tex_init_tables
+    # Boot textures
     d = open(os.path.join(PRS_DIR, "PLTEX.BIN"), "rb").read()
     buf, off = emu._resolve_ram(0x00280000)
     buf[off:off + len(d)] = d
     emu.run(0x0601EC94)  # tex_init_tables
 
-    # 2. Stage textures: PCOM.BIN at 0x00270000 (overlaps 0x00280000 in LWRAM),
-    #    RD1P.BIN at 0x00200010, PRG1P.BIN at 0x060B0000 -> tex_load_stage
+    # Stage textures. PCOM.BIN overwrites part of PLTEX.BIN.
     for fn, addr in [
         ("PCOM.BIN", 0x00270000),
         ("RD1P.BIN", 0x00200010),
@@ -289,7 +279,7 @@ def compile_runner(tmpdir):
 
 
 def decode_vdp1_tex(vram, srca, size, pmod, colr, ctrl):
-    """Decode a VDP1 texture from VRAM into a (w, h, list[list[(r,g,b,a)]]) grid."""
+    """Decode a VDP1 texture to (w, h, rows of (r, g, b, a))."""
     w = ((size >> 8) & 0x3F) * 8
     h = size & 0xFF
     if w == 0 or h == 0:
@@ -463,7 +453,7 @@ def rasterize_cmds(vram, cmds, bg=(22, 26, 48, 255)):
             raster_tri_solid(fb, (xa, ya), (xb, yb), (xc, yc), rgba, half_trans)
             raster_tri_solid(fb, (xa, ya), (xc, yc), (xd, yd), rgba, half_trans)
         elif ctype == 1:
-            # Embedded scaled sprite: centered at (xa, ya) with width xb, height yb
+            # Scaled sprite centred on (xa, ya), size (xb, yb)
             key = (srca, size, pmod, colr, ctrl & 0x30)
             if key not in tex_cache:
                 tex_cache[key] = decode_vdp1_tex(vram, srca, size, pmod, colr, ctrl)
@@ -481,19 +471,19 @@ def rasterize_cmds(vram, cmds, bg=(22, 26, 48, 255)):
 
 
 def build_nights_scene():
-    """Assemble all 15 parts of NiGHTS (0x06055BCC) using bone offsets at 0x06055C08."""
+    """NiGHTS' 15 parts (0x06055BCC) posed on the bone offsets at 0x06055C08."""
     nights = open(os.path.join(FILES_DIR, "0NIGHTS"), "rb").read()
     base = 0x06004000
     part_addrs = struct.unpack_from(">15I", nights, 0x06055BCC - base)
     bones = [struct.unpack_from(">3i", nights, 0x06055C08 - base + i * 12) for i in range(15)]
 
-    # Root camera placement: facing slightly 3/4 toward camera
+    # Three-quarter view
     root_tx, root_ty, root_tz = 0, 2 << 16, 86 << 16
     root_ry, root_rx, root_rz = 0x3000, 0x0400, 0
     scale = 0x10000
 
-    # Bone parent chains + hero pose rotations (arms angled down/out, legs straight down)
-    # Op: (1, tx, ty, tz)=translate, (2, ang, 0, 0)=rot_x, (3, ang, 0, 0)=rot_y, (4, ang, 0, 0)=rot_z
+    # Each part's bone chain, with arms angled down and legs straight.
+    # Ops as in RUNNER_C: 1 = translate, 2/3/4 = rotate about x/y/z.
     def t(i):
         return (1, bones[i][0], bones[i][1], bones[i][2])
 
@@ -521,7 +511,7 @@ def build_nights_scene():
 
 
 def build_nightopian_scene():
-    # Nightopian Egg in PCOMH.BIN (0x0608B194, 12-byte bounding radius header -> kind=1)
+    # Nightopian egg; has a bounding header (kind 1)
     parts = [
         (0x0608B194, 1, 0, 0, 96 << 16, 0x6800, 0x0800, 0, 0x10000, []),
     ]
@@ -529,7 +519,7 @@ def build_nightopian_scene():
 
 
 def build_ideya_scene():
-    # Ideya Capture in PCOMH.BIN (0x0608C718, 12-byte bounding radius header -> kind=1)
+    # Ideya Capture; has a bounding header (kind 1)
     parts = [
         (0x0608C718, 1, 0, 0, 110 << 16, 0x1800, 0x0A00, 0, 0x10000, []),
     ]

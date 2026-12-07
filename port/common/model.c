@@ -1,56 +1,71 @@
-/* Exact integer C port of asm/game/0601F068.s (model pipeline). */
+/* asm/game/0601F068.s. Model data layout: docs/models.md. */
 #include "model.h"
 
 #include <string.h>
 
+#include "be.h"
+
 #define MODEL_MAX_VERTS 2048
 #define MODEL_MAX_POLYS 2048
 
-struct poly_vert_proj {
-    int32_t z_flags; /* 0 = Z-rejected; >0 = z&~15; <0 = -((z&~15) | outcode) */
+/* Screen coordinates are offset to the screen centre (176, 112). */
+#define SCREEN_CX 176
+#define SCREEN_CY 112
+#define NEAR_CLIP 0x00200000 /* 16.16 */
+
+/* A projected vertex. z is 0 if the vertex is behind the near plane or past
+ * far_clip, Z & ~15 if it is on screen, and -(Z & ~15 | outcode) if not. */
+struct proj_vert {
+    int32_t z;
     int16_t sx;
     int16_t sy;
 };
 
-struct poly_scratch_entry {
+/* A polygon that survived culling, waiting to be emitted. */
+struct visible_poly {
     int32_t z;
-    uint8_t back_flag; /* 0 = front-facing, non-zero = back-facing (cull_mode > 0) */
-    int8_t off_count;  /* r11: starts at -2, +1 per off-screen vertex */
-    uint16_t poly_ofs; /* byte offset into model->polygons (8 * poly_index) */
+    uint8_t back_face;
+    int8_t offscreen;  /* -2 + number of off-screen vertices */
+    uint16_t poly_ofs; /* byte offset into model->polygons */
 };
 
-static struct poly_vert_proj s_verts[MODEL_MAX_VERTS];
-static struct poly_scratch_entry s_scratch[MODEL_MAX_POLYS];
+static struct proj_vert proj_verts[MODEL_MAX_VERTS];
+static struct visible_poly visible_polys[MODEL_MAX_POLYS];
 
-static inline uint16_t rd_be16u(const uint8_t *p)
+/* Polygons refer to vertices by byte offset (index * 8). */
+static inline struct proj_vert *vert(int16_t ref)
 {
-    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+    return &proj_verts[(uint32_t)ref >> 3];
 }
 
-static inline int16_t rd_be16s(const uint8_t *p)
-{
-    return (int16_t)rd_be16u(p);
-}
-
-static inline uint32_t rd_be32u(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-}
-
-static inline int32_t rd_be32s(const uint8_t *p)
-{
-    return (int32_t)rd_be32u(p);
-}
-
-static inline int32_t mac3_xtrct(int32_t a0, int32_t b0,
-                                 int32_t a1, int32_t b1,
-                                 int32_t a2, int32_t b2)
+static inline int32_t dot3(int32_t a0, int32_t b0,
+                           int32_t a1, int32_t b1,
+                           int32_t a2, int32_t b2)
 {
     int64_t acc = (int64_t)a0 * (int64_t)b0 +
                   (int64_t)a1 * (int64_t)b1 +
                   (int64_t)a2 * (int64_t)b2;
     return (int32_t)(acc >> 16);
+}
+
+/* Texture ids are 1-based. */
+static const struct tex_entry *find_tex(const struct model_render_ctx *ctx, int id)
+{
+    if (ctx->model_tex_table && id > 0 && (uint32_t)(id - 1) < ctx->model_tex_count) {
+        return &ctx->model_tex_table[id - 1];
+    }
+    return NULL;
+}
+
+/* A negative texture id -n selects dynamic slot n - 1. */
+static const struct dyn_tex_slot *find_dyn_slot(const struct model_render_ctx *ctx,
+                                                int16_t tex_id)
+{
+    uint32_t slot = (uint32_t)(-tex_id - 1);
+    if (ctx->dyn_tex_slots && slot < ctx->dyn_tex_count) {
+        return &ctx->dyn_tex_slots[slot];
+    }
+    return NULL;
 }
 
 uint16_t poly_calc_fog_level(const struct model_render_ctx *ctx, int32_t z)
@@ -61,11 +76,11 @@ uint16_t poly_calc_fog_level(const struct model_render_ctx *ctx, int32_t z)
         return 0;
     }
     int32_t prod = (int32_t)(int16_t)dz * (int32_t)ctx->fog_scale;
-    int32_t lvl = (int16_t)((uint32_t)prod >> 16);
-    if (lvl >= 8) {
-        lvl = 7;
+    int32_t level = (int16_t)((uint32_t)prod >> 16);
+    if (level >= 8) {
+        level = 7;
     }
-    return (uint16_t)lvl;
+    return (uint16_t)level;
 }
 
 uint16_t poly_set_cmdcolr(const struct model_render_ctx *ctx,
@@ -74,8 +89,8 @@ uint16_t poly_set_cmdcolr(const struct model_render_ctx *ctx,
     if ((cmdpmod & 8u) == 0u) {
         return (uint16_t)(tex_colr & 0x7FFFu);
     }
-    uint16_t lvl = poly_calc_fog_level(ctx, z);
-    return (uint16_t)(tex_colr + (uint16_t)(lvl << 2));
+    uint16_t level = poly_calc_fog_level(ctx, z);
+    return (uint16_t)(tex_colr + (uint16_t)(level << 2));
 }
 
 uint32_t poly_fog_untextured(const struct model_render_ctx *ctx,
@@ -91,35 +106,36 @@ uint32_t poly_fog_untextured(const struct model_render_ctx *ctx,
         return pmod_hi | (uint32_t)cmdcolr;
     }
     int32_t prod = (int32_t)(int16_t)dz * (int32_t)ctx->fog_scale;
-    int32_t lvl = (int16_t)((uint32_t)prod >> 16);
-    if (lvl >= 8) {
-        lvl = 7;
+    int32_t level = (int16_t)((uint32_t)prod >> 16);
+    if (level >= 8) {
+        level = 7;
     }
 
+    /* Move each component level/8 of the way toward the fog colour. */
     int32_t r = (int32_t)(int16_t)cmdcolr & 31;
     int32_t dr = (int32_t)(int16_t)ctx->fog_r - r;
-    r = (r + (((int32_t)(int16_t)lvl * (int32_t)(int16_t)dr) >> 3)) & 31;
+    r = (r + (((int32_t)(int16_t)level * (int32_t)(int16_t)dr) >> 3)) & 31;
 
     int32_t g = (int32_t)(int16_t)cmdcolr & (31 << 5);
     int32_t dg = (int32_t)(int16_t)ctx->fog_g - g;
-    g = (g + (((int32_t)(int16_t)lvl * (int32_t)(int16_t)dg) >> 3)) & (31 << 5);
+    g = (g + (((int32_t)(int16_t)level * (int32_t)(int16_t)dg) >> 3)) & (31 << 5);
 
     int32_t b = (int32_t)(int16_t)cmdcolr & (31 << 10);
     int32_t db = (int32_t)(int16_t)ctx->fog_b - b;
-    b = (b + (((int32_t)(int16_t)lvl * (int32_t)(int16_t)db) >> 3)) & (31 << 10);
+    b = (b + (((int32_t)(int16_t)level * (int32_t)(int16_t)db) >> 3)) & (31 << 10);
 
-    uint16_t col = (uint16_t)((31u << 15) | (uint32_t)b | (uint32_t)g | (uint32_t)r);
+    uint16_t col = (uint16_t)(0x8000u | (uint32_t)b | (uint32_t)g | (uint32_t)r);
     return pmod_hi | (uint32_t)col;
 }
 
-static void poly_draw_core(struct model_render_ctx *ctx,
-                           const struct mtx_stack *ms,
-                           struct vdp1_zsort_list *zl,
-                           const struct model_obj_params *obj,
-                           const struct model_raw *model,
-                           const uint8_t *verts_ptr,
-                           int32_t z_bias,
-                           int reverse_winding)
+static void draw_model(struct model_render_ctx *ctx,
+                       const struct mtx_stack *ms,
+                       struct vdp1_zsort_list *zl,
+                       const struct model_obj_params *obj,
+                       const struct model_raw *model,
+                       const uint8_t *verts,
+                       int32_t z_bias,
+                       int reverse_winding)
 {
     const struct mtx34 *m = mtx_top_const(ms);
     uint32_t npts = model->num_points;
@@ -128,23 +144,24 @@ static void poly_draw_core(struct model_render_ctx *ctx,
         return;
     }
 
-    /* Stage 1: Transform & project all vertices (.L0601F670 .. .L0601F7C8). */
+    /* 1. Transform and project the vertices. */
     uint32_t rejected = 0;
     uint32_t i;
     for (i = 0; i < npts; i++) {
-        const uint8_t *vp = verts_ptr + i * 12;
-        int32_t x = rd_be32s(vp + 0);
-        int32_t y = rd_be32s(vp + 4);
-        int32_t z = rd_be32s(vp + 8);
+        const uint8_t *vp = verts + i * 12;
+        int32_t x = (int32_t)be32(vp + 0);
+        int32_t y = (int32_t)be32(vp + 4);
+        int32_t z = (int32_t)be32(vp + 8);
 
-        int32_t vx = mac3_xtrct(m->m[0][0], x, m->m[0][1], y, m->m[0][2], z) + m->m[0][3];
-        int32_t vy = mac3_xtrct(m->m[1][0], x, m->m[1][1], y, m->m[1][2], z) + m->m[1][3];
-        int32_t vz = mac3_xtrct(m->m[2][0], x, m->m[2][1], y, m->m[2][2], z) + m->m[2][3];
+        int32_t vx = dot3(m->m[0][0], x, m->m[0][1], y, m->m[0][2], z) + m->m[0][3];
+        int32_t vy = dot3(m->m[1][0], x, m->m[1][1], y, m->m[1][2], z) + m->m[1][3];
+        int32_t vz = dot3(m->m[2][0], x, m->m[2][1], y, m->m[2][2], z) + m->m[2][3];
 
-        if (vz >= ctx->far_clip || vz < 0x00200000) {
-            s_verts[i].z_flags = 0;
-            s_verts[i].sx = 0;
-            s_verts[i].sy = 0;
+        struct proj_vert *pv = &proj_verts[i];
+        if (vz >= ctx->far_clip || vz < NEAR_CLIP) {
+            pv->z = 0;
+            pv->sx = 0;
+            pv->sy = 0;
             rejected++;
             continue;
         }
@@ -161,47 +178,48 @@ static void poly_draw_core(struct model_render_ctx *ctx,
         }
         int32_t sy = sh2_dmuls_hi(inv_z_y, vy);
 
-        uint32_t oc = (z_masked >= ctx->far_clip_obj) ? 15u : 0u;
+        /* Outcode: 8 right, 4 left, 2 below, 1 above; 15 past far_clip_obj.
+         * The X tests overwrite the outcode rather than OR into it, so an
+         * off-screen X drops the far bits. */
+        uint32_t outcode = (z_masked >= ctx->far_clip_obj) ? 15u : 0u;
 
-        /* X bounds & clamp (0601F752..0601F77C): note mov #8/#4 overwrites oc! */
-        int x_ge = (sx >= 176);
-        sx += 176;
-        if (x_ge) {
-            oc = 8u;
+        int right = (sx >= SCREEN_CX);
+        sx += SCREEN_CX;
+        if (right) {
+            outcode = 8u;
             if (sx >= 1024) {
                 sx = 1023;
             }
         }
         if (sx < 0) {
-            oc = 4u;
+            outcode = 4u;
             if (sx <= -1024) {
                 sx = -1023;
             }
         }
 
-        /* Y bounds & clamp (0601F77C..0601F7A4): or #2/#1 preserves oc. */
-        int y_ge = (sy >= 112);
-        sy += 112;
-        if (y_ge) {
-            oc |= 2u;
+        int below = (sy >= SCREEN_CY);
+        sy += SCREEN_CY;
+        if (below) {
+            outcode |= 2u;
             if (sy >= 1024) {
                 sy = 1023;
             }
         }
         if (sy < 0) {
-            oc |= 1u;
+            outcode |= 1u;
             if (sy <= -1024) {
                 sy = -1023;
             }
         }
 
-        s_verts[i].sx = (int16_t)sx;
-        s_verts[i].sy = (int16_t)sy;
-        if (oc != 0u) {
-            s_verts[i].z_flags = -(z_masked | (int32_t)oc);
+        pv->sx = (int16_t)sx;
+        pv->sy = (int16_t)sy;
+        if (outcode != 0u) {
+            pv->z = -(z_masked | (int32_t)outcode);
             rejected++;
         } else {
-            s_verts[i].z_flags = z_masked;
+            pv->z = z_masked;
         }
     }
 
@@ -209,23 +227,25 @@ static void poly_draw_core(struct model_render_ctx *ctx,
         return;
     }
 
-    /* Stage 2: Polygon culling & Z calculation (.L0601F7D8 .. .L0601FAD4). */
-    uint32_t scratch_cnt = 0;
-    int32_t cur_z = (int32_t)rejected; /* r6 at entry to polygon loop */
+    /* 2. Cull polygons and pick each one's sort Z. */
+    uint32_t nvisible = 0;
+    /* Sort mode 3 reuses the previous polygon's Z. For the first polygon that
+     * is the rejected-vertex count, left over in the register. */
+    int32_t sort_z = (int32_t)rejected;
     for (i = 0; i < npolys; i++) {
-        const uint8_t *pp = model->polygons + i * 8;
-        const uint8_t *ap = model->attrs + i * 16;
-        int8_t cull_mode = (int8_t)ap[0];
-        uint8_t sort_mode = ap[1] & 3u;
-        int16_t v0 = rd_be16s(pp + 0);
-        int16_t v1 = rd_be16s(pp + 2);
-        int16_t v2 = rd_be16s(pp + 4);
-        int16_t v3 = rd_be16s(pp + 6);
-        int8_t off_cnt = -2;
+        const uint8_t *poly = model->polygons + i * 8;
+        const uint8_t *attr = model->attrs + i * 16;
+        int8_t cull_mode = (int8_t)attr[0];
+        uint8_t sort_mode = attr[1] & 3u;
+        int16_t v0 = (int16_t)be16(poly + 0);
+        int16_t v1 = (int16_t)be16(poly + 2);
+        int16_t v2 = (int16_t)be16(poly + 4);
+        int16_t v3 = (int16_t)be16(poly + 6);
+        int8_t offscreen = -2;
 
-        /* Embedded scaled billboard: cull_mode < 0 && v0 < 0 (0601F7EE..0601F8B6). */
+        /* Sprite polygon: a scaled sprite centred on vertex v1. */
         if (cull_mode < 0 && v0 < 0) {
-            int32_t vz = s_verts[(uint32_t)v1 >> 3].z_flags;
+            int32_t vz = vert(v1)->z;
             if (vz == 0) {
                 continue;
             }
@@ -233,79 +253,82 @@ static void poly_draw_core(struct model_render_ctx *ctx,
                 vz = -vz;
             }
             if (sort_mode != 3u) {
-                cur_z = vz;
+                sort_z = vz;
             }
-            s_scratch[scratch_cnt].z = cur_z;
-            s_scratch[scratch_cnt].back_flag = 0;
-            s_scratch[scratch_cnt].off_count = off_cnt;
-            s_scratch[scratch_cnt].poly_ofs = (uint16_t)(i * 8u);
-            scratch_cnt++;
+            visible_polys[nvisible].z = sort_z;
+            visible_polys[nvisible].back_face = 0;
+            visible_polys[nvisible].offscreen = offscreen;
+            visible_polys[nvisible].poly_ofs = (uint16_t)(i * 8u);
+            nvisible++;
             continue;
         }
 
-        uint32_t oc_and = 15u;
-        int32_t vz0 = s_verts[(uint32_t)v0 >> 3].z_flags;
+        /* After negation, the low 4 bits of each Z are its outcode. */
+        uint32_t outcode_and = 15u;
+        int32_t vz0 = vert(v0)->z;
         if (vz0 == 0) { continue; }
-        if (vz0 < 0) { vz0 = -vz0; off_cnt++; }
-        oc_and &= (uint32_t)vz0;
-        int16_t x0 = s_verts[(uint32_t)v0 >> 3].sx;
-        int16_t y0 = s_verts[(uint32_t)v0 >> 3].sy;
+        if (vz0 < 0) { vz0 = -vz0; offscreen++; }
+        outcode_and &= (uint32_t)vz0;
+        int16_t x0 = vert(v0)->sx;
+        int16_t y0 = vert(v0)->sy;
 
-        int32_t vz1 = s_verts[(uint32_t)v1 >> 3].z_flags;
+        int32_t vz1 = vert(v1)->z;
         if (vz1 == 0) { continue; }
-        if (vz1 < 0) { vz1 = -vz1; off_cnt++; }
-        oc_and &= (uint32_t)vz1;
-        int16_t x1 = s_verts[(uint32_t)v1 >> 3].sx;
-        int16_t y1 = s_verts[(uint32_t)v1 >> 3].sy;
+        if (vz1 < 0) { vz1 = -vz1; offscreen++; }
+        outcode_and &= (uint32_t)vz1;
+        int16_t x1 = vert(v1)->sx;
+        int16_t y1 = vert(v1)->sy;
 
-        int32_t vz3 = s_verts[(uint32_t)v3 >> 3].z_flags;
+        int32_t vz3 = vert(v3)->z;
         if (vz3 == 0) { continue; }
-        if (vz3 < 0) { vz3 = -vz3; off_cnt++; }
-        oc_and &= (uint32_t)vz3;
+        if (vz3 < 0) { vz3 = -vz3; offscreen++; }
+        outcode_and &= (uint32_t)vz3;
 
-        int16_t cross_v_ref;
+        /* A negative v2 stores -(v2 + 8); the winding test then uses
+         * v0, v2, v3 instead of v0, v1, v2. */
+        int16_t winding_ref;
         int32_t vz2;
         if (v2 < 0) {
-            int16_t v2_real = (int16_t)(-v2 - 8);
-            vz2 = s_verts[(uint32_t)v2_real >> 3].z_flags;
-            x1 = s_verts[(uint32_t)v2_real >> 3].sx;
-            y1 = s_verts[(uint32_t)v2_real >> 3].sy;
-            cross_v_ref = v3;
+            int16_t v2_ref = (int16_t)(-v2 - 8);
+            vz2 = vert(v2_ref)->z;
+            x1 = vert(v2_ref)->sx;
+            y1 = vert(v2_ref)->sy;
+            winding_ref = v3;
         } else {
-            vz2 = s_verts[(uint32_t)v2 >> 3].z_flags;
-            cross_v_ref = v2;
+            vz2 = vert(v2)->z;
+            winding_ref = v2;
         }
         if (vz2 == 0) { continue; }
-        if (vz2 < 0) { vz2 = -vz2; off_cnt++; }
-        oc_and &= (uint32_t)vz2;
+        if (vz2 < 0) { vz2 = -vz2; offscreen++; }
+        outcode_and &= (uint32_t)vz2;
 
         if (sort_mode == 0u) {
-            cur_z = (vz0 + vz1 + vz3 + vz2) >> 2;
+            sort_z = (vz0 + vz1 + vz3 + vz2) >> 2;
         } else if (sort_mode == 1u) {
             int32_t mn = 0x7FFFFFFF;
             if (vz0 < mn) mn = vz0;
             if (vz1 < mn) mn = vz1;
             if (vz3 < mn) mn = vz3;
             if (vz2 < mn) mn = vz2;
-            cur_z = mn;
+            sort_z = mn;
         } else if (sort_mode == 2u) {
             int32_t mx = 0;
             if (vz0 >= mx) mx = vz0;
             if (vz1 >= mx) mx = vz1;
             if (vz3 >= mx) mx = vz3;
             if (vz2 >= mx) mx = vz2;
-            cur_z = mx;
+            sort_z = mx;
         }
-        /* sort_mode == 3 keeps cur_z unchanged. */
 
-        if ((oc_and & 15u) != 0u) {
+        /* All vertices outside the same screen edge. */
+        if ((outcode_and & 15u) != 0u) {
             continue;
         }
 
-        uint8_t back_flag = 0;
+        uint8_t back_face = 0;
         if (cull_mode >= 0) {
-            int16_t x2 = s_verts[(uint32_t)cross_v_ref >> 3].sx;
-            int16_t y2 = s_verts[(uint32_t)cross_v_ref >> 3].sy;
+            int16_t x2 = vert(winding_ref)->sx;
+            int16_t y2 = vert(winding_ref)->sy;
             int32_t dx21 = (int32_t)x2 - (int32_t)x1;
             int32_t dy21 = (int32_t)y2 - (int32_t)y1;
             int32_t dx10 = (int32_t)x1 - (int32_t)x0;
@@ -317,153 +340,142 @@ static void poly_draw_core(struct model_render_ctx *ctx,
                 if (cull_mode == 0) {
                     continue;
                 }
-                back_flag = (uint8_t)(cur_z & 0xFF);
+                /* The original stores the low byte of Z as the flag, so a
+                 * back face whose Z has a zero low byte counts as a front. */
+                back_face = (uint8_t)(sort_z & 0xFF);
             }
         }
 
-        s_scratch[scratch_cnt].z = cur_z;
-        s_scratch[scratch_cnt].back_flag = back_flag;
-        s_scratch[scratch_cnt].off_count = off_cnt;
-        s_scratch[scratch_cnt].poly_ofs = (uint16_t)(i * 8u);
-        scratch_cnt++;
+        visible_polys[nvisible].z = sort_z;
+        visible_polys[nvisible].back_face = back_face;
+        visible_polys[nvisible].offscreen = offscreen;
+        visible_polys[nvisible].poly_ofs = (uint16_t)(i * 8u);
+        nvisible++;
     }
 
-    /* Stage 3: Emit VDP1 commands & Z-sort insert (.L0601FAD4 .. .L0601FCA8). */
-    for (i = 0; i < scratch_cnt; i++) {
-        int32_t pz = s_scratch[i].z;
-        if (pz <= 0) {
+    /* 3. Build the VDP1 commands and insert them into the Z-sort list. */
+    for (i = 0; i < nvisible; i++) {
+        const struct visible_poly *vis = &visible_polys[i];
+        int32_t z = vis->z;
+        if (z <= 0) {
             break;
         }
-        uint32_t pofs = s_scratch[i].poly_ofs;
-        const uint8_t *pp = model->polygons + pofs;
-        const uint8_t *ap = model->attrs + (pofs << 1);
-        int16_t v0 = rd_be16s(pp + 0);
+        const uint8_t *poly = model->polygons + vis->poly_ofs;
+        const uint8_t *attr = model->attrs + ((uint32_t)vis->poly_ofs << 1);
+        int16_t v0 = (int16_t)be16(poly + 0);
 
         struct vdp1_cmd cmd;
         memset(&cmd, 0, sizeof(cmd));
 
         if (v0 < 0) {
-            /* Embedded scaled billboard (.L0601FC10). */
-            int32_t num_hi = sh2_dmuls_hi((int32_t)obj->scale_16 << 8,
-                                          (int32_t)ctx->focal << 16);
-            int32_t inv_z = sh2_divu64(num_hi, 0u, pz);
+            /* Sprite polygon: the texture size scaled by obj->scale_16 and
+             * perspective. */
+            int32_t focal_scale = sh2_dmuls_hi((int32_t)obj->scale_16 << 8,
+                                               (int32_t)ctx->focal << 16);
+            int32_t inv_z = sh2_divu64(focal_scale, 0u, z);
 
-            int16_t v1 = rd_be16s(pp + 2);
-            cmd.xa = s_verts[(uint32_t)v1 >> 3].sx;
-            cmd.ya = s_verts[(uint32_t)v1 >> 3].sy;
+            int16_t v1 = (int16_t)be16(poly + 2);
+            cmd.xa = vert(v1)->sx;
+            cmd.ya = vert(v1)->sy;
 
-            uint16_t ctrl = rd_be16u(ap + 10);
-            int16_t tex_id = rd_be16s(ap + 2);
+            uint16_t ctrl = be16(attr + 10);
+            int16_t tex_id = (int16_t)be16(attr + 2);
             if (tex_id < 0) {
-                uint32_t slot = (uint32_t)(-tex_id - 1);
-                if (ctx->dyn_tex_slots && slot < ctx->dyn_tex_count) {
-                    ctrl |= ctx->dyn_tex_slots[slot].ctrl_or;
-                    tex_id = (int16_t)ctx->dyn_tex_slots[slot].tex_id;
+                const struct dyn_tex_slot *slot = find_dyn_slot(ctx, tex_id);
+                if (slot) {
+                    ctrl |= slot->ctrl_or;
+                    tex_id = (int16_t)slot->tex_id;
                 } else {
                     tex_id = 0;
                 }
             }
-            const struct tex_entry *te = (ctx->model_tex_table && tex_id > 0 &&
-                                          (uint32_t)(tex_id - 1) < ctx->model_tex_count)
-                                             ? &ctx->model_tex_table[tex_id - 1]
-                                             : NULL;
-            uint16_t t_srca = te ? te->srca : 0;
-            uint16_t t_size = te ? te->size : 0;
-            uint16_t t_colr = te ? te->colr : 0;
-            cmd.srca = t_srca;
-            cmd.size = t_size;
+            const struct tex_entry *tex = find_tex(ctx, tex_id);
+            uint16_t tex_size = tex ? tex->size : 0;
+            cmd.srca = tex ? tex->srca : 0;
+            cmd.size = tex_size;
 
-            uint32_t h_px = (uint32_t)t_size & 0xFFu;
-            uint32_t w_px = (uint32_t)t_size >> 5;
+            /* The original computes the width as size >> 5, so the top 3
+             * bits of the height leak into it. */
+            uint32_t tex_h = (uint32_t)tex_size & 0xFFu;
+            uint32_t tex_w = (uint32_t)tex_size >> 5;
             cmd.ctrl = (uint16_t)(0x1000u | ctrl);
-            cmd.pmod = rd_be16u(ap + 4);
-            cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, t_colr, pz);
+            cmd.pmod = be16(attr + 4);
+            cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
 
-            int32_t sw = sh2_dmuls_hi(inv_z, (int32_t)(w_px << 16));
-            int32_t sh = sh2_dmuls_hi(inv_z, (int32_t)(h_px << 16));
-            uint32_t wh = ((uint32_t)sw << 16) | (uint32_t)sh;
-            cmd.xb = (int16_t)(wh >> 16);
-            cmd.yb = (int16_t)(wh & 0xFFFFu);
-            cmd.grda = (uint16_t)(obj->gouraud_base + rd_be16u(ap + 8));
+            cmd.xb = (int16_t)sh2_dmuls_hi(inv_z, (int32_t)(tex_w << 16));
+            cmd.yb = (int16_t)sh2_dmuls_hi(inv_z, (int32_t)(tex_h << 16));
+            cmd.grda = (uint16_t)(obj->gouraud_base + be16(attr + 8));
 
-            vdp1_zsort_insert(zl, &cmd, pz + z_bias);
+            vdp1_zsort_insert(zl, &cmd, z + z_bias);
             continue;
         }
 
-        int16_t v1 = rd_be16s(pp + 2);
-        int16_t v2 = rd_be16s(pp + 4);
-        int16_t v3 = rd_be16s(pp + 6);
+        int16_t v1 = (int16_t)be16(poly + 2);
+        int16_t v2 = (int16_t)be16(poly + 4);
+        int16_t v3 = (int16_t)be16(poly + 6);
         if (v2 < 0) {
             v2 = (int16_t)(-v2 - 8);
         }
-        cmd.xa = s_verts[(uint32_t)v0 >> 3].sx;
-        cmd.ya = s_verts[(uint32_t)v0 >> 3].sy;
-        cmd.xb = s_verts[(uint32_t)v1 >> 3].sx;
-        cmd.yb = s_verts[(uint32_t)v1 >> 3].sy;
-        cmd.xc = s_verts[(uint32_t)v2 >> 3].sx;
-        cmd.yc = s_verts[(uint32_t)v2 >> 3].sy;
-        cmd.xd = s_verts[(uint32_t)v3 >> 3].sx;
-        cmd.yd = s_verts[(uint32_t)v3 >> 3].sy;
+        cmd.xa = vert(v0)->sx;
+        cmd.ya = vert(v0)->sy;
+        cmd.xb = vert(v1)->sx;
+        cmd.yb = vert(v1)->sy;
+        cmd.xc = vert(v2)->sx;
+        cmd.yc = vert(v2)->sy;
+        cmd.xd = vert(v3)->sx;
+        cmd.yd = vert(v3)->sy;
 
-        int16_t tex_id = rd_be16s(ap + 2);
+        int16_t tex_id = (int16_t)be16(attr + 2);
         int untextured = 0;
 
         if (tex_id == 0) {
             untextured = 1;
         } else if (tex_id < 0) {
-            uint32_t slot = (uint32_t)(-tex_id - 1);
-            uint16_t dyn_tid = 0;
-            uint16_t dyn_or = 0;
-            if (ctx->dyn_tex_slots && slot < ctx->dyn_tex_count) {
-                dyn_tid = ctx->dyn_tex_slots[slot].tex_id;
-                dyn_or = ctx->dyn_tex_slots[slot].ctrl_or;
-            }
-            cmd.ctrl = (uint16_t)(0x1000u | dyn_or | rd_be16u(ap + 10));
-            if (dyn_tid == 0) {
+            const struct dyn_tex_slot *slot = find_dyn_slot(ctx, tex_id);
+            uint16_t dyn_id = slot ? slot->tex_id : 0;
+            uint16_t dyn_ctrl = slot ? slot->ctrl_or : 0;
+            cmd.ctrl = (uint16_t)(0x1000u | dyn_ctrl | be16(attr + 10));
+            if (dyn_id == 0) {
                 untextured = 1;
             } else {
-                const struct tex_entry *te = (ctx->model_tex_table &&
-                                              (uint32_t)(dyn_tid - 1) < ctx->model_tex_count)
-                                                 ? &ctx->model_tex_table[dyn_tid - 1]
-                                                 : NULL;
-                cmd.srca = te ? te->srca : 0;
-                cmd.size = te ? te->size : 0;
-                cmd.pmod = rd_be16u(ap + 4);
-                cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, te ? te->colr : 0, pz);
+                const struct tex_entry *tex = find_tex(ctx, dyn_id);
+                cmd.srca = tex ? tex->srca : 0;
+                cmd.size = tex ? tex->size : 0;
+                cmd.pmod = be16(attr + 4);
+                cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
             }
         } else {
-            const struct tex_entry *te = (ctx->model_tex_table &&
-                                          (uint32_t)(tex_id - 1) < ctx->model_tex_count)
-                                             ? &ctx->model_tex_table[tex_id - 1]
-                                             : NULL;
-            cmd.srca = te ? te->srca : 0;
-            cmd.size = te ? te->size : 0;
-            uint16_t pmod = rd_be16u(ap + 4);
-            if (s_scratch[i].off_count < 0) {
+            const struct tex_entry *tex = find_tex(ctx, tex_id);
+            cmd.srca = tex ? tex->srca : 0;
+            cmd.size = tex ? tex->size : 0;
+            uint16_t pmod = be16(attr + 4);
+            /* Fewer than two vertices off screen: disable VDP1 pre-clipping. */
+            if (vis->offscreen < 0) {
                 pmod |= 0x0800u;
             }
             cmd.pmod = pmod;
-            cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, te ? te->colr : 0, pz);
-            cmd.ctrl = (uint16_t)(0x1000u | rd_be16u(ap + 10));
+            cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
+            cmd.ctrl = (uint16_t)(0x1000u | be16(attr + 10));
         }
 
         if (untextured) {
-            uint32_t pc;
-            if (s_scratch[i].back_flag != 0) {
-                pc = rd_be32u(ap + 12);
+            /* pmod << 16 | colr; back faces use the alternate pair at attr+12. */
+            uint32_t pmod_colr;
+            if (vis->back_face != 0) {
+                pmod_colr = be32(attr + 12);
             } else {
-                pc = poly_fog_untextured(ctx, rd_be16u(ap + 4), rd_be16u(ap + 6), pz);
+                pmod_colr = poly_fog_untextured(ctx, be16(attr + 4), be16(attr + 6), z);
             }
-            if (s_scratch[i].off_count < 0) {
-                pc |= 0x08000000u;
+            if (vis->offscreen < 0) {
+                pmod_colr |= 0x08000000u;
             }
-            cmd.pmod = (uint16_t)(pc >> 16);
-            cmd.colr = (uint16_t)(pc & 0xFFFFu);
-            cmd.ctrl = (uint16_t)(0x1000u | rd_be16u(ap + 10));
+            cmd.pmod = (uint16_t)(pmod_colr >> 16);
+            cmd.colr = (uint16_t)(pmod_colr & 0xFFFFu);
+            cmd.ctrl = (uint16_t)(0x1000u | be16(attr + 10));
         }
 
-        cmd.grda = (uint16_t)(obj->gouraud_base + rd_be16u(ap + 8));
-        vdp1_zsort_insert(zl, &cmd, pz + z_bias);
+        cmd.grda = (uint16_t)(obj->gouraud_base + be16(attr + 8));
+        vdp1_zsort_insert(zl, &cmd, z + z_bias);
     }
 }
 
@@ -475,7 +487,7 @@ void poly_draw_model(struct model_render_ctx *ctx,
                      int32_t z_bias,
                      int reverse_winding)
 {
-    poly_draw_core(ctx, ms, zl, obj, model, model->points, z_bias, reverse_winding);
+    draw_model(ctx, ms, zl, obj, model, model->points, z_bias, reverse_winding);
 }
 
 void poly_draw_model_color(struct model_render_ctx *ctx,
@@ -485,26 +497,25 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
                            const struct model_raw *model,
                            int reverse_winding)
 {
-    /* Bounding-sphere frustum cull (.L0601F59C .. .L0601F664). */
-    int8_t f30 = (int8_t)(obj->flags_30 >> 8);
-    if (f30 < 0) {
-        if ((f30 & 1) != (int8_t)(((int32_t)ctx->tick_count >> 1) & 1)) {
+    /* Bounding-sphere cull; docs/models.md describes the obj+30 flags. */
+    int8_t cull_flags = (int8_t)(obj->flags_30 >> 8);
+    if (cull_flags < 0) {
+        if ((cull_flags & 1) != (int8_t)(((int32_t)ctx->tick_count >> 1) & 1)) {
             return;
         }
         const struct mtx34 *m = mtx_top_const(ms);
         int32_t tx = m->m[0][3];
         int32_t ty = m->m[1][3];
         int32_t tz = m->m[2][3];
-        int32_t raw_rad = rd_be32s(model->points);
-        int32_t scale = (int32_t)obj->scale_4 << 8;
-        int32_t rad = sh2_fxmul(raw_rad, scale);
+        int32_t radius = sh2_fxmul((int32_t)be32(model->points),
+                                   (int32_t)obj->scale_4 << 8);
 
         int culled = 0;
-        if (tz >= ctx->far_clip + rad || tz < 0x00200000 - rad) {
+        if (tz >= ctx->far_clip + radius || tz < NEAR_CLIP - radius) {
             culled = 1;
         } else {
             int32_t half_z = sh2_fxmul(0x00008000, tz);
-            int32_t r_pad = sh2_fxmul(0x00011E39, rad);
+            int32_t r_pad = sh2_fxmul(0x00011E39, radius);
             int32_t x_lim = sh2_fxmul(0x00016000, half_z) + r_pad;
             if (tx > x_lim || tx < -x_lim) {
                 culled = 1;
@@ -512,8 +523,8 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
                 static const int32_t y_slope[3] = {
                     0x00010000, 0x0000C71C, 0x0000E000
                 };
-                uint32_t am = (ctx->aspect_mode < 3u) ? ctx->aspect_mode : 0u;
-                int32_t y_lim = sh2_fxmul(y_slope[am], half_z) + r_pad;
+                uint32_t aspect = (ctx->aspect_mode < 3u) ? ctx->aspect_mode : 0u;
+                int32_t y_lim = sh2_fxmul(y_slope[aspect], half_z) + r_pad;
                 if (ty > y_lim || ty < -y_lim) {
                     culled = 1;
                 }
@@ -521,14 +532,14 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
         }
         if (culled) {
             ctx->cull_parity ^= 1u;
-            uint8_t b = (uint8_t)f30;
-            b = (uint8_t)((b & 0xFEu) | 0x80u | (ctx->cull_parity & 1u));
-            obj->flags_30 = (uint16_t)(((uint16_t)b << 8) | (obj->flags_30 & 0xFFu));
+            uint8_t hi = (uint8_t)cull_flags;
+            hi = (uint8_t)((hi & 0xFEu) | 0x80u | (ctx->cull_parity & 1u));
+            obj->flags_30 = (uint16_t)(((uint16_t)hi << 8) | (obj->flags_30 & 0xFFu));
             return;
         }
     } else {
         obj->flags_30 &= 0x7FFFu;
     }
 
-    poly_draw_core(ctx, ms, zl, obj, model, model->points + 12, 0, reverse_winding);
+    draw_model(ctx, ms, zl, obj, model, model->points + 12, 0, reverse_winding);
 }
