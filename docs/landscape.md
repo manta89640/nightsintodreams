@@ -18,7 +18,7 @@ All fields are big-endian. Pointers are absolute Low Work RAM addresses (`0x0020
 | `+0x00` | `u32 grid0_ptr` | Primary patch grid (ground / upward-facing surfaces). Also marks the end of the 1-based tile table at `+0x10`. |
 | `+0x04` | `u32 grid1_ptr` | Secondary patch grid (ceilings / overhangs / undersides, drawn with reversed winding). `0xFFFFFFFF` if absent (`GRDREALA`). |
 | `+0x08` | `u32 clut_ptr` | Landscape CLUT block (see [textures.md](textures.md)). |
-| `+0x0C` | `u32 extra_ptr` | Stage 7 (`GRDREALA`): 28,800 bytes of embedded 48×48 4-bpp tiles (`0600EEFE`–`0600EF16`). Other stages with non-zero `extra_ptr` (`GRDALPS`, `GRDFORES`, `GRDOCEAN`, `GRDRUBBE`): per-stage dynamic data read via `D_060D9300` by `func_0600F9B2` (unconfirmed: animated surface/culling parameters). |
+| `+0x0C` | `u32 extra_ptr` | Stage 7 (`GRDREALA`): 28,800 bytes of embedded 48×48 4-bpp tiles (`0600EEFE`–`0600EF16`). `GRDALPS`, `GRDFORES`, `GRDRUBBE`: deformable-terrain tables read via `D_060D9300` by `func_0600F9B2` (Alps 8-patch wave/relight via `func_06010204`, Forest 20-patch height deformation, Rubber bounce grid). |
 
 ### Patch grid (`grid0_ptr`, `grid1_ptr`)
 
@@ -65,11 +65,41 @@ Every non-empty grid entry points to a fixed-size **8×8 quad (9×9 vertex)** pa
   and once for `grid1` if present (`@(74,gbr) = -1`). It writes commands uncached to `vdp1_wp1 + 0x20000000`
   (VDP1 list 1) and purges/re-enables cache (`SH2_CCR = 0x11`) on exit.
 
+### Camera struct (`camera`, `0x060FFCA0`) and GBR fields
+
+`func_0600F212` (`0600F212`–`0600F22C`) copies 9 longwords (36 bytes) from `camera`
+(`0x060FFCA0` = `GBR+0xA0`) into SH-2 cache-as-RAM at `0xC0000000` (`GBR` during terrain
+rendering):
+
+| `camera` ofs | GBR ofs | Type | Field | Notes |
+|---|---|---|---|---|
+| `+0x00` | `+0xA0` | `s32` | `x` | Camera X in 16.16 world units (`GBR_CAM_X`). |
+| `+0x04` | `+0xA4` | `s32` | `y` | Camera Y in 16.16 world units (`GBR_CAM_Y`); shifted `<< 2` before comparing with stored vertex heights. |
+| `+0x08` | `+0xA8` | `s32` | `z` | Camera Z in 16.16 world units (`GBR_CAM_Z`). |
+| `+0x0C` | `+0xAC` | `s32` | `sin_yaw` | `sin(yaw)` as 2.14 in high 16 bits (`0x40000000` = 1.0, `GBR_CAM_SIN_YAW`). |
+| `+0x10` | `+0xB0` | `s32` | `cos_yaw` | `cos(yaw)` as 2.14 in high 16 bits (`GBR_CAM_COS_YAW`). |
+| `+0x14` | `+0xB4` | `s32` | `sin_pitch` | `sin(pitch)` as 2.14 in high 16 bits (`GBR_CAM_SIN_PITCH`). |
+| `+0x18` | `+0xB8` | `s32` | `cos_pitch` | `cos(pitch)` as 2.14 in high 16 bits (`GBR_CAM_COS_PITCH`). |
+| `+0x1C` | `+0xBC` | `s16` | `focal_copy` | Written `0x100` alongside `focal`, not read by terrain renderer. |
+| `+0x1E` | `+0xBE` | `s16` | `focal` | Projection focal length (`0x100`, `GBR_CAM_FOCAL`): DIVU computes `(focal << 32) / z`, and `z_far = far_clip - (focal << 16)`. |
+| `+0x20` | `+0xC0` | `s16` | `pitch` | Camera pitch angle (4096 = full turn). |
+| `+0x22` | `+0xC2` | `s16` | `yaw` | Camera yaw angle (4096 = full turn). |
+
+Other GBR / global fields read or written by the terrain renderer:
+
+- `GBR_STAGE` (`+0x14`): selects `GRD*`/`GTX*`, stage hook (`0600EFBC`), Reala 2× scale (`stage == 7`), and `CMDPMOD` (`0x108C` on stage 10 vs `0x10CC`).
+- `GBR_TWO_PLAYER` (`+0x3C`): disables terrain when non-zero.
+- `GBR_VDP1_LEFT1` (`+0x4A`, `D_060FFC4A`): decremented per emitted quad; stops at `left1 - 1 <= 0`.
+- `GBR_VDP1_WP1` (`+0x60`, `vdp1_wp1 + 0x20000000`): uncached VDP1 list-1 command write pointer.
+- `GBR_FAR_CLIP_OBJ` (`+0x310`, `D_060FFF10`): far clip distance (`0x03000000` = 768 world units). Used to compute `z_far = far_clip - (focal << 16)` and `fog_scale = 0x00040000 / ((uint32_t)z_far >> 19)` (`0600F23C`–`0600F274`).
+- `GBR_VDP1_LIST0` (`+0x328`, `D_060FFF28 + 0x20000000`): base address for VDP1 Z-sort `CMDLINK = (cmd - list0_base) >> 3`.
+- `player_obj` (`0x060F3064`): `player_obj+48` (`x`), `+52` (`y`), `+56` (`z`) read by the Snow (`func_0600FB98`) and Forest (`func_0600FBD4`) hooks.
+
 ### Grid, draw distance, culling, and LOD (`func_0600F2F0`)
 
-- **World scale (`0600F2F0`–`0600F34E`, `0600F578`–`0600F596`):** 1 patch = `1024` world units
-  (1 quad = `128` units) on normal stages; `2048` world units (1 quad = `256` units) on stage 7
-  (`GRDREALA`, `@(72,gbr) = -1`).
+- **World scale (`0600F2F0`–`0600F34E`, `0600F578`–`0600F596`):**
+  - `sin_yaw`/`cos_yaw` (2.14 in high 16 bits) are shifted `>> 16` then `<< 2` to 16.16 (`0600F2FC`–`0600F306`), then `<< 8` (`0600F342`–`0600F34E`). Thus **1 patch = 256 world units** (`1 quad = 32 world units`) on normal stages, and **1 patch = 512 world units** (`1 quad = 64 world units`) on stage 7 (`GRDREALA`, `@(72,gbr) = -1`).
+  - During pitch rotation (`0600F484`, `0600F660`), `sin_pitch`/`cos_pitch` stay as 2.14 in the high 16 bits (`* 2^30`), so `dmuls.l >> 32` loses a factor of 4 (`2^30 / 2^32 = 1/4`). To compensate, `z_cam` and `camera.y` are shifted `<< 2` (`* 4`) before pitch rotation, and **stored `s16` vertex heights are pre-scaled by 4** (4 stored height units = 1 world unit, so 128 height units = 32 world units = 1 quad).
 - **Pass 1 — Coarse 2D grid cull (`0600F39C`–`0600F3EE`):** Walks `rows × cols` in camera-rotated
   `(X, Z)`. A patch is queued into `D_060DAD1C` (12 bytes/entry; buffer `0x060DAD1C`–`0x060DB2C7`
   holds up to 120 patches + terminator) if:
