@@ -401,9 +401,9 @@
 .L0604CB6C:
 	.long VDP2_VRAM + 0x5C000
 .L0604CB70:
-	.long func_0602C390
+	.long vdp2_init_rbg0_tables
 .L0604CB74:
-	.long func_0602C4D0
+	.long vdp2_init_linewin
 .L0604CB78:
 	.long vdp2_cram_shadow
 .L0604CB7C:

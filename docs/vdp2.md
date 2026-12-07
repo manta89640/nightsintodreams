@@ -14,31 +14,31 @@ HUD/font cells, and per-line/rotation tables:
 
 | VDP2 VRAM range | Size | Purpose | Set / written by |
 |---|---:|---|---|
-| `0x58000`–`0x59FFF` | 8,192 B | `NBG0` plane maps (`MP = 0x30/0x31`, 2 KB/page for 1W 2×2; 4 KB/page for 2W 2×2) | Stage `PRG*` callback via `func_0602C204` / `func_0602C258` |
+| `0x58000`–`0x59FFF` | 8,192 B | `NBG0` plane maps (`MP = 0x30/0x31`, 2 KB/page for 1W 2×2; 4 KB/page for 2W 2×2) | Stage `PRG*` callback via `vdp2_fill_map_1w` / `func_0602C258` |
 | `0x5A000`–`0x5BFFF` | 8,192 B | `NBG1` plane maps (`MP = 0x34/0x35`) | Stage `PRG*` callback |
 | `0x5C000`–`0x5D7FF` | 6,144 B | `NBG2` HUD/text tilemap (`MP = 0x2E`, 1W 1×1; 32 visible rows = 4 KB) | `vdp2_put_tilemap_rect` (`06046E48`), `txt_print_big_vdp2` (`0604792C`) |
 | `0x5D800`–`0x5DFFF` | 2,048 B | `NBG3` map (`MP = 0x3B`); also HUD/font 4-bpp cells (`0x2294` B from `PLTEX.BIN + 0x14D1C` in `06045460.s:154`) | `06045460.s`, `060464CC.s` |
-| `0x5E000`–`0x5E1BF` | 448 B | `RBG0` coefficient table (`KTA`, 224 lines × u16, default `0x0400`) | `func_0602C390` (`0602C390`–`0602C46C`) |
-| `0x5E200`–`0x5E3FF` | 512 B | Back-screen per-line colour table (`BKTA = 0x8002F100`, 256 × u16) | `func_0602B960` (`0602B960`–`0602B9AC`) |
+| `0x5E000`–`0x5E1BF` | 448 B | `RBG0` coefficient table (`KTA`, 224 lines × u16, default `0x0400`) | `vdp2_init_rbg0_tables` (`0602C390`–`0602C46C`) |
+| `0x5E200`–`0x5E3FF` | 512 B | Back-screen per-line colour table (`BKTA = 0x8002F100`, 256 × u16) | `vdp2_clear_maps` (`0602B960`–`0602B9AC`) |
 | `0x5E500`–`0x5E5FF` | 256 B | Vertical cell / line scroll table (`0602C204.s:73`) | `0602C204.s` |
-| `0x5E600`–`0x5EDFF` | 2,048 B | Line Window tables 0 & 1 (`LWTA0 = 0x8002F300`, `LWTA1 = 0x8002F500`, 1 KB each) | `func_0602C4D0` (`0602C4D0`–`0602C520`) |
-| `0x5EE00`–`0x5EFBF` | 384 B | Double-buffered `RBG0` Rotation Parameter Tables A+B (`RPTA = 0x02F700`, 2 × `0xC0` B) | `func_0602C390` (`0602C390`–`0602C46C`) |
+| `0x5E600`–`0x5EDFF` | 2,048 B | Line Window tables 0 & 1 (`LWTA0 = 0x8002F300`, `LWTA1 = 0x8002F500`, 1 KB each) | `vdp2_init_linewin` (`0602C4D0`–`0602C520`) |
+| `0x5EE00`–`0x5EFBF` | 384 B | Double-buffered `RBG0` Rotation Parameter Tables A+B (`RPTA = 0x02F700`, 2 × `0xC0` B) | `vdp2_init_rbg0_tables` (`0602C390`–`0602C46C`) |
 | `0x5F200`–`0x5FFFF` | 3,584 B | Line scroll tables (`LSTA0 = 0x02F900`, `LSTA1 = 0x02FC00` in `vdp2_shadow_defaults`) | `0602C204.s`, `SEL.BIN` |
-| `0x60000`–`0x67FFF` | ≤ 32,768 B | `RBG0` plane maps (`MP = 0x00/0x01`, cleared by `func_0602B960`); also stage char banks on some stages | Stage `PRG*` callback |
+| `0x60000`–`0x67FFF` | ≤ 32,768 B | `RBG0` plane maps (`MP = 0x00/0x01`, cleared by `vdp2_clear_maps`); also stage char banks on some stages | Stage `PRG*` callback |
 
 ## How stages configure and load VDP2
 
-1. **Per-stage register config (`func_0602C34A`, `0602C34A`):** reads `D_0602D298[GBR_STAGE]`
+1. **Per-stage register config (`vdp2_apply_stage_regs`, `0602C34A`):** reads `vdp2_stage_reg_table[GBR_STAGE]`
    (`0602D298`, 16 pointers to 114-byte structs in `0602D158.s`) and copies `+0x00..+0x51` into
    `vdp2_ramctl` (`RAMCTL`, `CYCA0`–`CYCB1`, `BGON`, `CHCTLA/B`, `PNCN0..PNCR`, `PLSZ`, `MPOFN/R`,
    `MPABN0..MPCDRB`) and `+0x52..+0x71` into `vdp2_prisa` (`PRISA..PRISD`, `PRINA/B`, `PRIR`, `CCCTL`, `CCRNA..`).
-2. **Per-stage VRAM & CRAM upload (`func_0602B9DE` / `func_0602B9F2`, `0602B9DE`):** indexes
-   `D_0602BA58[GBR_STAGE]` (`0602BA58`, 16 relative offsets):
-   - Byte-copies `{ vdp2_vram_dst, wram_src, byte_len }` blocks via `func_0602B9D0` (`0602B9D0`)
+2. **Per-stage VRAM & CRAM upload (`vdp2_load_stage_assets` / `vdp2_run_upload_table`, `0602B9DE`):** indexes
+   `vdp2_stage_asset_table[GBR_STAGE]` (`0602BA58`, 16 relative offsets):
+   - Byte-copies `{ vdp2_vram_dst, wram_src, byte_len }` blocks via `vdp2_copy_bytes` (`0602B9D0`)
      from `RDnP.BIN` (`0x00200010`) or `RDnM.BIN` (`0x00200000`; `RD4M` at `0x00210000`).
    - Long-copies `{ cram_shadow_dst, wram_src, u16_count }` palettes into `vdp2_cram_shadow` (`0x060CA000`).
    - Calls the stage's `PRG*` init callback (`0x060B0000` on `1P`–`6P`, `0x060Cxxxx` on `7P` and
-     `1M`–`7M`), which populates tilemaps via `func_0602C204` (1-word tiled map) and `func_0602C258`
+     `1M`–`7M`), which populates tilemaps via `vdp2_fill_map_1w` (1-word tiled map) and `func_0602C258`
      (2-word tiled map). Stage 12 (`7P` Twin Seeds) embeds its upload table directly in `PRG7P.BIN` at `0x060C0048`.
 
 ## Per-mode VDP2 breakdown
@@ -55,14 +55,14 @@ HUD/font cells, and per-line/rotation tables:
 - **Boot / Sega Logo / Warning / Game Over / Ending** (`0604C88C.s`, `0603BE64.s`, `06046214.s`,
   `0604DE7C.s`): reset from `vdp2_shadow_defaults` and load single-screen cell/bitmap graphics
   into `VRAM + 0x00000`–`0x58000`.
-- **15-bpp RGB555 Bitmap mode** (`func_060474AC`, `060474AC`–`06047528`): sets `BGON = 0x0103`
+- **15-bpp RGB555 Bitmap mode** (`vdp2_set_bitmap_mode`, `060474AC`–`06047528`): sets `BGON = 0x0103`
   (`NBG0` + `NBG1`) and `CHCTLA = 0x3232` — two **512×256 15-bpp RGB555 bitmaps** (256 KB each =
   512 KB total, unconfirmed: used for Cinepak FMV / full-screen splash display).
 - **2P Split-Screen** (`GBR_TWO_PLAYER`, `060464CC.s`): uses `LWTA0`/`LWTA1` line windows for
   split-screen clipping and disables the 3D terrain renderer (`landscape_init`); reuses the
   stage's VDP2 background layers (unconfirmed whether any stage disables `RBG0` in 2P).
 
-### Gameplay and boss stages (`D_0602D298` + `D_0602BA58`)
+### Gameplay and boss stages (`vdp2_stage_reg_table` + `vdp2_stage_asset_table`)
 
 Every gameplay stage enables `NBG2` (1×1 4-bpp HUD/text, map `0x5C000`, priority 7) and —
 except `7P` Twin Seeds — `NBG3` (2×2 4-bpp HUD/overlay, map `0x5D800`, priority 7). The
@@ -87,7 +87,7 @@ background layers (`NBG0`, `NBG1`, `RBG0`) are all **cell-mode** (no bitmaps in 
 
 ## VRAM and CRAM usage per stage
 
-`Cells` sums the exact `D_0602BA58` (and `PRG7P @ 0x060C0048`) character-bank uploads from
+`Cells` sums the exact `vdp2_stage_asset_table` (and `PRG7P @ 0x060C0048`) character-bank uploads from
 `RD*`. `Maps` covers active `NBG0`/`NBG1`/`RBG0` tilemaps (`2–16 KB`) plus the fixed `NBG2`/`NBG3`
 HUD maps (`8 KB`). `Tables` is the fixed per-line/rotation/window block (`0x5E000`–`0x5FFFF`,
 ~7.2 KB when `RBG0` is active, ~3.1 KB otherwise). Resident HUD/font cells (`PLTEX.BIN + 0x14D1C`
@@ -135,7 +135,7 @@ Once 3D textures occupy 384–448 KB of the DS's 512 KB main texture banks (VRAM
     `4P` Ocean 191 KB → 96 KB; `Title` 177 KB → 89 KB).
   - **Downscaling 352×224 → 256×192** (~62% of the pixels) plus tile deduplication cuts VRAM
     another ~35%, bringing every stage's 2D sky layers under **64–110 KB**.
-- **15-bpp bitmap mode (`func_060474AC`, 512 KB on Saturn):** At DS resolution (256×192 RGB555),
+- **15-bpp bitmap mode (`vdp2_set_bitmap_mode`, 512 KB on Saturn):** At DS resolution (256×192 RGB555),
   a single framebuffer is **96 KB** — fits in a single 128 KB bank (double-buffered if using 8-bpp).
 
 ### Layers better drawn as 3D geometry

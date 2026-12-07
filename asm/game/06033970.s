@@ -165,7 +165,7 @@
 .L06033A9C:
 	.long vdp2_shadow_defaults
 .L06033AA0:
-	.long func_0602B960
+	.long vdp2_clear_maps
 .L06033AA4:
 	.long lbl_0602B7E4
 .L06033AA8:
@@ -175,7 +175,7 @@
 .L06033AB0:
 	.long D_06033AE0
 .L06033AB4:
-	.long func_0602B9F2
+	.long vdp2_run_upload_table
 .L06033AB8:
 	.long 0x00200004
 .L06033ABC:
@@ -183,7 +183,7 @@
 .L06033AC0:
 	.long 0x00004000
 .L06033AC4:
-	.long func_0602C204
+	.long vdp2_fill_map_1w
 .L06033AC8:
 	.long D_060CA200
 .L06033ACC:

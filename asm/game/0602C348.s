@@ -5,7 +5,7 @@
 	.p2align 2
 	.byte 0x00, 0x09
 
-	glabel func_0602C34A
+	glabel vdp2_apply_stage_regs
 	mov.l	.L0602C380,r2
 	mov.b	@(20,gbr),r0
 	shll2	r0
@@ -36,16 +36,16 @@
 	nop
 	.byte 0x00, 0x00
 .L0602C380:
-	.long D_0602D298
+	.long vdp2_stage_reg_table
 .L0602C384:
 	.long vdp2_ramctl
 .L0602C388:
 	.long 0x00000052
 .L0602C38C:
 	.long vdp2_prisa
-	endlabel func_0602C34A
+	endlabel vdp2_apply_stage_regs
 
-	glabel func_0602C390
+	glabel vdp2_init_rbg0_tables
 	sts.l	pr,@-r15
 	mov.l	.L0602C42C,r2
 	mov.l	.L0602C430,r4
@@ -165,7 +165,7 @@
 	.long VDP2_VRAM + 0x5EE00
 .L0602C46C:
 	.long VDP2_VRAM + 0x5EF00
-	endlabel func_0602C390
+	endlabel vdp2_init_rbg0_tables
 
 	.section .data.0602C470,"aw",@progbits
 	.p2align 2

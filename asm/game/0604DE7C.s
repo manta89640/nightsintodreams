@@ -129,7 +129,7 @@
 .L0604DF60:
 	.long lbl_0602B7E4
 .L0604DF64:
-	.long func_0602B960
+	.long vdp2_clear_maps
 	endlabel func_0604DEA0
 
 	glabel func_0604DF68
@@ -405,7 +405,7 @@
 	.short 0x0020
 	.byte 0x00, 0x00
 .L0604E150:
-	.long func_0602C34A
+	.long vdp2_apply_stage_regs
 .L0604E154:
 	.long D_0604DBB7
 .L0604E158:
@@ -425,7 +425,7 @@
 .L0604E174:
 	.long 0x00004000
 .L0604E178:
-	.long func_0602C204
+	.long vdp2_fill_map_1w
 .L0604E17C:
 	.long obj_list_effect
 .L0604E180:

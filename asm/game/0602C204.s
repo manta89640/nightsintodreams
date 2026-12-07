@@ -4,7 +4,7 @@
 	.section .text.0602C204,"ax",@progbits
 	.p2align 2
 
-	glabel func_0602C204
+	glabel vdp2_fill_map_1w
 	mov	#32,r1
 	shar	r1
 	mov	#16,r0
@@ -52,7 +52,7 @@
 .L0602C254:
 	rts
 	nop
-	endlabel func_0602C204
+	endlabel vdp2_fill_map_1w
 
 	.section .data.0602C258,"aw",@progbits
 	.p2align 2

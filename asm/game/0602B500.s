@@ -227,7 +227,7 @@
 	mov.l	r0,@(512,gbr)
 	mov.l	.L0602B72C,r0
 	mov.l	r0,@(516,gbr)
-	bsr	func_0602B960
+	bsr	vdp2_clear_maps
 	nop
 	mov.l	.L0602B730,r2
 	mov	#0,r0
@@ -244,7 +244,7 @@
 	mov.l	r7,@r5
 	dt	r6
 	bf	.L0602B6BE
-	bsr	func_0602B9DE
+	bsr	vdp2_load_stage_assets
 	nop
 	mov.l	.L0602B740,r0
 	jsr	@r0
@@ -305,7 +305,7 @@
 .L0602B730:
 	.long VDP2_REGS + 0x20
 .L0602B734:
-	.long func_0602C34A
+	.long vdp2_apply_stage_regs
 .L0602B738:
 	.long D_0602D914
 .L0602B73C:
@@ -315,9 +315,9 @@
 .L0602B744:
 	.long func_060114EC
 .L0602B748:
-	.long func_0602C390
+	.long vdp2_init_rbg0_tables
 .L0602B74C:
-	.long func_0602C4D0
+	.long vdp2_init_linewin
 .L0602B750:
 	.long load_rd7m2
 .L0602B754:
@@ -448,7 +448,7 @@
 	.long VDP2_REGS
 	endlabel func_0602B94A
 
-	glabel func_0602B960
+	glabel vdp2_clear_maps
 	mov.l	.L0602B994,r2
 	mov	#0,r0
 	mov.l	.L0602B998,r7
@@ -496,19 +496,19 @@
 	.long VDP2_VRAM + 0x40000
 	.long D_06098000
 	.byte 0x00, 0x00, 0x9A, 0x00
-	endlabel func_0602B960
+	endlabel vdp2_clear_maps
 
-	glabel func_0602B9D0
+	glabel vdp2_copy_bytes
 	mov.b	@r4+,r0
 	mov.b	r0,@r5
 	dt	r6
-	bf/s	func_0602B9D0
+	bf/s	vdp2_copy_bytes
 	add	#1,r5
 	rts
 	nop
-	endlabel func_0602B9D0
+	endlabel vdp2_copy_bytes
 
-	glabel func_0602B9DE
+	glabel vdp2_load_stage_assets
 	mov	#0,r0
 	mov.b	r0,@(47,gbr)
 	mov.l	.L0602BA08,r3
@@ -519,9 +519,9 @@
 	add	r0,r0
 	mov.w	@(r0,r2),r0
 	add	r0,r2
-	endlabel func_0602B9DE
+	endlabel vdp2_load_stage_assets
 
-	glabel func_0602B9F2
+	glabel vdp2_run_upload_table
 	sts.l	pr,@-r15
 .L0602B9F4:
 	mov.l	@r2+,r5
@@ -537,9 +537,9 @@
 .L0602BA08:
 	.long player_trail
 .L0602BA0C:
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 .L0602BA10:
-	.long func_0602B9D0
+	.long vdp2_copy_bytes
 .L0602BA14:
 	mov.l	@r2+,r5
 	cmp/pz	r5
@@ -578,11 +578,11 @@
 	.long obj_alloc
 .L0602BA54:
 	.long func_060324F8
-	endlabel func_0602B9F2
+	endlabel vdp2_run_upload_table
 
 	.section .data.0602BA58,"aw",@progbits
 	.p2align 2
-	dlabel D_0602BA58
+	dlabel vdp2_stage_asset_table
 	.byte 0x00, 0x20, 0x02, 0x84, 0x00, 0x8C, 0x03, 0x2C, 0x00, 0xC8, 0x03, 0x74, 0x01, 0x34, 0x04, 0x28
 	.byte 0x01, 0x88, 0x04, 0xA0, 0x02, 0x0C, 0x05, 0x24, 0x02, 0x60, 0x05, 0x6C, 0x02, 0x60, 0x05, 0x6C
 	.long VDP2_VRAM
@@ -595,7 +595,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA800
 	.byte 0x00, 0x21, 0xF0, 0xE8, 0x00, 0x00, 0x01, 0x00
@@ -610,7 +610,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA200
 	.byte 0x00, 0x21, 0xE1, 0xFC, 0x00, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF
@@ -625,7 +625,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA600
 	.long D_060B2620
@@ -645,7 +645,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA600
 	.long D_060A3C28
@@ -666,7 +666,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA600
 	.byte 0x00, 0x20, 0x20, 0x1C, 0x00, 0x00, 0x01, 0x00
@@ -687,7 +687,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA200
 	.byte 0x00, 0x22, 0x0B, 0xE8, 0x00, 0x00, 0x01, 0x00
@@ -699,7 +699,7 @@
 	.long D_06093F38
 	.byte 0x00, 0x00, 0x00, 0x10
 	.long D_060CA0E0
-	.long D_0602BA58
+	.long vdp2_stage_asset_table
 	.byte 0x00, 0x00, 0x00, 0x10, 0xFF, 0xFF, 0xFF, 0xFF
 	.long D_060C0048
 	.long VDP2_VRAM + 0x2000
