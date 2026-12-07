@@ -177,14 +177,45 @@ static void step(void)
     tick++;
 }
 
-static void draw_terrain_cmd(const struct terrain_cmd *tc)
+uint32_t terrain_clock(void)
 {
-    struct vdp1_cmd c = {
-        .ctrl = tc->ctrl, .pmod = tc->pmod, .colr = tc->colr, .srca = tc->srca, .size = tc->size,
-        .xa = tc->xa, .ya = tc->ya, .xb = tc->xb, .yb = tc->yb,
-        .xc = tc->xc, .yc = tc->yc, .xd = tc->xd, .yd = tc->yd, .grda = tc->grda,
-    };
-    vdp1_gx_draw(&c, tc->gouraud);
+    return cpuGetTiming();
+}
+
+extern uint32_t terrain_prof[TERRAIN_PROF_PHASES];
+
+void landview_profile(struct landview_profile *p)
+{
+    enum { RUNS = 4 };
+    memset(terrain_prof, 0, sizeof terrain_prof);
+    uint32_t t0 = cpuGetTiming();
+    for (int r = 0; r < RUNS; r++)
+        terrain_render(&state, landtex_land(), &cam, &out);
+    uint32_t t1 = cpuGetTiming();
+    for (int r = 0; r < RUNS; r++) {
+        vdp1_gx_begin();
+        for (unsigned i = 0; i < out.count; i++)
+            vdp1_gx_draw_terrain(&out.cmds[out.linked_order[i]]);
+    }
+    uint32_t t2 = cpuGetTiming();
+    unsigned n = 0;
+    for (int r = 0; r < RUNS; r++) {
+        vdp1_gx_begin();
+        for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--)
+            for (int32_t m = model_zl.head[b]; m >= 0; m = model_zl.next[m]) {
+                vdp1_gx_draw(&model_cmds[m], NULL);
+                n++;
+            }
+    }
+    uint32_t t3 = cpuGetTiming();
+    vdp1_gx_begin();                   /* the next frame starts a fresh list */
+    p->quads = out.count;
+    p->model_cmds = n / RUNS;
+    p->terrain_render = (t1 - t0) / RUNS;
+    for (int i = 0; i < TERRAIN_PROF_PHASES; i++)
+        p->phase[i] = terrain_prof[i] / RUNS;
+    p->terrain_convert = (t2 - t1) / RUNS;
+    p->model_convert = (t3 - t2) / RUNS;
 }
 
 void landview_advance(unsigned ticks)
@@ -284,12 +315,12 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     unsigned ti = 0;
     for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--) {
         while (ti < out.count && out.cmds[out.linked_order[ti]].z_bucket >= b)
-            draw_terrain_cmd(&out.cmds[out.linked_order[ti++]]);
+            vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
         for (int32_t m = model_zl.head[b]; m >= 0; m = model_zl.next[m])
             vdp1_gx_draw(&model_cmds[m], NULL);
     }
     while (ti < out.count)
-        draw_terrain_cmd(&out.cmds[out.linked_order[ti++]]);
+        vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
     unsigned polys = 0, verts = 0;
     unsigned drawn = st ? vdp1_gx_end(&polys, &verts) : vdp1_gx_end(NULL, NULL);
     uint64_t t2 = plat_time_us();

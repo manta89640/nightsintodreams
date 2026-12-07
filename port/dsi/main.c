@@ -301,6 +301,16 @@ static bool self_check(void)
         plat_capture_screen(label);
         plat_log("%-5s %3u(%u) %3u/%4u %5u+%u\n", landtex_name(s), st.commands, st.missing,
                  st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
+        struct landview_profile pr;
+        landview_profile(&pr);
+        /* ARM9 cycles (4 bus cycles) per quad / per body command */
+        plat_log(" prof %u quads: render %u, convert %u; %u body cmds: %u\n", pr.quads,
+                 pr.terrain_render * 4 / (pr.quads ? pr.quads : 1),
+                 pr.terrain_convert * 4 / (pr.quads ? pr.quads : 1), pr.model_cmds,
+                 pr.model_convert * 4 / (pr.model_cmds ? pr.model_cmds : 1));
+        plat_log(" terrain us: %u %u %u %u %u %u %u\n", pr.phase[0] * 30 / 1000, pr.phase[1] * 30 / 1000,
+                 pr.phase[2] * 30 / 1000, pr.phase[3] * 30 / 1000, pr.phase[4] * 30 / 1000,
+                 pr.phase[5] * 30 / 1000, pr.phase[6] * 30 / 1000);
     }
     landtex_load(0);
     landview_enter();

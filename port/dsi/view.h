@@ -19,6 +19,15 @@ struct landview_stats {
     unsigned draw_us;           /* translating and submitting the list */
 };
 
+/* The last frame's drawing, each step re-run alone and timed (the boot
+ * check): cycles of the 33.5 MHz bus clock, the mean of a few runs. */
+struct landview_profile {
+    unsigned quads, model_cmds;
+    unsigned terrain_render, terrain_convert, model_convert;
+    unsigned phase[7];   /* terrain_render's: setup, scan, hooks, patch cull, project, quads, sort */
+};
+void landview_profile(struct landview_profile *p);
+
 void landview_enter(void);      /* the stage's demo, from its start */
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */

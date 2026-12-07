@@ -3,6 +3,7 @@
 
 #include "common/be.h"
 #include "common/hot.h"
+#include "common/terrain.h"
 #include "vdp1_gx.h"
 
 /* Saturn screen: 352x224. In one-player mode vdp1_cmdlist_begin sets the local
@@ -38,7 +39,6 @@ static uint16_t depth;         /* commands drawn this frame: each one nearer */
 #define LIST_WORDS (48 * 1024)
 #define LIST_DMA   0                 /* DMA channel */
 static uint32_t list[LIST_WORDS] __attribute__((aligned(32)));
-static unsigned list_n, head, head_cmds;
 static unsigned missing;
 static unsigned dropped;       /* textures that didn't fit */
 
@@ -146,20 +146,12 @@ void vdp1_gx_wait(void)
         ;
 }
 
-/* One command and its parameters, appended to the list. */
-static inline void cmd(uint32_t id, unsigned n, uint32_t p0, uint32_t p1)
-{
-    if (head_cmds == 0 || head_cmds == 4) {
-        head = list_n++;
-        list[head] = 0;
-        head_cmds = 0;
-    }
-    list[head] |= id << (8 * head_cmds++);
-    if (n > 0)
-        list[list_n++] = p0;
-    if (n > 1)
-        list[list_n++] = p1;
-}
+/* The list being written: whole words in order, each header word followed
+ * by its commands' parameters. */
+static uint32_t *wp;
+static uint32_t cur_tex, cur_pal;     /* TEXIMAGE_PARAM, PLTT_BASE in force */
+
+#define PACK(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 void vdp1_gx_begin(void)
 {
@@ -172,94 +164,139 @@ void vdp1_gx_begin(void)
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
     depth = 0;
     missing = 0;
-    list_n = 0;
-    head_cmds = 0;                   /* no header open */
+    wp = list;
+    /* Every command is a quad: one vertex list holds the frame. The texture
+     * in force is latched by each polygon as its last vertex arrives, so it
+     * may change between quads. */
+    *wp++ = PACK(FIFO_BEGIN, FIFO_TEX_FORMAT, 0, 0);
+    *wp++ = GL_QUADS;
+    *wp++ = cur_tex = 0;
+    cur_pal = ~0u;
 }
 
-/* VDP1 Gouraud adds (colour - 16) to each channel; the DS multiplies, so 16 is full. */
-static uint16_t vertex_colour(uint16_t g)
+/* VDP1 Gouraud adds (colour - 16) to each channel, saturated: add_sat[c + g]. */
+static const uint8_t add_sat[64] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
+};
+/* The DS multiplies a texel by the vertex colour, so 16, the VDP1's neutral
+ * Gouraud value, is doubled to full: twice[g], saturated. */
+static const uint8_t twice[32] = {
+    0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
+    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
+};
+
+static inline uint32_t vertex_colour(uint32_t g)
 {
-    unsigned r = g & 31, gr = g >> 5 & 31, b = g >> 10 & 31;
-    return RGB15(r > 15 ? 31 : r * 2, gr > 15 ? 31 : gr * 2, b > 15 ? 31 : b * 2);
+    return twice[g & 31] | (uint32_t)twice[g >> 5 & 31] << 5 | (uint32_t)twice[g >> 10 & 31] << 10;
 }
 
-/* A Gouraud polygon's colour: each channel plus (gouraud - 16), saturated. */
-static uint16_t gouraud_add(uint16_t colr, uint16_t g)
+static inline uint32_t gouraud_add(uint32_t colr, uint32_t g)
 {
-    uint16_t out = 0;
-    for (int sh = 0; sh < 15; sh += 5) {
-        int v = (colr >> sh & 31) + (g >> sh & 31) - 16;
-        out |= (uint16_t)((v < 0 ? 0 : v > 31 ? 31 : v) << sh);
-    }
-    return out;
+    return add_sat[(colr & 31) + (g & 31)] | (uint32_t)add_sat[(colr >> 5 & 31) + (g >> 5 & 31)] << 5
+         | (uint32_t)add_sat[(colr >> 10 & 31) + (g >> 10 & 31)] << 10;
 }
 
-PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
+static inline uint32_t xy_word(int16_t x, int16_t y)
 {
-    unsigned kind = c->ctrl & 0xF;
+    return (uint32_t)(uint16_t)y << 16 | (uint16_t)x;
+}
+
+/* One VDP1 quad: ctrl, pmod, colr, srca, size and the corners A-D (xy[8]),
+ * its Gouraud colours g (or NULL to read CMDGRDA, at grda). */
+static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
+                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda)
+{
+    unsigned kind = ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
         return;
-    if (list_n + 48 > LIST_WORDS)          /* a quad is at most 30 words */
+    if (wp + 24 > list + LIST_WORDS)       /* a quad is at most 19 words */
         return;
-    uint16_t g[4] = { 0x4210, 0x4210, 0x4210, 0x4210 };
-    if (c->pmod & 4) {                     /* Gouraud */
-        if (gouraud)
-            memcpy(g, gouraud, sizeof g);
-        else if ((uint32_t)c->grda * 8 + 8 <= VDP1_VRAM_SIZE)
-            for (int i = 0; i < 4; i++)
-                g[i] = be16(vram + c->grda * 8 + i * 2);
+    uint32_t g0 = 0x4210, g1 = 0x4210, g2 = 0x4210, g3 = 0x4210;
+    if (pmod & 4) {                        /* Gouraud */
+        if (gouraud) {
+            g0 = gouraud[0]; g1 = gouraud[1]; g2 = gouraud[2]; g3 = gouraud[3];
+        } else if ((uint32_t)grda * 8 + 8 <= VDP1_VRAM_SIZE) {
+            const uint8_t *p = vram + grda * 8;
+            g0 = be16(p); g1 = be16(p + 2); g2 = be16(p + 4); g3 = be16(p + 6);
+        }
     }
 
-    bool textured = false;
-    unsigned w = (c->size >> 8 & 0x3F) * 8, h = c->size & 0xFF;
+    uint32_t tparam = 0, pal = cur_pal;
+    unsigned w = (size >> 8 & 0x3F) * 8, h = size & 0xFF;
     if (kind == 2) {
-        struct tex_slot *s = find((uint32_t)c->srca << 16 | c->size, false);
-        int32_t pal = lut_offset(c->colr);
-        if (s && pal >= 0) {
-            cmd(FIFO_TEX_FORMAT, 1, s->param | (c->pmod & 0x40 ? 0 : 1u << 29), 0);   /* SPD clear: 0 is clear */
-            cmd(FIFO_PAL_FORMAT, 1, (uint32_t)pal >> 4, 0);
-            textured = true;
+        const struct tex_slot *s = find((uint32_t)srca << 16 | size, false);
+        int32_t off = lut_offset(colr);
+        if (s && off >= 0) {
+            tparam = s->param | (pmod & 0x40 ? 0 : 1u << 29);   /* SPD clear: 0 is clear */
+            pal = (uint32_t)off >> 4;
         } else {
             missing++;
         }
     }
-    if (!textured)
-        cmd(FIFO_TEX_FORMAT, 1, 0, 0);
-
-    /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
-    int16_t u0 = 0, u1 = (int16_t)(w << 4), v0 = 0, v1 = (int16_t)(h << 4);
-    if (c->ctrl & 0x10) { int16_t t = u0; u0 = u1; u1 = t; }
-    if (c->ctrl & 0x20) { int16_t t = v0; v0 = v1; v1 = t; }
-    const int16_t uv[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
-    const int16_t xy[4][2] = { { c->xa, c->ya }, { c->xb, c->yb }, { c->xc, c->yc }, { c->xd, c->yd } };
-
-    cmd(FIFO_BEGIN, 1, GL_QUADS, 0);
-    for (int i = 0; i < 4; i++) {
-        uint16_t colour;
-        if (kind == 4 && (c->pmod & 4))
-            colour = gouraud_add(c->colr, g[i]);
-        else if (kind == 4)
-            colour = c->colr & 0x7FFF;
-        else
-            colour = vertex_colour(g[i]);
-        cmd(FIFO_COLOR, 1, colour, 0);
-        if (textured)
-            cmd(FIFO_TEX_COORD, 1, (uint32_t)(uint16_t)uv[i][1] << 16 | (uint16_t)uv[i][0], 0);
-        cmd(FIFO_VERTEX16, 2, (uint32_t)(uint16_t)xy[i][1] << 16 | (uint16_t)xy[i][0], (uint16_t)depth);
+    if (tparam != cur_tex || (tparam && pal != cur_pal)) {
+        *wp++ = PACK(FIFO_TEX_FORMAT, FIFO_PAL_FORMAT, 0, 0);
+        *wp++ = cur_tex = tparam;
+        *wp++ = cur_pal = pal;
     }
-    cmd(FIFO_END, 0, 0, 0);
+
+    uint32_t c0, c1, c2, c3;
+    if (kind == 4 && (pmod & 4)) {
+        c0 = gouraud_add(colr, g0); c1 = gouraud_add(colr, g1);
+        c2 = gouraud_add(colr, g2); c3 = gouraud_add(colr, g3);
+    } else if (kind == 4) {
+        c0 = c1 = c2 = c3 = colr & 0x7FFFu;
+    } else {
+        c0 = vertex_colour(g0); c1 = vertex_colour(g1);
+        c2 = vertex_colour(g2); c3 = vertex_colour(g3);
+    }
+    /* All four corners at one depth: the first vertex sets it, the rest keep it. */
+    uint32_t *o = wp;
+    if (tparam) {
+        /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
+        uint32_t u0 = 0, u1 = w << 4, v0 = 0, v1 = h << 4;
+        if (ctrl & 0x10) { uint32_t t = u0; u0 = u1; u1 = t; }
+        if (ctrl & 0x20) { uint32_t t = v0; v0 = v1; v1 = t; }
+        o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX16, FIFO_COLOR);
+        o[1] = c0; o[2] = v0 << 16 | u0; o[3] = xy_word(xy[0], xy[1]); o[4] = depth; o[5] = c1;
+        o[6] = PACK(FIFO_TEX_COORD, FIFO_VERTEX_XY, FIFO_COLOR, FIFO_TEX_COORD);
+        o[7] = v0 << 16 | u1; o[8] = xy_word(xy[2], xy[3]); o[9] = c2; o[10] = v1 << 16 | u1;
+        o[11] = PACK(FIFO_VERTEX_XY, FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX_XY);
+        o[12] = xy_word(xy[4], xy[5]); o[13] = c3; o[14] = v1 << 16 | u0; o[15] = xy_word(xy[6], xy[7]);
+        wp = o + 16;
+    } else {
+        o[0] = PACK(FIFO_COLOR, FIFO_VERTEX16, FIFO_COLOR, FIFO_VERTEX_XY);
+        o[1] = c0; o[2] = xy_word(xy[0], xy[1]); o[3] = depth; o[4] = c1; o[5] = xy_word(xy[2], xy[3]);
+        o[6] = PACK(FIFO_COLOR, FIFO_VERTEX_XY, FIFO_COLOR, FIFO_VERTEX_XY);
+        o[7] = c2; o[8] = xy_word(xy[4], xy[5]); o[9] = c3; o[10] = xy_word(xy[6], xy[7]);
+        wp = o + 11;
+    }
     depth++;
+}
+
+PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
+{
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda);
+}
+
+PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
+{
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda);
 }
 
 unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
 {
     bool count = polygons && vertices;
+    *wp++ = PACK(FIFO_END, count ? 0 : FIFO_FLUSH, 0, 0);   /* the swap at the next vblank */
     if (!count)
-        cmd(FIFO_FLUSH, 1, 0, 0);            /* swap buffers at the next vblank */
-    DC_FlushRange(list, list_n * 4);
+        *wp++ = 0;
+    unsigned n = (unsigned)(wp - list);
+    DC_FlushRange(list, n * 4);
     DMA_SRC(LIST_DMA) = (uint32_t)list;
     DMA_DEST(LIST_DMA) = (uint32_t)&GFX_FIFO;
-    DMA_CR(LIST_DMA) = DMA_FIFO | list_n;
+    DMA_CR(LIST_DMA) = DMA_FIFO | n;
     if (count) {                             /* the counts reset at the swap */
         vdp1_gx_wait();
         while (GFX_STATUS & BIT(27))

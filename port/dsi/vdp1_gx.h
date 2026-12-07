@@ -19,6 +19,8 @@ void vdp1_gx_upload_end(void);
  * colours, or NULL to read them from CMDGRDA. */
 void vdp1_gx_begin(void);
 void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud);
+struct terrain_cmd;
+void vdp1_gx_draw_terrain(const struct terrain_cmd *c);   /* its own Gouraud colours */
 /* Sends the frame to the 3D engine by DMA and swaps buffers at the next
  * vblank, without waiting: returns the commands drawn. Given polygons and
  * vertices, it waits instead and reports what the 3D engine stored. */

@@ -4,8 +4,21 @@
 
 #include "be.h"
 #include "hot.h"
+#include "recip.h"
 #include "sdiv.h"
 #include "sin_lut.h"
+
+/* Phase timing for the DSi's boot check: TERRAIN_PROFILE names a clock. */
+#ifdef TERRAIN_PROFILE
+uint32_t TERRAIN_PROFILE(void);
+uint32_t terrain_prof[TERRAIN_PROF_PHASES];
+static uint32_t prof_t;
+#define PROF(i) do { uint32_t t_ = TERRAIN_PROFILE(); terrain_prof[i] += t_ - prof_t; prof_t = t_; } while (0)
+#define PROF_START() (prof_t = TERRAIN_PROFILE())
+#else
+#define PROF(i) ((void)0)
+#define PROF_START() ((void)0)
+#endif
 
 #define GRD_LOAD_ADDR   0x00200000u
 #define VDP1_GRDA_BASE  0x05C7E800u
@@ -30,6 +43,16 @@ static inline int32_t fx_mul(int32_t a, int32_t b)
 static int32_t div_sat(int64_t num, int32_t den)
 {
     return sdiv64_sat(num, den);
+}
+
+/* The projection's (focal << 32) / zr. With the game's focal, 0x100, and zr
+ * past the near limit, it is floor(2^40 / zr), which recip40 gives exactly
+ * without the divide unit. */
+static inline int32_t inv_depth(int16_t focal, int32_t zr)
+{
+    if (focal == 0x100 && zr > 0x00100000)
+        return (int32_t)recip40((uint32_t)zr);
+    return div_sat((int64_t)(int32_t)focal << 32, zr);
 }
 
 static inline void put_be16(uint8_t *p, uint16_t v)
@@ -793,6 +816,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
     int32_t z_min = z_min_base - (int32_t)margin;
 
     /* Pass 1: cull patches by their centre, in 2D. */
+    PROF(0);
     struct vis_patch vis[MAX_VIS_PATCHES];
     unsigned n_vis = 0;
 
@@ -820,6 +844,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
         row_z += step_x;
     }
 
+    PROF(1);
     if (st->stage == 0 && winding_flag == 0) {
         hook_alps(st, land);
     } else if (st->stage == 2) {
@@ -830,6 +855,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
         hook_rubber(st, land, cam);
     }
 
+    PROF(2);
     /* Pass 2: cull patches whose projected bounding box is off screen. */
     int32_t sin_p = cam->sin_pitch;
     int32_t cos_p = cam->cos_pitch;
@@ -863,7 +889,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
             if (zr <= 0x00100000)
                 zr = 0x01000000; /* behind the camera: pushed out, not culled */
 
-            int32_t inv_z = div_sat((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t inv_z = inv_depth(cam->focal, zr);
             int32_t sx = mul_hi(inv_z, px);
             int32_t inv_z_y = inv_z - (inv_z >> 3); /* 7/8 vertical scale for the pixel aspect */
             int32_t sy = mul_hi(inv_z_y, yr);
@@ -888,6 +914,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
     int32_t vz_max = z_max_base + qmargin;
     int32_t vz_min = z_min_base - qmargin;
 
+    PROF(3);
     /* Passes 3 and 4: project each patch's 9x9 vertices, then emit its 8x8 quads. */
     struct xform_vert verts[81];
     for (unsigned i = 0; i < n_vis; i++) {
@@ -931,7 +958,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
                 continue;
             }
             int32_t yr = mul_hi(cos_p, v->y) - mul_hi(sin_p, z4);
-            int32_t inv_z = div_sat((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t inv_z = inv_depth(cam->focal, zr);
             int32_t sx = mul_hi(inv_z, v->x);
             int32_t inv_z_y = inv_z - (inv_z >> 3);
             int32_t sy = mul_hi(inv_z_y, yr);
@@ -941,6 +968,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
             surviving++;
         }
 
+        PROF(4);
         if ((surviving >> 2) == 0)
             continue;
 
@@ -1072,6 +1100,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
                 bk->head = (int16_t)cmd_idx;
             }
         }
+        PROF(5);
     }
 }
 
@@ -1101,6 +1130,7 @@ void terrain_init(struct terrain_state *st, uint8_t stage,
 void terrain_render(struct terrain_state *st, struct land *land,
                     const struct terrain_cam *cam, struct terrain_out *out)
 {
+    PROF_START();
     out->count = 0;
     out->gouraud_bytes = 0;
 
@@ -1150,4 +1180,5 @@ void terrain_render(struct terrain_state *st, struct land *land,
         uint32_t end_addr = st->list1_base + (uint32_t)out->count * 32u;
         out->cmds[prev_tail].link = (uint16_t)((end_addr - st->list0_base) >> 3);
     }
+    PROF(6);
 }
