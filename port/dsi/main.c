@@ -311,6 +311,9 @@ static bool self_check(void)
         plat_log(" terrain us: %u %u %u %u %u %u %u\n", pr.phase[0] * 30 / 1000, pr.phase[1] * 30 / 1000,
                  pr.phase[2] * 30 / 1000, pr.phase[3] * 30 / 1000, pr.phase[4] * 30 / 1000,
                  pr.phase[5] * 30 / 1000, pr.phase[6] * 30 / 1000);
+        plat_log(" %u patches, %u verts (%u cyc), %u cand quads (%u cyc)\n", pr.patches, pr.verts,
+                 pr.phase[4] * 4 / (pr.verts ? pr.verts : 1), pr.cand_quads,
+                 pr.phase[5] * 4 / (pr.cand_quads ? pr.cand_quads : 1));
     }
     landtex_load(0);
     landview_enter();

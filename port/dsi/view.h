@@ -24,6 +24,7 @@ struct landview_stats {
 struct landview_profile {
     unsigned quads, model_cmds;
     unsigned terrain_render, terrain_convert, model_convert;
+    unsigned verts, cand_quads, patches;   /* projected; in patches with any; patches projected */
     unsigned phase[7];   /* terrain_render's: setup, scan, hooks, patch cull, project, quads, sort */
 };
 void landview_profile(struct landview_profile *p);

@@ -12,12 +12,15 @@
 #ifdef TERRAIN_PROFILE
 uint32_t TERRAIN_PROFILE(void);
 uint32_t terrain_prof[TERRAIN_PROF_PHASES];
+uint32_t terrain_prof_verts, terrain_prof_quads, terrain_prof_patches;
+#define PROF_COUNT(c, n) ((c) += (n))
 static uint32_t prof_t;
 #define PROF(i) do { uint32_t t_ = TERRAIN_PROFILE(); terrain_prof[i] += t_ - prof_t; prof_t = t_; } while (0)
 #define PROF_START() (prof_t = TERRAIN_PROFILE())
 #else
 #define PROF(i) ((void)0)
 #define PROF_START() ((void)0)
+#define PROF_COUNT(c, n) ((void)0)
 #endif
 
 #define GRD_LOAD_ADDR   0x00200000u
@@ -969,8 +972,11 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
         }
 
         PROF(4);
+        PROF_COUNT(terrain_prof_verts, surviving);
+        PROF_COUNT(terrain_prof_patches, 1);
         if ((surviving >> 2) == 0)
             continue;
+        PROF_COUNT(terrain_prof_quads, 64);
 
         const uint8_t *qptr = patch + 8 + 81 * 4;
         for (int qr = 0; qr < 8; qr++) {

@@ -183,11 +183,13 @@ uint32_t terrain_clock(void)
 }
 
 extern uint32_t terrain_prof[TERRAIN_PROF_PHASES];
+extern uint32_t terrain_prof_verts, terrain_prof_quads, terrain_prof_patches;
 
 void landview_profile(struct landview_profile *p)
 {
     enum { RUNS = 4 };
     memset(terrain_prof, 0, sizeof terrain_prof);
+    terrain_prof_verts = terrain_prof_quads = terrain_prof_patches = 0;
     uint32_t t0 = cpuGetTiming();
     for (int r = 0; r < RUNS; r++)
         terrain_render(&state, landtex_land(), &cam, &out);
@@ -214,6 +216,9 @@ void landview_profile(struct landview_profile *p)
     p->terrain_render = (t1 - t0) / RUNS;
     for (int i = 0; i < TERRAIN_PROF_PHASES; i++)
         p->phase[i] = terrain_prof[i] / RUNS;
+    p->verts = terrain_prof_verts / RUNS;
+    p->cand_quads = terrain_prof_quads / RUNS;
+    p->patches = terrain_prof_patches / RUNS;
     p->terrain_convert = (t2 - t1) / RUNS;
     p->model_convert = (t3 - t2) / RUNS;
 }
