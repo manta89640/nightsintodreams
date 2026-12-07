@@ -380,9 +380,10 @@ static void mix_tail(struct snd_fast *f, unsigned n, unsigned frames)
  * effect is sent below a quarter of the output rate (it echoes the voice a
  * little duller). */
 #define SEND_EVERY 4
+#define HW_SEND_LEAST (FADED * 2)       /* 42 dB below full */
 static int32_t send_bus[SND_FAST_FRAMES / SEND_EVERY + 2][2] SND_FAST_WORK;
 
-static SND_FAST_CODE void hw_send(struct snd_fast *f, unsigned n, int32_t from, int32_t to, unsigned frames,
+static SND_FAST_CODE __attribute__((noinline)) void hw_send(struct snd_fast *f, unsigned n, int32_t from, int32_t to, unsigned frames,
                                   unsigned wait, const struct line *line)
 {
     const struct snd_fast_voice *m = &f->voice[n];
@@ -410,7 +411,7 @@ static SND_FAST_CODE void hw_send(struct snd_fast *f, unsigned n, int32_t from, 
 }
 
 /* The sends, brought to every frame and onto the effect's buses. */
-static SND_FAST_CODE void hw_sends_out(unsigned frames)
+static SND_FAST_CODE __attribute__((noinline)) void hw_sends_out(unsigned frames)
 {
     for (unsigned i = 0; i < frames; i++) {
         unsigned j = i / SEND_EVERY, k = i % SEND_EVERY;
@@ -510,7 +511,7 @@ static int hw_channel(struct snd_fast *f, const int32_t *to, uint32_t fresh, uin
  * returns them: the notes that start get a channel, the voices that have one
  * keep it while they stay ordinary voices on the same sample. Their read
  * positions go on as the mixing loops would move them. */
-static uint32_t hw_block(struct snd_fast *f, uint32_t *plain, uint32_t fresh, const int32_t *to, unsigned frames,
+static SND_FAST_CODE __attribute__((noinline)) uint32_t hw_block(struct snd_fast *f, uint32_t *plain, uint32_t fresh, const int32_t *to, unsigned frames,
                          unsigned wait, const struct line *line)
 {
     struct snd_hw *hw = f->hw;
@@ -578,7 +579,8 @@ static uint32_t hw_block(struct snd_fast *f, uint32_t *plain, uint32_t fresh, co
                 }
             }
         }
-        if (hw->sends && m->send && !s->no_effect) {
+        /* a send too quiet to hear in the effect isn't made: it costs as much as a loud one */
+        if (hw->sends && m->send && !s->no_effect && (to[n] >> 15) * m->sent >= HW_SEND_LEAST) {
             if (!sends)
                 memset(send_bus, 0, sizeof send_bus);
             sends = true;
