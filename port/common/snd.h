@@ -15,15 +15,19 @@
 #define SND_SLOTS   32
 #define SND_BANKS   16
 #define SND_PARTS   8       /* sequences a playlist can name */
+#define SND_SEQS    8       /* sequence control numbers: 0 is the music, the game's effects use 1-7 */
 #define SND_RAM_SND 0xA000u /* where *SND files load in sound RAM */
 
-/* A *SND file as the game loads it: tone banks by id, and the effect (DSP)
- * program with the work RAM its delay lines get, all by sound RAM address. */
+/* A *SND file as the game loads it: tone banks and sequence banks by id, and the
+ * effect (DSP) program with the work RAM its delay lines get, all by sound RAM
+ * address. Sequence banks 1-3 hold the game's sound effects. */
 struct snd_banks {
     const uint8_t *snd;
     size_t snd_size;
     uint32_t bank[SND_BANKS];   /* 0: none */
+    uint32_t seq[SND_BANKS], seq_size[SND_BANKS];   /* the first of each id; 0: none */
     uint32_t effect;            /* DSP program 0 (an .EXB), 0: none */
+    uint32_t work;              /* its work RAM, which holds its delay memory; 0: none */
 };
 
 /* The 68000 driver (SDDRVS.TSK): its pitch tables decide how far notes can go
@@ -62,7 +66,7 @@ struct snd_slot {
     uint16_t lfo_time;
     /* the driver's slot work area */
     bool busy, held, level_tl, soft_lfo;
-    uint8_t ch, key, vel;
+    uint8_t seq, ch, key, vel;  /* seq: the sequence control number that played the note */
     uint8_t level;              /* velocity and total level combined, 1-128 */
     uint8_t loud;               /* that with the volume, 0-255 */
     uint8_t sent;               /* the direct send level and pan the note began with */
@@ -70,6 +74,13 @@ struct snd_slot {
     int16_t pitch_seen;         /* bend and vibrato last written to the pitch register */
     int32_t lfo_value, lfo_rate, lfo_step;      /* software vibrato, 16.16 semitones / 256 */
     int16_t lfo_delay, lfo_period, lfo_left, lfo_fade;
+    /* pitch envelope (layer byte +2 bit 7): its stage, the delay before it moves, and its
+     * value, rate and target, 8.8 semitones in the high half */
+    bool penv;
+    uint8_t penv_stage;
+    uint16_t penv_delay;
+    int32_t penv_value, penv_rate, penv_target;
+    const uint8_t *penv_table;
 };
 
 struct snd_channel {
@@ -86,7 +97,7 @@ struct snd_channel {
 
 struct snd_note_off {
     bool on;
-    uint8_t ch, key;
+    uint8_t seq, ch, key;
     int32_t left;               /* 24.8 ticks */
 };
 
@@ -114,37 +125,50 @@ struct snd_dsp {
     bool write_pending;
 };
 
-struct snd_song {
-    const struct snd_banks *banks;
-    /* sequencer */
-    struct snd_part part[SND_PARTS];
-    unsigned parts, cur;        /* cur: the part playing */
-    uint8_t playlist[64];
-    unsigned list_pos, list_repeat;
+/* A sequence control number of the driver (0x5E42, 0x9100): a sequence playing,
+ * with its own 16 channels. Number 0 is the music and plays a playlist of parts. */
+struct snd_seq {
+    bool on;
+    bool ended;                 /* at the end of its track, waiting for its notes to end */
+    const uint8_t *track, *end; /* the track, and the end of the sequence bank it is in */
     const uint8_t *pos;         /* next event */
     const uint8_t *call_return;
     unsigned call_left;
+    const uint8_t *loop;        /* after its first loop mark (not the music's) */
+    uint16_t ppqn;
     uint32_t rate;              /* 24.8 ticks per sequencer timer period */
     int32_t wait;               /* 24.8 ticks until the pending event */
+    uint32_t tempo_left;        /* 24.8 ticks until the next tempo event (not the music's) */
+    const uint8_t *tempo, *tempo_loop;  /* the next tempo event, and where they go on from after the last */
     struct {                    /* the event that wait counts down to */
         bool on;
         uint8_t status, ch, a, b;
         uint32_t gate;
     } pending;
-    struct snd_note_off off[32];
-    struct {                    /* events of this sequencer step, for the driver to act on after it */
-        uint8_t status, ch, a, b;
-    } queued[64];
-    unsigned queue_len;
-    unsigned held;              /* notes waiting for their note off */
-    bool ended;
-    uint16_t timer_seq, timer_pitch;    /* samples until the driver's two timers fire */
-    /* driver */
-    struct snd_channel chan[16];
-    uint8_t queue[SND_SLOTS];   /* slots: sounding ones from tail to head, then the free ones, oldest first */
-    uint8_t q_head, q_tail, q_free;
+    uint8_t held;               /* notes waiting for their note off */
     bool mod_off;               /* the modulation wheel was last set below 64 */
     int16_t level_offset;       /* added to every note's level (fades), in TL steps */
+    struct snd_channel chan[16];
+};
+
+struct snd_song {
+    const struct snd_banks *banks;
+    /* the music's playlist */
+    struct snd_part part[SND_PARTS];
+    unsigned parts, cur;        /* cur: the part playing */
+    uint8_t playlist[64];
+    unsigned list_pos, list_repeat;
+    /* sequencer */
+    struct snd_seq seq[SND_SEQS];
+    struct snd_note_off off[32];
+    struct {                    /* events of this sequencer step, for the driver to act on after it */
+        uint8_t status, seq, ch, a, b;
+    } queued[64];
+    unsigned queue_len;
+    uint16_t timer_seq, timer_pitch;    /* samples until the driver's two timers fire */
+    /* driver */
+    uint8_t queue[SND_SLOTS];   /* slots: sounding ones from tail to head, then the free ones, oldest first */
+    uint8_t q_head, q_tail, q_free;
     uint8_t group;              /* which 8 slots get their pitch refreshed next */
     /* SCSP */
     struct snd_slot slot[SND_SLOTS];
@@ -155,7 +179,8 @@ struct snd_song {
     bool kyonex;                /* a key on/off execute was written */
     struct snd_dsp dsp;
     /* for tools */
-    uint16_t mute;              /* channels left out of the mix (bit per channel) */
+    uint16_t mute;              /* music channels left out of the mix (bit per channel) */
+    uint8_t mute_seq;           /* sequence control numbers left out of the mix (bit per number) */
     bool no_effect;             /* nothing is sent to the DSP */
     uint32_t steals;            /* notes that took a slot still held by another */
     uint8_t slots_peak;         /* most slots held at once */
@@ -166,6 +191,16 @@ struct snd_song {
  * (part numbers; 0x80 n: go to entry n; 0xFF: end). */
 bool snd_song_start(struct snd_song *s, const struct snd_banks *banks, const struct snd_part *parts,
                     unsigned nparts, const uint8_t *playlist);
+
+/* The game's sound effects: sequence start and stop (driver commands 1 and 2,
+ * which the game's snd_seq_start and snd_seq_stop send). ctl is the sequence
+ * control number, 1-7; bank and song pick the sequence (banks 1-3 of the *SND
+ * file are the effects). Starting a number that is playing stops what it plays
+ * first. Both act at once, as the driver's main loop does between two sequencer
+ * steps: a stop lets the notes go, a start plays its first events at the next
+ * step. False if there is no such number or song. */
+bool snd_effect_start(struct snd_song *s, unsigned ctl, unsigned bank, unsigned song);
+bool snd_effect_stop(struct snd_song *s, unsigned ctl);
 
 /* Renders frames of interleaved stereo at SND_RATE. */
 void snd_render(struct snd_song *s, int16_t *out, unsigned frames);

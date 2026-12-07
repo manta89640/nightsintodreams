@@ -72,6 +72,7 @@ struct snd_fast {
     int32_t careful_last[SND_FAST_BUSES];
     struct snd_fast_echo echo;
     struct snd_fast_tone tone;
+    int16_t through[16][2];     /* DSP inputs that the program only passes on: their level, left and right, 1.14 */
     /* frames rendered and not yet taken */
     unsigned out_at, out_left;
     int16_t out[SND_FAST_FRAMES * 2];

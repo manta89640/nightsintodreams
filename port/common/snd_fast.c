@@ -189,10 +189,16 @@ struct shares {
 static struct shares slot_shares(const struct snd_fast *f, const struct snd_slot *t)
 {
     struct shares s = { 0, 0, 0, BUS_ECHO };
-    if (f->song.mute >> t->ch & 1)
+    if (snd_muted(&f->song, t))
         return s;
     s.left = t->direct[0];
     s.right = t->direct[1];
+    if (t->imxl && !f->song.no_effect && (f->through[t->isel][0] || f->through[t->isel][1])) {
+        int32_t l = s.left + (f->through[t->isel][0] >> (7 - t->imxl));
+        int32_t r = s.right + (f->through[t->isel][1] >> (7 - t->imxl));
+        s.left = (int16_t)(l > 0x7FFF ? 0x7FFF : l);
+        s.right = (int16_t)(r > 0x7FFF ? 0x7FFF : r);
+    }
     if (t->imxl && !f->song.no_effect) {
         if (f->tone.on && t->isel == f->tone.input)
             s.bus = BUS_TONE;
@@ -537,7 +543,7 @@ static void careful_slowly(struct snd_fast *f, struct careful *c, unsigned from,
                 at += (int32_t)(read << 15) >> 21;
                 fraction = (read & 63) << 8;
             }
-            int32_t a = snd_wave(s->banks, t, at), b = snd_wave(s->banks, t, at + 1);
+            int32_t a = snd_wave(s, t, at), b = snd_wave(s, t, at + 1);
             if (!t->noise && !t->silent)
                 v = a + ((((b - a) >> 1) * (int32_t)fraction) >> 13);
             c->pos = (c->pos + c->step) & 0x3FFFFFFF;
@@ -949,6 +955,39 @@ static void find_tone(struct snd_fast *f)
     }
 }
 
+/* The rest of the inputs, if the program does no more than pass them on to its
+ * outputs: in the stages' programs, inputs 1-4 (which some sound effects send to)
+ * go through filters whose coefficients are 0, and come out of one or two outputs
+ * as they went in. Found by an impulse; such an input's level, through the
+ * outputs' slots, joins the direct one of each voice that sends to it (a sample
+ * or two early). */
+static void find_through(struct snd_fast *f)
+{
+    enum { PROBE = 1 << 18, SAMPLES = 8 };      /* a sample of 16384 at full send level */
+    int16_t answer[SAMPLES][16];
+    for (unsigned in = 0; in < 16; in++) {
+        if ((f->echo.on && in == f->echo.input) || (f->tone.on && in == f->tone.input))
+            continue;
+        snd_dsp_impulse(&f->song, in, PROBE, SAMPLES, answer);
+        int32_t l = 0, r = 0;
+        bool plain = true;
+        for (unsigned o = 0; o < 16 && plain; o++) {
+            unsigned heard = 0;
+            for (unsigned t = 0; t < SAMPLES; t++)
+                if (answer[t][o]) {
+                    heard++;
+                    l += answer[t][o] * f->song.slot[o].effect[0] / 16384;
+                    r += answer[t][o] * f->song.slot[o].effect[1] / 16384;
+                }
+            plain = heard <= 1;
+        }
+        if (plain) {
+            f->through[in][0] = (int16_t)(l > 0x7FFF ? 0x7FFF : l);
+            f->through[in][1] = (int16_t)(r > 0x7FFF ? 0x7FFF : r);
+        }
+    }
+}
+
 /* ---- blocks ------------------------------------------------------------------ */
 
 /* The next `samples` SCSP samples: the output frames that lie in them are
@@ -1186,6 +1225,7 @@ bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const str
     if (f->song.dsp.on) {
         find_echo(f);
         find_tone(f);
+        find_through(f);
     }
     return true;
 }

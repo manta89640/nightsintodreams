@@ -1,13 +1,17 @@
 /* Host harness for port/common/snd.c: renders the music to a WAV file.
  *   snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... [--channel N] [--dry]
- *              [--fast RATE] [--trace FILE [--snap N]] [--passes FILE]
+ *              [--fast RATE] [--trace FILE [--snap N]] [--passes FILE] [--cmd T:OP,CTL,BANK,SONG]...
+ *              [--effects-only] [--music-only]
  * --fast: with the fast renderer (port/common/snd_fast.c) at RATE frames a second
  * instead of the exact player.
  * --passes: run the pitch pass at the sample times listed in FILE instead of on
  * the player's own timer (to follow the reference's, which loses periods).
  * playlist is what the game writes to sound RAM 0x7C0 (comma separated); each
  * offset is a sequence bank in SEQ, for part 0, 1, ... Built and driven by
- * tools/snd_render.py. */
+ * tools/snd_render.py.
+ * --cmd: a sound effect command at sample T (at the output rate), in time order,
+ * as tools/snd_ref takes them: OP 1 starts sequence BANK:SONG on control number
+ * CTL, OP 2 stops CTL. --effects-only, --music-only: leave the other out of the mix. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +50,7 @@ static void on_key(const struct snd_song *s, unsigned n, bool on)
         fprintf(trace, "%lu off slot=%u env=%u\n", now, n, t->eg_level);
         return;
     }
-    fprintf(trace, "%lu on slot=%u seq=0 ch=%u key=%u vel=%u layer=%05lx regs=", now, n, t->ch, t->key, t->vel,
+    fprintf(trace, "%lu on slot=%u seq=%u ch=%u key=%u vel=%u layer=%05lx regs=", now, n, t->seq, t->ch, t->key, t->vel,
             (unsigned long)(t->layer - s->banks->snd) + SND_RAM_SND);
     for (unsigned r = 0; r < 12; r++)
         fprintf(trace, "%04x%s", t->reg[r], r < 11 ? "," : "\n");
@@ -83,6 +87,9 @@ int main(int argc, char **argv)
     unsigned nparts = 0;
     int solo = -1, i = 7;
     bool dry = false, fast = false;
+    uint8_t mute_seq = 0;
+    static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
+    unsigned ncmd = 0, next_cmd = 0;
     for (; i < argc && argv[i][0] != '-'; i++) {
         unsigned long off = strtoul(argv[i], NULL, 0);
         if (nparts == SND_PARTS || off >= seq_size) {
@@ -100,6 +107,18 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--fast") && i + 1 < argc) {
             fast = true;
             rate = (unsigned)atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--cmd") && i + 1 < argc && ncmd < sizeof cmd / sizeof cmd[0]) {
+            cmd[ncmd].bank = cmd[ncmd].song = 0;
+            if (sscanf(argv[++i], "%lu:%u,%u,%u,%u", &cmd[ncmd].at, &cmd[ncmd].op, &cmd[ncmd].ctl, &cmd[ncmd].bank,
+                       &cmd[ncmd].song) < 3) {
+                fprintf(stderr, "snd_render: bad --cmd %s\n", argv[i]);
+                return 2;
+            }
+            ncmd++;
+        } else if (!strcmp(argv[i], "--effects-only")) {
+            mute_seq = 1;
+        } else if (!strcmp(argv[i], "--music-only")) {
+            mute_seq = 0xFE;
         } else if (!strcmp(argv[i], "--passes") && i + 1 < argc) {
             passes = fopen(argv[++i], "r");
         } else if (!strcmp(argv[i], "--snap") && i + 1 < argc) {
@@ -134,6 +153,7 @@ int main(int argc, char **argv)
     if (solo >= 0)
         s->mute = (uint16_t)~(1u << solo);
     s->no_effect = dry;
+    s->mute_seq = mute_seq;
 
     FILE *out = fopen(argv[4], "wb");
     if (!out)
@@ -162,6 +182,12 @@ int main(int argc, char **argv)
             }
             fprintf(trace, "\n");
         }
+        for (; next_cmd < ncmd && cmd[next_cmd].at <= now; next_cmd++) {
+            if (cmd[next_cmd].op == 1)
+                snd_effect_start(s, cmd[next_cmd].ctl, cmd[next_cmd].bank, cmd[next_cmd].song);
+            else if (cmd[next_cmd].op == 2)
+                snd_effect_stop(s, cmd[next_cmd].ctl);
+        }
         if (fast)
             snd_fast_render(&f, buf, 1);
         else
@@ -179,7 +205,7 @@ int main(int argc, char **argv)
     if (trace)
         fclose(trace);
     printf("%s: peak %d, clipped %.3f%%, slots up to %u, %u taken while held, %s, sum %08lx\n", argv[4], peak,
-           100.0 * clipped / total, s->slots_peak, (unsigned)s->steals, s->ended ? "song ended" : "still playing",
+           100.0 * clipped / total, s->slots_peak, (unsigned)s->steals, s->seq[0].ended ? "song ended" : "still playing",
            (unsigned long)sum);
     return 0;
 }

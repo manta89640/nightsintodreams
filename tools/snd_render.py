@@ -11,6 +11,8 @@
     python3 tools/snd_render.py ALPS --fast                # with the fast renderer, as the DSi plays it
     python3 tools/snd_render.py ALPS --fast --rate 22050   # the fast renderer at another rate
     python3 tools/snd_render.py ALPS --reference           # by the real driver instead (make snd-ref)
+    python3 tools/snd_render.py ALPS --effects             # every sound effect of the stage over the music
+    python3 tools/snd_render.py ALPS --effects-only        # the same, without the music
 
 Stage names are the file stems: ALPS, FORE, MAG, RUBB, SEA, SNOW. The music's tone
 bank is in <stem>SND, its sequences in <stem>SEQ: a song is a playlist of parts, and
@@ -31,6 +33,7 @@ EXE = ROOT / "build" / "host" / "snd_render"
 REF = ROOT / "build" / "snd_ref" / "snd_ref"
 SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c", ROOT / "port" / "common" / "snd_fast.c"]
 FAST_RATE = 32728      # the DS mixer's rate, which the DSi build renders at
+SEQ_PERIOD = 88        # samples between the driver's sequencer steps
 
 # Per stage, from the game: the playlist it writes to sound RAM 0x7C0 before starting
 # sequence 0 (func_06032608 and the functions after it), and which of a part's four
@@ -44,6 +47,42 @@ STAGES = {
     "MAG": ([0, 1, 2, 3, 4, 5, 0x80, 0, 0xFF], [0, 3, 2, 1]),
 }
 LOOP_ONE = [0, 0x80, 0, 0xFF]
+EFFECT_BANKS = (1, 2, 3)   # the *SND sequence banks of the sound effects (docs/sound.md)
+
+
+def effect_songs(stage: str) -> list[tuple[int, int]]:
+    """(bank, song) of every sound effect in <stage>SND, from its area map."""
+    d = (PRS / f"{stage}SND.BIN").read_bytes()
+    found, seen = [], set()
+    for p in range(0, len(d) - 8, 8):
+        if d[p] == 0xFF:
+            break
+        bank, addr = d[p] & 15, struct.unpack_from(">I", d, p)[0] & 0xFFFFF
+        if d[p] >> 4 == 1 and bank in EFFECT_BANKS and bank not in seen and 0xA000 <= addr < 0xA000 + len(d):
+            seen.add(bank)
+            found += [(bank, song) for song in range(struct.unpack_from(">H", d, addr - 0xA000)[0])]
+    return sorted(found)
+
+
+def effect_script(stage: str, start: float = 1.0, every: float = 0.15) -> list[tuple[int, list[int]]]:
+    """Driver commands that play every sound effect of a stage over its music, as
+    (sample, [command, parameters...]): each on the next of control numbers 1-7 in
+    turn, which stops what that number was playing, and every fourth stopped 70 ms in."""
+    cmds = []
+    for i, (bank, song) in enumerate(effect_songs(stage)):
+        at, ctl = int((start + every * i) * 44100), 1 + i % 7
+        cmds.append((at, [1, ctl, bank, song]))
+        if i % 4 == 3:
+            cmds.append((at + 3087, [2, ctl]))
+    return sorted(cmds, key=lambda c: c[0])
+
+
+def cmd_args(cmds, rate: int = 44100) -> list[str]:
+    """--cmd options for tools/snd_render.c and tools/snd_ref, times converted to `rate`."""
+    out = []
+    for at, c in cmds:
+        out += ["--cmd", f"{at * rate // 44100}:" + ",".join(map(str, c))]
+    return out
 
 
 def seq_banks(data: bytes) -> list[int]:
@@ -119,7 +158,7 @@ def render(stage: str, playlist: list[int], parts: list[int], out: Path, seconds
 
 
 def render_reference(stage: str, playlist: list[int], parts: list[int], out: Path, seconds: float,
-                     channel: int | None, dry: bool) -> int:
+                     channel: int | None, dry: bool, cmds=(), effects_only: bool = False) -> int:
     """The same through tools/snd_ref: SDDRVS.TSK on an emulated 68000 and SCSP, at the Saturn's speed."""
     if not REF.exists():
         print("snd_render: build the reference first: make snd-ref", file=sys.stderr)
@@ -131,6 +170,7 @@ def render_reference(stage: str, playlist: list[int], parts: list[int], out: Pat
     cmd += ["--chain", ",".join(map(str, playlist)), "--seconds", str(seconds), "--wav", str(out)]
     cmd += ["--solo", str(channel)] if channel is not None else []
     cmd += ["--dry"] if dry else []
+    cmd += cmd_args(cmds) + (["--effects-only"] if effects_only else [])
     code = subprocess.run(cmd).returncode
     if code == 0:
         print(out)
@@ -153,6 +193,9 @@ def main() -> int:
     ap.add_argument("--rate", type=int, default=FAST_RATE, help=f"output rate of --fast (default {FAST_RATE})")
     ap.add_argument("--reference", action="store_true",
                     help="render with the real driver on the reference (tools/snd_ref) instead of the port's player")
+    ap.add_argument("--effects", action="store_true",
+                    help="play every sound effect of the stage over the music, one every 150 ms")
+    ap.add_argument("--effects-only", action="store_true", help="the same, without the music in the mix")
     a = ap.parse_args()
 
     snd, seq = PRS / f"{a.stage}SND.BIN", PRS / f"{a.stage}SEQ.BIN"
@@ -177,18 +220,23 @@ def main() -> int:
     extra = ["--dry"] if a.dry else []
     if a.dry:
         name += "_dry"
+    cmds = effect_script(a.stage) if a.effects or a.effects_only else []
+    if cmds:
+        name += "_sfx" if a.effects else "_sfxonly"
     if a.fast:
         if a.reference:
             print("snd_render: --fast or --reference", file=sys.stderr)
             return 2
         extra += ["--fast", str(a.rate)]
         name += "_fast" if a.rate == FAST_RATE else f"_fast{a.rate}"
+    extra += cmd_args(cmds, a.rate if a.fast else 44100) + (["--effects-only"] if a.effects_only else [])
     if a.reference:
         if a.stems:
             print("snd_render: --reference renders the mix or one --channel", file=sys.stderr)
             return 2
         name += "_ref" if a.channel is None else f"_ref_ch{a.channel:02}"
-        return render_reference(a.stage, playlist, parts, OUT / f"{name}.wav", a.seconds, a.channel, a.dry)
+        return render_reference(a.stage, playlist, parts, OUT / f"{name}.wav", a.seconds, a.channel, a.dry,
+                                cmds, a.effects_only)
     if a.stems:
         used: dict[int, set[int]] = {}
         for bank in parts:

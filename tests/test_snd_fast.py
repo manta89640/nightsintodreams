@@ -15,6 +15,12 @@ files (skipped without them), not the reference.
   below8k  at the DSi's rate, resampled: the difference below 8 kHz against the sound,
            with the fast renderer's one sample of lateness and no more
 
+And the same with every sound effect of the stage played over the song (tools/
+snd_render.py effect_script), where the fast renderer's pitch refresh at the start
+of each sequencer period moves the phase of the effects' pitch sweeps: there the
+level, bands and effect are held as above, and the waveform isn't. A decay can be
+an envelope step or two out on a few notes.
+
 The limits are what the renderer does with some room; docs/sound.md says where the
 differences come from.
 """
@@ -41,30 +47,40 @@ LEVEL = {"mix": dict(median=0.15, low=-0.4, high=0.4, worst=1.0, only_one=0),
 BANDS = {"mix": 0.4, "channel": 1.8}
 BELOW8K = {"mix": 24, "channel": 10}
 EFFECT = 0.15
+# with sound effects: envelopes that may differ (of the slots' states after each
+# period), and by how many steps; the effects alone, which have quiet windows
+ENVELOPES = 0.002
+ENVELOPE_STEPS = 2
+EFFECTS_LEVEL = dict(median=0.15, low=-0.5, high=0.4, worst=6.0, only_one=0)
 
 
-def measure(exe: Path, stage: str) -> list[list[str]]:
+def measure(exe: Path, stage: str, effects: bool = False) -> list[list[str]]:
     seq = R.PRS / f"{stage}SEQ.BIN"
     playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
+    cmds = R.cmd_args(R.effect_script(stage)) if effects else []
     r = subprocess.run([str(exe), str(R.PRS / f"{stage}SND.BIN"), str(seq), str(R.DRIVER), str(SECONDS), str(RATE),
-                        ",".join(map(str, playlist)), *map(hex, parts)], capture_output=True, text=True)
+                        ",".join(map(str, playlist)), *map(hex, parts), *cmds], capture_output=True, text=True)
     if r.returncode != 0:
         return [["failed", r.stderr.strip() or f"exit {r.returncode}"]]
     return [line.split() for line in r.stdout.splitlines()]
 
 
-def check(stage: str, lines: list[list[str]]) -> list[str]:
+def check(stage: str, lines: list[list[str]], effects: bool = False) -> list[str]:
     """What is out of bounds, as text."""
     bad, seen = [], set()
     for f in lines:
         what = f[0]
-        kind = "mix" if len(f) > 1 and f[1] in ("mix", "dry") else "channel"
+        kind = "mix" if len(f) > 1 and f[1] in ("mix", "dry", "effects") else "channel"
         name = " ".join(f[:2])
         seen.add(what)
+        if effects and (what in ("at44", "below8k") or (what in ("level", "bands") and kind == "channel")):
+            continue                    # the music's channels are held in the run without effects
         if what == "failed":
             bad.append(" ".join(f))
         elif what == "state":
-            if any(int(x) for x in f[2:]):
+            cells, registers, envelopes, lfos, keys, steps = (int(x) for x in f[1:7])
+            few = effects and envelopes <= cells * ENVELOPES and steps <= ENVELOPE_STEPS
+            if registers or lfos or keys or ((envelopes or steps) and not few):
                 bad.append(f"state differs: {' '.join(f[2:])} (registers, envelopes, LFOs, keys, largest)")
         elif what == "echo":
             if f[1] != "1" or (f[f.index("tone") + 1] == "1") != (stage in TONE):
@@ -77,7 +93,7 @@ def check(stage: str, lines: list[list[str]]) -> list[str]:
                 bad.append(f"{name}: {f[2]} dB, limit {AT44[kind]}")
         elif what == "level":
             median, low, high, worst, only_one = (float(x) for x in f[2:7])
-            lim = LEVEL[kind]
+            lim = EFFECTS_LEVEL if f[1] == "effects" else LEVEL[kind]
             if (abs(median) > lim["median"] or low < lim["low"] or high > lim["high"] or worst > lim["worst"]
                     or only_one > lim["only_one"]):
                 bad.append(f"{name}: median {median}, {low}..{high}, worst {worst}, {only_one:g} windows with one silent")
@@ -87,14 +103,20 @@ def check(stage: str, lines: list[list[str]]) -> list[str]:
         elif what == "below8k":
             if float(f[2]) < BELOW8K[kind] or f[3] != "1":
                 bad.append(f"{name}: {f[2]} dB at lag {f[3]}, limit {BELOW8K[kind]} at lag 1")
-    for what in ("state", "echo", "effect", "at44", "level", "bands", "below8k"):
+    for what in ("state", "echo", "effect", "level", "bands") + (() if effects else ("at44", "below8k")):
         if what not in seen and not bad:
             bad.append(f"no {what} measured")
     return bad
 
 
-def summary(lines: list[list[str]]) -> str:
+def summary(lines: list[list[str]], effects: bool = False) -> str:
     get = lambda *key: next((f for f in lines if tuple(f[:len(key)]) == key), None)
+    if effects:
+        level, alone, state = get("level", "mix"), get("level", "effects"), get("state")
+        if not (level and alone and state):
+            return "no measurements"
+        return (f"at {RATE} Hz the mix's level {float(level[2]):+.2f} dB ({level[3]}..{level[4]}), the effects' "
+                f"{float(alone[2]):+.2f} dB ({alone[3]}..{alone[4]}); {state[3]} envelopes of {state[1]} out")
     at44, level, below = get("at44", "mix"), get("level", "mix"), get("below8k", "mix")
     channels = [float(f[2]) for f in lines if f[0] == "at44" and f[1].startswith("ch")]
     if not (at44 and level and below and channels):
@@ -112,13 +134,15 @@ def main() -> int:
         exe = Path(t) / "fast"
         subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(ROOT / "port"),
                         str(ROOT / "tests" / "snd" / "fast.c"), "-lm", "-o", str(exe)], check=True)
+        runs = [(s, e) for s in stages for e in (False, True)]
         with ThreadPoolExecutor() as pool:
-            results = list(pool.map(lambda s: measure(exe, s), stages))
+            results = list(pool.map(lambda r: measure(exe, *r), runs))
     ok = True
-    for stage, lines in zip(stages, results):
-        bad = check(stage, lines)
+    for (stage, effects), lines in zip(runs, results):
+        bad = check(stage, lines, effects)
         ok &= not bad
-        print(f"test_snd_fast: {stage}: {'OK' if not bad else 'FAIL'} ({summary(lines)})")
+        name = f"{stage} with effects" if effects else stage
+        print(f"test_snd_fast: {name}: {'OK' if not bad else 'FAIL'} ({summary(lines, effects)})")
         for b in bad:
             print(f"    {b}")
     return 0 if ok else 1

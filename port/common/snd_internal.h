@@ -42,12 +42,23 @@ enum { EG_ATTACK, EG_DECAY1, EG_DECAY2, EG_RELEASE };
 void snd_sequencer(struct snd_song *s);
 void snd_pitch_pass(struct snd_song *s);
 
+/* Whether tools have left the slot's sequence or music channel out of the mix. */
+static inline bool snd_muted(const struct snd_song *s, const struct snd_slot *t)
+{
+    return (s->mute_seq >> t->seq & 1) || (t->seq == 0 && (s->mute >> t->ch & 1));
+}
+
+/* The effect DSP's answer to an impulse of `level` (as MIXS holds it) on one of
+ * its inputs: each of its 16 outputs over `samples` samples. Leaves the DSP as
+ * the stage's program left it at the start. */
+void snd_dsp_impulse(struct snd_song *s, unsigned input, int32_t level, unsigned samples, int16_t (*out)[16]);
+
 /* The SCSP. */
 void snd_key_execute(struct snd_song *s);
 unsigned snd_key_scale(const struct snd_slot *t);
 void snd_envelope(struct snd_slot *t, uint32_t sample_count);    /* one sample */
 int snd_lfo_pitch(const struct snd_slot *t, uint32_t lfsr);
 unsigned snd_lfo_level(const struct snd_slot *t, uint32_t lfsr);
-int snd_wave(const struct snd_banks *b, const struct snd_slot *t, int32_t index);
+int snd_wave(const struct snd_song *s, const struct snd_slot *t, int32_t index);
 
 #endif
