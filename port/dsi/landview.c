@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "common/asset.h"
+#include "common/sky_scroll.h"
 #include "common/stage.h"
 #include "common/terrain.h"
 #include "landtex.h"
@@ -32,7 +33,8 @@ static struct terrain_out out;
 static struct terrain_cam cam;
 static struct stage_play play;
 static struct stage_files files;
-static unsigned tick;
+static struct sky_scroll sky_pos;
+static unsigned tick;            /* the demo tick about to run */
 
 static void *load(const char *name, uint32_t *size)
 {
@@ -69,6 +71,7 @@ static bool load_demo(unsigned stage)
 static void restart_demo(void)
 {
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
+    memset(&sky_pos, 0, sizeof sky_pos);
     tick = 0;
 }
 
@@ -111,9 +114,12 @@ void landview_music(void)
 
 static void step(void)
 {
-    if (++tick > DEMO_TICKS)
+    if (tick == DEMO_TICKS)
         restart_demo();
     stage_demo_tick(&play);
+    if (tick > 0)       /* the game's sky starts a tick after the camera */
+        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x);
+    tick++;
 }
 
 void landview_advance(unsigned ticks)
@@ -122,10 +128,9 @@ void landview_advance(unsigned ticks)
         step();
 }
 
-/* Stand-in for the game's sky scroll: a full turn pans the layer's width. */
 static void draw_sky(void)
 {
-    sky_draw((int)((uint16_t)play.cam.yaw * 512 >> 16), 400 - (play.cam.pitch >> 6));
+    sky_draw(sky_pos.nbg0_x >> 16, sky_pos.nbg0_y >> 16);
 }
 
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)

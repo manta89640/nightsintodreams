@@ -1,0 +1,82 @@
+/* asm/game/0602C71C.s (func_0602C8D8), and the sky object of each PRG*P overlay. */
+#include "sky_scroll.h"
+
+#include <stdint.h>
+
+/* math_sqrt32: square root, rounded down, always 16 steps. */
+static uint32_t sqrt32(uint32_t v)
+{
+    uint32_t root = 0, rem = 0;
+    for (int i = 0; i < 16; i++) {
+        rem = (rem << 2) | (v >> 30);
+        v <<= 2;
+        root = root * 2 + 1;
+        if (root > rem) {
+            root -= 1;
+        } else {
+            rem -= root;
+            root += 1;
+        }
+    }
+    return root >> 1;
+}
+
+/* The middle 32 bits of a 64-bit product: 16.16 times 16.16. */
+static int32_t mul16(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * b) >> 16);
+}
+
+/* The SH-2's 64/32 divider: rounds toward zero, saturates on overflow. */
+static int32_t div64(int64_t num, int32_t den)
+{
+    if (den == 0)
+        return num >= 0 ? INT32_MAX : INT32_MIN;
+    int64_t q = num / den;
+    return q > INT32_MAX ? INT32_MAX : q < INT32_MIN ? INT32_MIN : (int32_t)q;
+}
+
+/* math_normalize2d's quotient: v over the length, 16.16, with the
+ * divider fed v's halves swapped (its low 16 bits come along). */
+static int32_t over_len(int32_t v, int32_t len)
+{
+    uint32_t u = (uint32_t)v;
+    int64_t num = (int64_t)(int16_t)(u >> 16) * 0x100000000LL + (uint32_t)(u << 16 | u >> 16);
+    return div64(num, len);
+}
+
+void sky_scroll_update(struct sky_scroll *s, const struct cam_state *cam, unsigned stage,
+                       bool odd, int32_t player_x)
+{
+    if (stage == 2 && !odd)
+        return;
+    int32_t dx = cam->x - s->last_x;
+    int32_t dz = -(cam->z - s->last_z);
+    /* the move's length (math_normalize2d) times its direction across the view */
+    uint32_t sq = (uint32_t)mul16(dx, dx) + (uint32_t)mul16(dz, dz);
+    int32_t len = (int32_t)(sqrt32(sq) << 8);
+    int32_t across = mul16(over_len(dx, len), (int32_t)cam->cos_yaw << 2) +
+                     mul16(over_len(dz, len), (int32_t)cam->sin_yaw << 2);
+    s->travel_x += mul16(len, across);
+    s->travel_y += cam->y - s->last_y;
+    s->yaw_x = div64((int64_t)cam->gbr_yaw * 0x100000000LL, 0x00200000);
+    s->pitch_y = div64((int64_t)cam->pitch * 0x100000000LL, 0x0023B1EA);
+    s->last_x = cam->x;
+    s->last_y = cam->y;
+    s->last_z = cam->z;
+    s->last_pitch = cam->pitch;
+    s->last_yaw = cam->gbr_yaw;
+
+    /* The overlays: the travel scaled by 1/8 (Magnet 3/16), plus a height. */
+    static const int32_t height[6] = { 0x05200000, 0x00C00000, 0x00A00000, 0x00800000, 0, 0 };
+    unsigned i = (stage >> 1) % 6;
+    int32_t tx = s->travel_x >> 3, ty = s->travel_y >> 3;
+    if (stage == 10) {
+        tx = (s->travel_x >> 2) - (s->travel_x >> 2 >> 2);
+        ty = (s->travel_y >> 2) - (s->travel_y >> 2 >> 2);
+    }
+    if (stage == 4 && player_x < 0x0D000000)
+        return;     /* Forest: the sky stays put under the trees */
+    s->nbg0_x = s->yaw_x + tx;
+    s->nbg0_y = s->pitch_y + ty + height[i];
+}

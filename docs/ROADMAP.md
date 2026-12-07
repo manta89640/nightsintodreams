@@ -100,8 +100,9 @@ Next:
       direct-colour bitmap background (64 KB of a 128 KB bank). Tiled DS backgrounds can't hold
       these layers: an 8-bpp 512×1024 layer has far more than the 1024 tiles one can address.
       The VDP2 state comes from `tools/vdp2_snapshot.py` (packed into the ROM) until the game
-      code builds it; the sky
-      scroll is a stand-in for the game's.
+      code builds it. The sky scrolls as the game scrolls it (`port/common/sky_scroll.c`:
+      the camera's travel, `func_0602C8D8`, and each stage overlay's NBG0 formula), exact
+      against the game on all six demos (`tests/test_sky_port.py`).
 - [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
       code at run time, so black for now), the HUD layers, RBG0 as 3D
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
