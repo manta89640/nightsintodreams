@@ -145,7 +145,7 @@ static void write_zsort_result(FILE *fout, struct vdp1_zsort_list *zl,
     uint32_t hdr[4] = {
         zl->count,
         linked_n,
-        (uint32_t)(uint16_t)zl->vdp1_left,
+        (uint32_t)(uint16_t)zl->budget,
         ((uint32_t)extra_flags << 16) | (uint32_t)extra_parity
     };
     fwrite(hdr, 4, 4, fout);
@@ -155,7 +155,7 @@ static void write_zsort_result(FILE *fout, struct vdp1_zsort_list *zl,
             c->ctrl, c->link, c->pmod, c->colr,
             c->srca, c->size, (uint16_t)c->xa, (uint16_t)c->ya,
             (uint16_t)c->xb, (uint16_t)c->yb, (uint16_t)c->xc, (uint16_t)c->yc,
-            (uint16_t)c->xd, (uint16_t)c->yd, c->grda, c->dummy
+            (uint16_t)c->xd, (uint16_t)c->yd, c->grda, c->fine_z
         };
         fwrite(words, 2, 16, fout);
     }
@@ -200,7 +200,7 @@ static int run_mtx_mode(FILE *fin, FILE *fout, const uint8_t *nights)
         uint32_t npolys = be32(mh + 12);
         uint32_t norm_a = be32(mh + 20);
         uint16_t gouraud[256];
-        uint32_t nw = light_shade_model_be(&ms, &lt,
+        uint32_t nw = light_shade_model(&ms, &lt,
             nights + (norm_a - 0x06004000u), npts,
             nights + (poly_a - 0x06004000u), npolys, gouraud);
 
@@ -262,16 +262,16 @@ static int run_model_mode(FILE *fin, FILE *fout, const uint8_t *bin, uint32_t ba
         ctx.dyn_tex_count = 64;
 
         struct model_obj_params obj;
-        obj.scale_4 = (int16_t)p[19];
-        obj.scale_16 = (int16_t)p[20];
+        obj.radius_scale = (int16_t)p[19];
+        obj.sprite_scale = (int16_t)p[20];
         obj.gouraud_base = (uint16_t)p[21];
-        obj.flags_30 = (uint16_t)p[22];
+        obj.cull_flags = (uint16_t)p[22];
 
-        int16_t vdp1_left = (int16_t)(p[23] & 0xFFFF);
+        int16_t budget = (int16_t)(p[23] & 0xFFFF);
         int32_t z_bias = (p[23] >> 16) << 16;
 
         struct vdp1_zsort_list zl;
-        vdp1_zsort_begin(&zl, cmd_buf, next_buf, MAX_CMDS, vdp1_left, 0, 3);
+        vdp1_zsort_begin(&zl, cmd_buf, next_buf, MAX_CMDS, budget, 0, 3);
 
         if (kind == 0) {
             poly_draw_model(&ctx, &ms, &zl, &obj, &mr, z_bias, 0);
@@ -280,7 +280,7 @@ static int run_model_mode(FILE *fin, FILE *fout, const uint8_t *bin, uint32_t ba
         } else {
             poly_draw_model(&ctx, &ms, &zl, &obj, &mr, 0, 1);
         }
-        write_zsort_result(fout, &zl, obj.flags_30, ctx.cull_parity);
+        write_zsort_result(fout, &zl, obj.cull_flags, ctx.cull_parity);
     }
     return 0;
 }
@@ -529,14 +529,14 @@ def emu_set_aspect(emu, mode):
     emu.call(ADDR_ASPECT_PATCH, r2=ADDR_ASPECT_TABLE, max_steps=5000)
 
 
-def emu_begin_list0(emu, vdp1_left, two_player=0):
+def emu_begin_list0(emu, budget, two_player=0):
     # Clear the Z-sort buckets and command list.
     emu.write(ADDR_ZSORT_BUCKETS0, b"\x00" * (512 * 8))
     emu.write(ADDR_ZSORT_BUCKETS1, b"\x00" * (512 * 8))
     emu.write(ADDR_LIST0_BASE, b"\x00" * (800 * 32))
     emu.w32(ADDR_GBR + 808, ADDR_LIST0_BASE)
     emu.w32(ADDR_GBR + 92, ADDR_LIST0_BASE + 3 * 32)
-    emu.w16(ADDR_GBR + 72, vdp1_left & 0xFFFF)
+    emu.w16(ADDR_GBR + 72, budget & 0xFFFF)
     emu.w8(ADDR_GBR + 60, two_player)
     # Slot 2: local coordinates command
     emu.w16(ADDR_LIST0_BASE + 64, 0x100A)
@@ -546,7 +546,7 @@ def emu_begin_list0(emu, vdp1_left, two_player=0):
 def emu_read_list0(emu):
     wp0 = emu.r32(ADDR_GBR + 92)
     count = (wp0 - (ADDR_LIST0_BASE + 3 * 32)) // 32
-    vdp1_left = emu.r16(ADDR_GBR + 72)
+    budget = emu.r16(ADDR_GBR + 72)
 
     # Walk the buckets far to near, as vdp1_cmdlist_end does.
     end_slot = 3 + count
@@ -572,15 +572,15 @@ def emu_read_list0(emu):
         else:
             words[1] = end_slot * 4
         cmds.append(tuple(words))
-    return count, len(cmds), vdp1_left, cmds
+    return count, len(cmds), budget, cmds
 
 
 def read_c_zsort_result(f):
-    count, linked_n, vdp1_left, extra = struct.unpack("<4I", f.read(16))
+    count, linked_n, budget, extra = struct.unpack("<4I", f.read(16))
     cmds = []
     for _ in range(linked_n):
         cmds.append(struct.unpack("<16H", f.read(32)))
-    return count, linked_n, vdp1_left, (extra >> 16) & 0xFFFF, extra & 0xFFFF, cmds
+    return count, linked_n, budget, (extra >> 16) & 0xFFFF, extra & 0xFFFF, cmds
 
 
 def scan_models(data, base):
@@ -731,9 +731,9 @@ def run_model_group_worker(args):
             scale16 = rng.randint(0x80, 0x200)
             gbase = rng.randint(0, 0x7FFF)
             flags30 = (0x8000 | (tick >> 1 & 1) << 8) if (kind == 1 and (mi & 1)) else 0
-            vdp1_left = 758
+            budget = 758
             z_bias = (rng.randint(-4, 4) << 16) if (kind == 0 and t == 1) else 0
-            p23 = (z_bias & 0xFFFF0000) | (vdp1_left & 0xFFFF)
+            p23 = (z_bias & 0xFFFF0000) | (budget & 0xFFFF)
             if p23 >= 0x80000000:
                 p23 -= 0x100000000
             cases.append([
@@ -809,9 +809,9 @@ def run_model_group_worker(args):
             emu.w16(ADDR_OBJ_SCRATCH + 28, p[21] & 0xFFFF)
             emu.w16(ADDR_OBJ_SCRATCH + 30, p[22] & 0xFFFF)
 
-            vdp1_left = p[23] & 0xFFFF
+            budget = p[23] & 0xFFFF
             z_bias = (p[23] >> 16) << 16
-            emu_begin_list0(emu, vdp1_left)
+            emu_begin_list0(emu, budget)
 
             if kind == 0:
                 if z_bias != 0:
@@ -886,7 +886,7 @@ def test_sprites(exe, tmpdir):
             rng.randint(60, 600) << 16,  # z
             qofs,                        # quad_ofs
             0, 0,
-            (3 if i == 24 else 758),     # vdp1_left
+            (3 if i == 24 else 758),     # budget
             i % 3,                       # aspect
             0,                           # parity
         ]
@@ -933,8 +933,8 @@ def test_sprites(exe, tmpdir):
                 n_ent += 1
             srca_base = rng.randint(0, 0x4000)
             fixed_z = rng.choice([0x01800000, 0x00400000, 0x02000000])
-            vdp1_left = 4 if (path_kind == 4 and i == 14) else 758
-            p = [n_desc, n_ent, srca_base, fixed_z, 0, 0, 0, 0, 0, 0, 0, 0, 0, vdp1_left, 0, 0]
+            budget = 4 if (path_kind == 4 and i == 14) else 758
+            p = [n_desc, n_ent, srca_base, fixed_z, 0, 0, 0, 0, 0, 0, 0, 0, 0, budget, 0, 0]
             cases.append((path_kind, p, bytes(blob)))
 
     fin_p = os.path.join(tmpdir, "spr_in.bin")

@@ -185,8 +185,8 @@ static void hook_alps(struct terrain_state *st, struct land *land)
     if (extra < GRD_LOAD_ADDR || extra - GRD_LOAD_ADDR + 32 > land->grd_size)
         return;
 
-    if (!st->hook_inited) {
-        st->hook_inited = true;
+    if (!st->hooks_ready) {
+        st->hooks_ready = true;
         uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 8; i++)
             st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
@@ -348,8 +348,8 @@ static void hook_forest(struct terrain_state *st, struct land *land,
     if (extra < GRD_LOAD_ADDR || extra - GRD_LOAD_ADDR + 44 > land->grd_size)
         return;
 
-    if (!st->hook_inited) {
-        st->hook_inited = true;
+    if (!st->hooks_ready) {
+        st->hooks_ready = true;
         uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 8; i++)
             st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
@@ -468,7 +468,7 @@ static void rubber_collect_patches(struct terrain_state *st, const struct land *
 static void rubber_press(struct terrain_state *st, struct land *land,
                          int32_t x, int32_t z, int16_t amp)
 {
-    unsigned grid_idx = st->rubber_flag ? 1u : 0u;
+    unsigned grid_idx = st->rubber_grid1 ? 1u : 0u;
     rubber_collect_patches(st, land, x, z, grid_idx);
 
     /* Save each patch's y_min/y_max. */
@@ -556,7 +556,7 @@ static void rubber_press(struct terrain_state *st, struct land *land,
     }
 
     for (int r = 0; r < 7; r++) {
-        int32_t cos_z = (int32_t)sh2_cos(z_phase) << 2;
+        int32_t cos_z = (int32_t)math_cos(z_phase) << 2;
         z_phase = (uint16_t)(z_phase + 0x2492u);
         int32_t row_amp = (int16_t)((uint32_t)(half_amp * cos_z) >> 16);
         row_amp = (half_amp - row_amp) >> 1;
@@ -564,7 +564,7 @@ static void rubber_press(struct terrain_state *st, struct land *land,
         uint8_t *bp = bell_ptr;
         uint16_t x_phase = x_phase0;
         for (int c = 0; c < 7; c++) {
-            int32_t cos_x = (int32_t)sh2_cos(x_phase);
+            int32_t cos_x = (int32_t)math_cos(x_phase);
             x_phase = (uint16_t)(x_phase + 0x2492u);
             int16_t cur_h = (int16_t)be16(bp);
             if (cur_h >= 0) {
@@ -596,7 +596,7 @@ static void rubber_press(struct terrain_state *st, struct land *land,
     }
 
     relight_grid(scratch, 88, 9, 9, land->grd,
-                 st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], st->rubber_flag);
+                 st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], st->rubber_grid1);
 
     /* func_0601017C: write back. */
     const uint8_t *put_xtbl = land->grd + (st->hook_ptrs[3] - GRD_LOAD_ADDR) + x_idx;
@@ -649,20 +649,20 @@ static void hook_rubber(struct terrain_state *st, struct land *land,
     if (extra < GRD_LOAD_ADDR || extra - GRD_LOAD_ADDR + 28 > land->grd_size)
         return;
 
-    if (!st->hook_inited) {
-        st->hook_inited = true;
+    if (!st->hooks_ready) {
+        st->hooks_ready = true;
         uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 7; i++)
             st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
         st->rubber_prev_x = 0;
         st->rubber_prev_amp = 0;
         st->rubber_prev_z = 0;
-        st->rubber_flag = 0;
+        st->rubber_grid1 = 0;
         rubber_press(st, land, 0, 0, 0);
         return;
     }
 
-    st->rubber_flag = cam->rubber_grid;
+    st->rubber_grid1 = cam->rubber_grid;
     int16_t x = cam->rubber_x;
     int16_t amp = cam->rubber_amp;
     int16_t z = cam->rubber_z;
@@ -753,7 +753,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
     int32_t sin_y = (int32_t)(int16_t)((uint32_t)cam->sin_yaw >> 16) << 2;
     int32_t cos_y = (int32_t)(int16_t)((uint32_t)cam->cos_yaw >> 16) << 2;
     int32_t half_patch = 128 << 16;
-    if (st->reala_scale != 0)
+    if (st->double_size != 0)
         half_patch <<= 1;
 
     int32_t dx0 = -cam->x + half_patch;
@@ -764,7 +764,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
     /* One patch (256 units, 512 on Reala) along the rotated grid. */
     int32_t step_z = sin_y << 8;
     int32_t step_x = cos_y << 8;
-    if (st->reala_scale != 0) {
+    if (st->double_size != 0) {
         step_z <<= 1;
         step_x <<= 1;
     }
@@ -778,7 +778,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
     int32_t abs_step_x = step_x >= 0 ? step_x : -step_x;
     uint32_t margin = (uint32_t)(abs_step_z + abs_step_x) >> 1;
 
-    int32_t x_lim = st->x_half + (int32_t)margin;
+    int32_t x_lim = st->view_half_width + (int32_t)margin;
     int32_t focal_cos = mul_hi(((int32_t)cam->focal << 18), cam->cos_pitch);
     int32_t z_max_base = z_far + focal_cos;
     int32_t z_max = z_max_base + (int32_t)margin;
@@ -877,7 +877,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
     int32_t qstep_z = step_z >> 3;
     int32_t qstep_x = step_x >> 3;
     int32_t qmargin = (int32_t)(margin >> 2);
-    int32_t vx_lim = st->x_half + qmargin;
+    int32_t vx_lim = st->view_half_width + qmargin;
     int32_t vz_max = z_max_base + qmargin;
     int32_t vz_min = z_min_base - qmargin;
 
@@ -1079,13 +1079,13 @@ void terrain_init(struct terrain_state *st, uint8_t stage,
 
     if (stage == 7) {
         st->cmdsize = 0x0630;
-        st->reala_scale = -1;
-        st->x_half = 0x08000000;
+        st->double_size = -1;
+        st->view_half_width = 0x08000000;
         st->z_near = 0x00800000;
     } else {
         st->cmdsize = 0x0318;
-        st->reala_scale = 0;
-        st->x_half = 0x023C0000;
+        st->double_size = 0;
+        st->view_half_width = 0x023C0000;
         st->z_near = 0x01500000;
     }
     st->cmdpmod = (stage == 10) ? 0x108Cu : 0x10CCu;

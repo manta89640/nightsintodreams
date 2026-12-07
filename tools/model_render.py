@@ -144,8 +144,8 @@ int main(int argc, char **argv)
 
         struct model_obj_params obj;
         memset(&obj, 0, sizeof(obj));
-        obj.scale_4 = 0x0100;
-        obj.scale_16 = 0x0100;
+        obj.radius_scale = 0x0100;
+        obj.sprite_scale = 0x0100;
 
         anim_draw_skeleton(&ctx, &ms, &zl, &obj, &pose,
                            bin + (0x06055C08u - base_addr), parts, NULL, NULL);
@@ -192,8 +192,8 @@ int main(int argc, char **argv)
 
             struct model_obj_params obj;
             memset(&obj, 0, sizeof(obj));
-            obj.scale_4 = 0x0100;
-            obj.scale_16 = 0x0100;
+            obj.radius_scale = 0x0100;
+            obj.sprite_scale = 0x0100;
 
             if (kind == 1) {
                 poly_draw_model_color(&ctx, &ms, &zl, &obj, &mr, 0);
@@ -211,7 +211,7 @@ int main(int argc, char **argv)
             c->ctrl, c->link, c->pmod, c->colr,
             c->srca, c->size, (uint16_t)c->xa, (uint16_t)c->ya,
             (uint16_t)c->xb, (uint16_t)c->yb, (uint16_t)c->xc, (uint16_t)c->yc,
-            (uint16_t)c->xd, (uint16_t)c->yd, c->grda, c->dummy
+            (uint16_t)c->xd, (uint16_t)c->yd, c->grda, c->fine_z
         };
         fwrite(words, 2, 16, fout);
     }

@@ -164,7 +164,7 @@ static void eval_path(const struct path_table *pt,
 
             int16_t kind = rd_be16s(seg + 8);
             int32_t local_pos = pos - (accum - slen);
-            int32_t frac = sh2_divu64((int16_t)((uint32_t)local_pos >> 16),
+            int32_t frac = math_div64((int16_t)((uint32_t)local_pos >> 16),
                                       (uint32_t)local_pos << 16, slen);
 
             if (kind >= 0) {
@@ -184,26 +184,26 @@ static void eval_path(const struct path_table *pt,
                     }
                     yaw = (int16_t)((uint16_t)cur_yaw + (uint16_t)diff);
                 }
-                out->x = x0 + sh2_fxmul(frac, x1 - x0);
-                out->z = z0 + sh2_fxmul(frac, z1 - z0);
+                out->x = x0 + math_fxmul(frac, x1 - x0);
+                out->z = z0 + math_fxmul(frac, z1 - z0);
                 out->yaw = yaw;
                 return;
             } else {
                 /* Arc */
                 int32_t ang_start = rd_be32s(seg + 10);
                 int32_t ang_span = rd_be32s(seg + 14);
-                int32_t ang = ang_start + sh2_fxmul(frac, ang_span);
+                int32_t ang = ang_start + math_fxmul(frac, ang_span);
                 int16_t yaw = (int16_t)ang;
                 if (ang_span < 0) {
                     yaw = (int16_t)((uint16_t)yaw + 0x8000u);
                 }
                 int32_t s, cs;
-                sh2_sincos_fx((int16_t)ang, &s, &cs);
+                math_sincos_fx((int16_t)ang, &s, &cs);
                 int32_t radius = (int32_t)rd_be16s(seg + 0) << 16;
                 int32_t ox = (int32_t)rd_be16s(seg + 2) << 16;
                 int32_t oz = (int32_t)rd_be16s(seg + 4) << 16;
-                out->x = x0 + ox + sh2_fxmul(radius, s);
-                out->z = z0 + oz + sh2_fxmul(radius, cs);
+                out->x = x0 + ox + math_fxmul(radius, s);
+                out->z = z0 + oz + math_fxmul(radius, cs);
                 out->yaw = yaw;
                 return;
             }
@@ -250,7 +250,7 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
     }
 
     int32_t s, c;
-    sh2_sincos_14(pf->pitch_ang, &s, &c);
+    math_sincos(pf->pitch_ang, &s, &c);
     int32_t neg_c = -c;
     int32_t grav = (int16_t)((uint32_t)((int32_t)(int16_t)neg_c * 0x1000) >> 16);
     if (pf->thrust != 0) {
@@ -260,21 +260,21 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
         }
     }
 
-    sh2_sincos_fx(pf->pitch_ang, &s, &c);
-    int32_t vx = sh2_fxmul(pf->thrust, -s);
-    int32_t vy = sh2_fxmul(pf->thrust, -c);
+    math_sincos_fx(pf->pitch_ang, &s, &c);
+    int32_t vx = math_fxmul(pf->thrust, -s);
+    int32_t vy = math_fxmul(pf->thrust, -c);
 
     int16_t abs_ang = (pf->pitch_ang < 0) ? (int16_t)(-pf->pitch_ang) : pf->pitch_ang;
-    sh2_sincos_14((int16_t)(abs_ang << 1), &s, &c);
-    int32_t drag = sh2_fxmul((int32_t)0xFFFFF800u, s);
+    math_sincos((int16_t)(abs_ang << 1), &s, &c);
+    int32_t drag = math_fxmul((int32_t)0xFFFFF800u, s);
     pf->inertia += drag;
     if (pf->inertia < 0) {
         pf->inertia = 0;
     }
 
-    sh2_sincos_fx(pf->inertia_ang, &s, &c);
-    vx += sh2_fxmul(pf->inertia, -s);
-    vy += sh2_fxmul(pf->inertia, -c);
+    math_sincos_fx(pf->inertia_ang, &s, &c);
+    vx += math_fxmul(pf->inertia, -s);
+    vy += math_fxmul(pf->inertia, -c);
     vy += pf->grav_y;
 
     vx += pf->push_vx;
@@ -297,7 +297,7 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
             inertia += step;
         }
     }
-    int32_t damp = sh2_fxmul(inertia, inertia) >> 9;
+    int32_t damp = math_fxmul(inertia, inertia) >> 9;
     if (inertia >= 0) {
         inertia -= damp;
         inertia -= 0x0100;

@@ -167,16 +167,16 @@ static void draw_model(struct model_render_ctx *ctx,
         }
 
         int32_t z_masked = vz & (int32_t)0xFFFFFFF0u;
-        int32_t inv_z = sh2_divu64((int32_t)ctx->focal, 0u, z_masked);
+        int32_t inv_z = math_div64((int32_t)ctx->focal, 0u, z_masked);
 
-        int32_t sx = sh2_dmuls_hi(inv_z, vx);
+        int32_t sx = math_mul_hi(inv_z, vx);
         int32_t inv_z_y = inv_z;
         if (ctx->aspect_mode == 0) {
             inv_z_y = inv_z - (inv_z >> 3);
         } else if (ctx->aspect_mode == 1) {
             inv_z_y = inv_z + (inv_z >> 3);
         }
-        int32_t sy = sh2_dmuls_hi(inv_z_y, vy);
+        int32_t sy = math_mul_hi(inv_z_y, vy);
 
         /* Outcode: 8 right, 4 left, 2 below, 1 above; 15 past far_clip_obj.
          * The X tests overwrite the outcode rather than OR into it, so an
@@ -368,11 +368,11 @@ static void draw_model(struct model_render_ctx *ctx,
         memset(&cmd, 0, sizeof(cmd));
 
         if (v0 < 0) {
-            /* Sprite polygon: the texture size scaled by obj->scale_16 and
+            /* Sprite polygon: the texture size scaled by obj->sprite_scale and
              * perspective. */
-            int32_t focal_scale = sh2_dmuls_hi((int32_t)obj->scale_16 << 8,
+            int32_t focal_scale = math_mul_hi((int32_t)obj->sprite_scale << 8,
                                                (int32_t)ctx->focal << 16);
-            int32_t inv_z = sh2_divu64(focal_scale, 0u, z);
+            int32_t inv_z = math_div64(focal_scale, 0u, z);
 
             int16_t v1 = (int16_t)be16(poly + 2);
             cmd.xa = vert(v1)->sx;
@@ -402,8 +402,8 @@ static void draw_model(struct model_render_ctx *ctx,
             cmd.pmod = be16(attr + 4);
             cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
 
-            cmd.xb = (int16_t)sh2_dmuls_hi(inv_z, (int32_t)(tex_w << 16));
-            cmd.yb = (int16_t)sh2_dmuls_hi(inv_z, (int32_t)(tex_h << 16));
+            cmd.xb = (int16_t)math_mul_hi(inv_z, (int32_t)(tex_w << 16));
+            cmd.yb = (int16_t)math_mul_hi(inv_z, (int32_t)(tex_h << 16));
             cmd.grda = (uint16_t)(obj->gouraud_base + be16(attr + 8));
 
             vdp1_zsort_insert(zl, &cmd, z + z_bias);
@@ -498,7 +498,7 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
                            int reverse_winding)
 {
     /* Bounding-sphere cull; docs/models.md describes the obj+30 flags. */
-    int8_t cull_flags = (int8_t)(obj->flags_30 >> 8);
+    int8_t cull_flags = (int8_t)(obj->cull_flags >> 8);
     if (cull_flags < 0) {
         if ((cull_flags & 1) != (int8_t)(((int32_t)ctx->tick_count >> 1) & 1)) {
             return;
@@ -507,16 +507,16 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
         int32_t tx = m->m[0][3];
         int32_t ty = m->m[1][3];
         int32_t tz = m->m[2][3];
-        int32_t radius = sh2_fxmul((int32_t)be32(model->points),
-                                   (int32_t)obj->scale_4 << 8);
+        int32_t radius = math_fxmul((int32_t)be32(model->points),
+                                   (int32_t)obj->radius_scale << 8);
 
         int culled = 0;
         if (tz >= ctx->far_clip + radius || tz < NEAR_CLIP - radius) {
             culled = 1;
         } else {
-            int32_t half_z = sh2_fxmul(0x00008000, tz);
-            int32_t r_pad = sh2_fxmul(0x00011E39, radius);
-            int32_t x_lim = sh2_fxmul(0x00016000, half_z) + r_pad;
+            int32_t half_z = math_fxmul(0x00008000, tz);
+            int32_t r_pad = math_fxmul(0x00011E39, radius);
+            int32_t x_lim = math_fxmul(0x00016000, half_z) + r_pad;
             if (tx > x_lim || tx < -x_lim) {
                 culled = 1;
             } else {
@@ -524,7 +524,7 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
                     0x00010000, 0x0000C71C, 0x0000E000
                 };
                 uint32_t aspect = (ctx->aspect_mode < 3u) ? ctx->aspect_mode : 0u;
-                int32_t y_lim = sh2_fxmul(y_slope[aspect], half_z) + r_pad;
+                int32_t y_lim = math_fxmul(y_slope[aspect], half_z) + r_pad;
                 if (ty > y_lim || ty < -y_lim) {
                     culled = 1;
                 }
@@ -534,11 +534,11 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
             ctx->cull_parity ^= 1u;
             uint8_t hi = (uint8_t)cull_flags;
             hi = (uint8_t)((hi & 0xFEu) | 0x80u | (ctx->cull_parity & 1u));
-            obj->flags_30 = (uint16_t)(((uint16_t)hi << 8) | (obj->flags_30 & 0xFFu));
+            obj->cull_flags = (uint16_t)(((uint16_t)hi << 8) | (obj->cull_flags & 0xFFu));
             return;
         }
     } else {
-        obj->flags_30 &= 0x7FFFu;
+        obj->cull_flags &= 0x7FFFu;
     }
 
     draw_model(ctx, ms, zl, obj, model, model->points + 12, 0, reverse_winding);

@@ -93,7 +93,7 @@ static const int16_t sin_quarter_lut[1025] = {
     16383, 16383, 16383, 16383, 16384
 };
 
-static inline int16_t sh2_sin_idx(uint16_t idx)
+static inline int16_t sin_lut_get(uint16_t idx)
 {
     idx &= 4095u;
     if (idx <= 1024u) return sin_quarter_lut[idx];
@@ -103,14 +103,14 @@ static inline int16_t sh2_sin_idx(uint16_t idx)
 }
 
 /* angle: 0x10000 per turn, rounded to the table's 4096 steps */
-static inline int16_t sh2_sin(uint16_t angle)
+static inline int16_t math_sin(uint16_t angle)
 {
-    return sh2_sin_idx((uint16_t)(angle + 8u) >> 4);
+    return sin_lut_get((uint16_t)(angle + 8u) >> 4);
 }
 
-static inline int16_t sh2_cos(uint16_t angle)
+static inline int16_t math_cos(uint16_t angle)
 {
-    return sh2_sin_idx((uint16_t)(((uint16_t)(angle + 8u) >> 4) + 1024u));
+    return sin_lut_get((uint16_t)(((uint16_t)(angle + 8u) >> 4) + 1024u));
 }
 
 #endif

@@ -31,7 +31,7 @@ struct anim_pose {
     int16_t angles[ANIM_ANGLE_COUNT]; /* per bone: rz, ry, rx */
     int32_t trans_delta[3];     /* per-tick blend steps */
     int16_t angle_delta[ANIM_ANGLE_COUNT];
-    int8_t model_flag;          /* GBR_MODEL_FLAG: axes used, 0 = 45, >0 = 30, <0 = 31 */
+    int8_t axis_format;          /* GBR_MODEL_FLAG: axes used, 0 = 45, >0 = 30, <0 = 31 */
 };
 
 /* Animation fields of the player work struct (r12 in the game). */

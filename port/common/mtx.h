@@ -30,20 +30,20 @@ struct light_state {
 };
 
 /* 16.16 multiply (dmuls.l + xtrct). */
-static inline int32_t sh2_fxmul(int32_t a, int32_t b)
+static inline int32_t math_fxmul(int32_t a, int32_t b)
 {
     return (int32_t)(((int64_t)a * (int64_t)b) >> 16);
 }
 
 /* High word of the 64-bit product (dmuls.l; sts mach). */
-static inline int32_t sh2_dmuls_hi(int32_t a, int32_t b)
+static inline int32_t math_mul_hi(int32_t a, int32_t b)
 {
     return (int32_t)(((int64_t)a * (int64_t)b) >> 32);
 }
 
 /* The on-chip divider (DIVU): signed 64/32 division. On overflow or
  * division by zero it saturates instead of trapping. */
-static inline int32_t sh2_divu64(int32_t dvdnth, uint32_t dvdntl, int32_t dvsr)
+static inline int32_t math_div64(int32_t dvdnth, uint32_t dvdntl, int32_t dvsr)
 {
     int64_t num = ((int64_t)dvdnth << 32) | (int64_t)dvdntl;
     if (dvsr == 0) {
@@ -63,18 +63,18 @@ static inline int32_t sh2_divu64(int32_t dvdnth, uint32_t dvdntl, int32_t dvsr)
 }
 
 /* math_sincos: 2.14 sin/cos. Angles are 16-bit, 0x10000 = 360 degrees. */
-static inline void sh2_sincos_14(int16_t angle, int32_t *s_out, int32_t *c_out)
+static inline void math_sincos(int16_t angle, int32_t *s_out, int32_t *c_out)
 {
     uint32_t idx = ((uint16_t)(angle + 8)) >> 4;
-    *s_out = (int32_t)sh2_sin_idx(idx);
-    *c_out = (int32_t)sh2_sin_idx(idx + 1024u);
+    *s_out = (int32_t)sin_lut_get(idx);
+    *c_out = (int32_t)sin_lut_get(idx + 1024u);
 }
 
 /* math_sincos_fx: 16.16 sin/cos. */
-static inline void sh2_sincos_fx(int16_t angle, int32_t *s_out, int32_t *c_out)
+static inline void math_sincos_fx(int16_t angle, int32_t *s_out, int32_t *c_out)
 {
     int32_t s, c;
-    sh2_sincos_14(angle, &s, &c);
+    math_sincos(angle, &s, &c);
     *s_out = s << 2;
     *c_out = c << 2;
 }
@@ -100,7 +100,7 @@ void light_set_dir(struct light_state *lt, const uint16_t *ramp,
 
 /* light_shade_model: lights each vertex normal and writes the 4 corner colours
  * of every polygon to gouraud_out. Returns the number of colours written. */
-uint32_t light_shade_model_be(const struct mtx_stack *ms,
+uint32_t light_shade_model(const struct mtx_stack *ms,
                               const struct light_state *lt,
                               const uint8_t *normals_be, uint32_t num_points,
                               const uint8_t *polygons_be, uint32_t num_polygons,

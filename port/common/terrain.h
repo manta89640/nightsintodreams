@@ -63,14 +63,14 @@ struct terrain_state {
     uint8_t stage;           /* 0, 2, 4, 6, 7, 8 or 10 */
     uint16_t cmdpmod;
     uint16_t cmdsize;
-    int16_t reala_scale;     /* -1 on stage 7: patches and quads are twice the size */
-    int32_t x_half;          /* half-width of the visible strip */
+    int16_t double_size;     /* -1 on stage 7: patches and quads are twice the size */
+    int32_t view_half_width;          /* half-width of the visible strip */
     int32_t z_near;
     uint32_t list0_base;     /* SH-2 address of command list 0; CMDLINK is relative to it */
     uint32_t list1_base;
     uint16_t vdp1_left1;     /* command budget per frame */
     /* Per-stage hook state (D_060DB2EC..D_060DB560). */
-    bool hook_inited;
+    bool hooks_ready;
     int8_t alps_timer[8];
     int16_t forest_state;
     int16_t forest_delay;
@@ -80,7 +80,7 @@ struct terrain_state {
     int16_t rubber_prev_x;
     int16_t rubber_prev_amp;
     int16_t rubber_prev_z;
-    uint16_t rubber_flag;
+    uint16_t rubber_grid1;
     uint32_t rubber_patch_ptrs[10]; /* up to 9 patches, 0-terminated */
     uint32_t rubber_patch_ym[10];   /* each patch's saved y_min/y_max */
     uint32_t rubber_snap[121];      /* undeformed 11x11 (colour, height) */

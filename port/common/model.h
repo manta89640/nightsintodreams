@@ -36,10 +36,10 @@ struct model_raw {
 
 /* The object fields the model renderer uses. */
 struct model_obj_params {
-    int16_t scale_4;        /* obj+4: 8.8 bounding-radius scale */
-    int16_t scale_16;       /* obj+16: 8.8 scale of sprite polygons */
+    int16_t radius_scale;        /* obj+4: 8.8 bounding-radius scale */
+    int16_t sprite_scale;       /* obj+16: 8.8 scale of sprite polygons */
     uint16_t gouraud_base;  /* obj+28: added to each polygon's CMDGRDA */
-    uint16_t flags_30;      /* obj+30: bits 15 and 8 are cull flags */
+    uint16_t cull_flags;      /* obj+30: bits 15 and 8 are cull flags */
 };
 
 /* Renderer globals (GBR variables and screen-mode patches). */
@@ -87,7 +87,7 @@ void poly_draw_model(struct model_render_ctx *ctx,
                      int reverse_winding);
 
 /* poly_draw_model_color (0x0601F4A0): poly_draw_model plus a bounding-sphere
- * frustum cull, which updates obj->flags_30 and ctx->cull_parity. */
+ * frustum cull, which updates obj->cull_flags and ctx->cull_parity. */
 void poly_draw_model_color(struct model_render_ctx *ctx,
                            const struct mtx_stack *ms,
                            struct vdp1_zsort_list *zl,

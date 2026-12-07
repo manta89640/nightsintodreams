@@ -135,7 +135,7 @@ int anim_decode_keyframe(const uint8_t *plmot, uint32_t plmot_size,
     if (kf_off >= plmot_size) {
         return 0;
     }
-    unpack_keyframe(plmot + kf_off, pose->trans, pose->angles, &pose->model_flag);
+    unpack_keyframe(plmot + kf_off, pose->trans, pose->angles, &pose->axis_format);
     return 1;
 }
 
@@ -174,7 +174,7 @@ static void start_blend(struct anim_state *st, const uint8_t *kf, uint16_t blend
         st->pose.angles[k] = (int16_t)(st->pose.angles[k] + step);
         st->pose.angle_delta[k] = step;
     }
-    st->pose.model_flag = 0;
+    st->pose.axis_format = 0;
 }
 
 void anim_step(struct anim_state *st,
@@ -217,7 +217,7 @@ void anim_step(struct anim_state *st,
             for (k = 0; k < ANIM_ANGLE_COUNT; k++) {
                 st->pose.angles[k] = (int16_t)(st->pose.angles[k] + st->pose.angle_delta[k]);
             }
-            st->pose.model_flag = 0;
+            st->pose.axis_format = 0;
             return;
         } else {
             anim_read_dir_entry(dir_be, st->motion_cur, &ent);
@@ -281,7 +281,7 @@ void anim_step(struct anim_state *st,
 
         st->frame = (int16_t)(f + 1);
         uint32_t kf_off = (uint32_t)((int32_t)base + (int32_t)rel);
-        unpack_keyframe(plmot + kf_off, st->pose.trans, st->pose.angles, &st->pose.model_flag);
+        unpack_keyframe(plmot + kf_off, st->pose.trans, st->pose.angles, &st->pose.axis_format);
         return;
     }
 }
@@ -347,13 +347,13 @@ static void draw_bone_part(struct model_render_ctx *ctx,
     int16_t rx = pose->angles[bone_idx * 3 + 2];
     mtx_rot_z(ms, rz);
     mtx_rot_y(ms, ry);
-    if ((bone_idx == 0 && pose->model_flag <= 0) ||
-        (bone_idx > 0 && pose->model_flag == 0)) {
+    if ((bone_idx == 0 && pose->axis_format <= 0) ||
+        (bone_idx > 0 && pose->axis_format == 0)) {
         mtx_rot_x(ms, rx);
     }
 
     if (lt && gouraud_cursor && *gouraud_cursor && part->normals) {
-        uint32_t nw = light_shade_model_be(ms, lt, part->normals, part->num_points,
+        uint32_t nw = light_shade_model(ms, lt, part->normals, part->num_points,
                                            part->polygons, part->num_polygons,
                                            *gouraud_cursor);
         *gouraud_cursor += nw;

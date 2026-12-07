@@ -18,7 +18,7 @@ struct vdp1_cmd {
     int16_t xc, yc;
     int16_t xd, yd;
     uint16_t grda;
-    uint16_t dummy;     /* CMDDUMMY holds the fine sort key */
+    uint16_t fine_z;     /* CMDDUMMY holds the fine sort key */
     uint16_t z_bucket;
 };
 
@@ -26,7 +26,7 @@ struct vdp1_zsort_list {
     struct vdp1_cmd *cmds;
     uint32_t cap;
     uint32_t count;
-    int16_t vdp1_left;      /* command budget */
+    int16_t budget;      /* command budget */
     uint8_t two_player;     /* split screen: commands get user clipping (PMOD bit 10) */
     uint32_t base_slot;     /* slot of cmds[0]; list 0 starts with 3 header commands */
     /* First and last command of each bucket (-1 if empty), chained through next[]. */
@@ -38,7 +38,7 @@ struct vdp1_zsort_list {
 /* vdp1_cmdlist_begin (0x0601F068), for one list. */
 static inline void vdp1_zsort_begin(struct vdp1_zsort_list *zl,
                                     struct vdp1_cmd *cmds, int32_t *next,
-                                    uint32_t cap, int16_t vdp1_left,
+                                    uint32_t cap, int16_t budget,
                                     uint8_t two_player, uint32_t base_slot)
 {
     uint32_t i;
@@ -46,7 +46,7 @@ static inline void vdp1_zsort_begin(struct vdp1_zsort_list *zl,
     zl->next = next;
     zl->cap = cap;
     zl->count = 0;
-    zl->vdp1_left = vdp1_left;
+    zl->budget = budget;
     zl->two_player = two_player;
     zl->base_slot = base_slot;
     for (i = 0; i < VDP1_ZSORT_BUCKETS; i++) {
@@ -62,11 +62,11 @@ static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
                                     const struct vdp1_cmd *in_cmd, int32_t z)
 {
     int32_t key = z >> 3;
-    int16_t left = (int16_t)(zl->vdp1_left - 1);
+    int16_t left = (int16_t)(zl->budget - 1);
     if (left <= 0) {
         return 0;
     }
-    zl->vdp1_left = left;
+    zl->budget = left;
     if (zl->count >= zl->cap) {
         return 0;
     }
@@ -80,7 +80,7 @@ static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
 
     uint16_t bucket = (uint16_t)((uint32_t)key >> 16);
     uint16_t lo = (uint16_t)((uint32_t)key & 0xFFFFu);
-    c->dummy = lo;
+    c->fine_z = lo;
     c->z_bucket = bucket;
     c->link = 0;
     zl->next[idx] = -1;
@@ -95,13 +95,13 @@ static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
         zl->tail[bucket] = idx;
         return 1;
     }
-    if ((int32_t)lo > (int32_t)zl->cmds[h].dummy) {
+    if ((int32_t)lo > (int32_t)zl->cmds[h].fine_z) {
         zl->next[idx] = h;
         zl->head[bucket] = idx;
         return 1;
     }
     int32_t t = zl->tail[bucket];
-    if (!((int32_t)lo > (int32_t)zl->cmds[t].dummy)) {
+    if (!((int32_t)lo > (int32_t)zl->cmds[t].fine_z)) {
         zl->next[t] = idx;
         zl->tail[bucket] = idx;
         return 1;
@@ -114,7 +114,7 @@ static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
             zl->tail[bucket] = idx;
             break;
         }
-        if ((int32_t)lo > (int32_t)zl->cmds[nxt].dummy) {
+        if ((int32_t)lo > (int32_t)zl->cmds[nxt].fine_z) {
             zl->next[idx] = nxt;
             zl->next[cur] = idx;
             break;

@@ -259,7 +259,7 @@ static void cmd_anim(const char *plmot_path, const char *nights_path)
                 anim_step(&st, dir, plmot, plmot_sz, &rot_x, (int16_t)roll, 0);
                 printf("%d %d %u %d %d %d %d",
                        (int)st.motion_cur, (int)st.frame, (unsigned)st.blend_timer,
-                       (int)st.pose.model_flag,
+                       (int)st.pose.axis_format,
                        (int)st.pose.trans[0], (int)st.pose.trans[1], (int)st.pose.trans[2]);
                 for (int j = 0; j < ANIM_ANGLE_COUNT; j++) {
                     printf(" %d", (int)st.pose.angles[j]);

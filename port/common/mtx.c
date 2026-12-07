@@ -78,7 +78,7 @@ void mtx_rot_x(struct mtx_stack *ms, int16_t angle)
         return;
     }
     int32_t s, c;
-    sh2_sincos_fx(angle, &s, &c);
+    math_sincos_fx(angle, &s, &c);
     struct mtx34 *m = mtx_top(ms);
     int r;
     for (r = 0; r < 3; r++) {
@@ -95,7 +95,7 @@ void mtx_rot_y(struct mtx_stack *ms, int16_t angle)
         return;
     }
     int32_t s, c;
-    sh2_sincos_fx(angle, &s, &c);
+    math_sincos_fx(angle, &s, &c);
     struct mtx34 *m = mtx_top(ms);
     int r;
     for (r = 0; r < 3; r++) {
@@ -112,7 +112,7 @@ void mtx_rot_z(struct mtx_stack *ms, int16_t angle)
         return;
     }
     int32_t s, c;
-    sh2_sincos_fx(angle, &s, &c);
+    math_sincos_fx(angle, &s, &c);
     struct mtx34 *m = mtx_top(ms);
     int r;
     for (r = 0; r < 3; r++) {
@@ -138,9 +138,9 @@ void mtx_scale(struct mtx_stack *ms, int32_t sx, int32_t sy, int32_t sz)
     struct mtx34 *m = mtx_top(ms);
     int r;
     for (r = 0; r < 3; r++) {
-        m->m[r][0] = sh2_fxmul(m->m[r][0], sx);
-        m->m[r][1] = sh2_fxmul(m->m[r][1], sy);
-        m->m[r][2] = sh2_fxmul(m->m[r][2], sz);
+        m->m[r][0] = math_fxmul(m->m[r][0], sx);
+        m->m[r][1] = math_fxmul(m->m[r][1], sy);
+        m->m[r][2] = math_fxmul(m->m[r][2], sz);
     }
 }
 
@@ -166,22 +166,22 @@ void light_set_dir(struct light_state *lt, const uint16_t *ramp,
                    int16_t cam_yaw, int16_t cam_pitch)
 {
     if (scale != 0x00010000) {
-        lx = sh2_divu64((int16_t)((uint32_t)lx >> 16), (uint32_t)lx << 16, scale);
-        ly = sh2_divu64((int16_t)((uint32_t)ly >> 16), (uint32_t)ly << 16, scale);
-        lz = sh2_divu64((int16_t)((uint32_t)lz >> 16), (uint32_t)lz << 16, scale);
+        lx = math_div64((int16_t)((uint32_t)lx >> 16), (uint32_t)lx << 16, scale);
+        ly = math_div64((int16_t)((uint32_t)ly >> 16), (uint32_t)ly << 16, scale);
+        lz = math_div64((int16_t)((uint32_t)lz >> 16), (uint32_t)lz << 16, scale);
     }
 
     int32_t sy, cy;
-    sh2_sincos_fx(cam_yaw, &sy, &cy);
-    int32_t nx = sh2_fxmul(cy, lx) - sh2_fxmul(sy, lz);
-    int32_t nz = sh2_fxmul(cy, lz) + sh2_fxmul(sy, lx);
+    math_sincos_fx(cam_yaw, &sy, &cy);
+    int32_t nx = math_fxmul(cy, lx) - math_fxmul(sy, lz);
+    int32_t nz = math_fxmul(cy, lz) + math_fxmul(sy, lx);
     lx = nx;
     lz = nz;
 
     int32_t sp, cp;
-    sh2_sincos_fx((int16_t)(-cam_pitch), &sp, &cp);
-    int32_t ny = sh2_fxmul(cp, ly) + sh2_fxmul(sp, lz);
-    nz = sh2_fxmul(cp, lz) - sh2_fxmul(sp, ly);
+    math_sincos_fx((int16_t)(-cam_pitch), &sp, &cp);
+    int32_t ny = math_fxmul(cp, ly) + math_fxmul(sp, lz);
+    nz = math_fxmul(cp, lz) - math_fxmul(sp, ly);
     ly = ny;
     lz = nz;
 
@@ -191,7 +191,7 @@ void light_set_dir(struct light_state *lt, const uint16_t *ramp,
     lt->dir[2] = lz;
 }
 
-uint32_t light_shade_model_be(const struct mtx_stack *ms,
+uint32_t light_shade_model(const struct mtx_stack *ms,
                               const struct light_state *lt,
                               const uint8_t *normals_be, uint32_t num_points,
                               const uint8_t *polygons_be, uint32_t num_polygons,

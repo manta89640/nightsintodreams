@@ -72,8 +72,8 @@ static void geom_rotated(struct vdp1_cmd *cmd, const uint8_t *part,
     int16_t part_ang = (int16_t)(-s16(part + 10));
     int16_t obj_ang = (int16_t)(-obj_angle);
     int32_t obj_sin, obj_cos, part_sin, part_cos;
-    sh2_sincos_14(obj_ang, &obj_sin, &obj_cos);
-    sh2_sincos_fx(part_ang, &part_sin, &part_cos);
+    math_sincos(obj_ang, &obj_sin, &obj_cos);
+    math_sincos_fx(part_ang, &part_sin, &part_cos);
 
     static const uint8_t corner_ofs[4][2] = {
         { 12, 14 }, { 16, 14 }, { 16, 18 }, { 12, 18 }
@@ -92,8 +92,8 @@ static void geom_rotated(struct vdp1_cmd *cmd, const uint8_t *part,
     for (k = 0; k < 4; k++) {
         int32_t x = (int32_t)s16(part + corner_ofs[k][0]) << 16;
         int32_t y = (int32_t)s16(part + corner_ofs[k][1]) << 16;
-        int32_t rx = sh2_dmuls_hi(part_cos, x) + sh2_dmuls_hi(part_sin, y) + ox;
-        int32_t ry = sh2_dmuls_hi(part_cos, y) - sh2_dmuls_hi(part_sin, x) + oy;
+        int32_t rx = math_mul_hi(part_cos, x) + math_mul_hi(part_sin, y) + ox;
+        int32_t ry = math_mul_hi(part_cos, y) - math_mul_hi(part_sin, x) + oy;
 
         rx = (int16_t)(((uint32_t)((int32_t)scale_x * (int32_t)(int16_t)rx)) >> 8);
         ry = (int16_t)(((uint32_t)((int32_t)scale_x * (int32_t)(int16_t)ry)) >> 8);
@@ -228,11 +228,11 @@ static void draw_billboard(struct sprite_ctx *sctx,
     if (tz >= mctx->far_clip || tz < 0x00200000) {
         culled = 1;
     } else {
-        int32_t x_lim = (sh2_dmuls_hi(0x58000000, tz) * 2) + 0x00800000;
+        int32_t x_lim = (math_mul_hi(0x58000000, tz) * 2) + 0x00800000;
         if (tx > x_lim || tx < -x_lim) {
             culled = 1;
         } else {
-            int32_t y_lim = sh2_dmuls_hi(0x7FFFFFFF, tz) + 0x00800000;
+            int32_t y_lim = math_mul_hi(0x7FFFFFFF, tz) + 0x00800000;
             if (ty > y_lim || ty < -y_lim) {
                 culled = 1;
             }
@@ -249,15 +249,15 @@ static void draw_billboard(struct sprite_ctx *sctx,
 
     obj->flags &= 0x7FFFu;
 
-    int32_t inv_z = sh2_divu64((int32_t)mctx->focal, 0u, tz);
-    int32_t sx = sh2_dmuls_hi(inv_z, tx);
+    int32_t inv_z = math_div64((int32_t)mctx->focal, 0u, tz);
+    int32_t sx = math_mul_hi(inv_z, tx);
     int32_t inv_z_y = inv_z;
     if (mctx->aspect_mode == 0) {
         inv_z_y = inv_z - (inv_z >> 3);
     } else if (mctx->aspect_mode == 1) {
         inv_z_y = inv_z + (inv_z >> 3);
     }
-    int32_t sy = sh2_dmuls_hi(inv_z_y, ty);
+    int32_t sy = math_mul_hi(inv_z_y, ty);
 
     /* Perspective scale as 8.8, applied to the 8.8 base scale. */
     int16_t persp = (int16_t)((uint32_t)inv_z >> 8);

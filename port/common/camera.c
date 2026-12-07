@@ -29,7 +29,7 @@ int16_t math_atan2(int32_t x, int32_t y)
         oct |= 4u;
     }
 
-    int32_t q = sh2_divu64((int16_t)((uint32_t)y >> 16), (uint32_t)y << 16, x);
+    int32_t q = math_div64((int16_t)((uint32_t)y >> 16), (uint32_t)y << 16, x);
     uint32_t idx = ((uint32_t)q >> 4) & 0xFFFFu;
     if (idx > 4096u) {
         idx = 4096u;
@@ -115,7 +115,7 @@ void cam_init(struct cam_state *cs, uint8_t stage, uint8_t two_player)
     cs->y_smooth_flag = (stage < 16u) ? stage_y_smooth[stage] : 0u;
     cs->focal = 0x0100;
     int32_t s, c;
-    sh2_sincos_14(0, &s, &c);
+    math_sincos(0, &s, &c);
     cs->sin_yaw = (int16_t)s;
     cs->cos_yaw = (int16_t)c;
     cs->sin_pitch = (int16_t)s;
@@ -141,9 +141,9 @@ int32_t cam_eval_height_curve(const uint8_t *curve_be, int32_t course_pos)
             int32_t y0_fx = y0 << 16;
             int32_t dy = (y1 << 16) - y0_fx;
             int32_t local = course_pos - (accum - slen);
-            int32_t frac = sh2_divu64((int16_t)((uint32_t)local >> 16),
+            int32_t frac = math_div64((int16_t)((uint32_t)local >> 16),
                                       (uint32_t)local << 16, slen);
-            return y0_fx + sh2_fxmul(frac, dy);
+            return y0_fx + math_fxmul(frac, dy);
         }
         y0 = (int32_t)rd_be16s(curve_be);
         curve_be += 2;
@@ -254,13 +254,13 @@ void cam_update_chase(struct cam_state *cs,
     math_angle_step_toward(&cs->pitch, desired_pitch, 0x0200);
 
     int32_t sp, cp;
-    sh2_sincos_14(cs->pitch, &sp, &cp);
+    math_sincos(cs->pitch, &sp, &cp);
     cs->sin_pitch = (int16_t)sp;
     cs->cos_pitch = (int16_t)cp;
 
     uint32_t aspect = (cs->aspect_mode < 3u) ? cs->aspect_mode : 0u;
-    int32_t dist_scaled = sh2_fxmul(aspect_dist_scale[aspect], (int32_t)cs->dist << 8);
-    int32_t py_ofs = sh2_fxmul(dist_scaled, sp << 10);
+    int32_t dist_scaled = math_fxmul(aspect_dist_scale[aspect], (int32_t)cs->dist << 8);
+    int32_t py_ofs = math_fxmul(dist_scaled, sp << 10);
     int32_t pz_ofs = cp << 10;
     cs->y = cs->smoothed_y - py_ofs + cs->y_offset;
     int32_t back_z = aim_z - pz_ofs;
@@ -282,7 +282,7 @@ void cam_update_chase(struct cam_state *cs,
     cs->yaw = (int16_t)((uint16_t)cs->yaw + (uint16_t)ydiff);
 
     int32_t sin_y, cos_y;
-    sh2_sincos_14(cs->yaw, &sin_y, &cos_y);
+    math_sincos(cs->yaw, &sin_y, &cos_y);
     cs->sin_yaw = (int16_t)sin_y;
     cs->cos_yaw = (int16_t)cos_y;
 
@@ -290,8 +290,8 @@ void cam_update_chase(struct cam_state *cs,
     int16_t dz_int = (int16_t)((uint32_t)(back_z - aim_z) >> 16);
     int32_t rx = (-((int32_t)(int16_t)sin_y * (int32_t)dz_int)) << 2;
     int32_t rz = (((int32_t)(int16_t)cos_y * (int32_t)dz_int)) << 2;
-    rx = sh2_fxmul(dist_scaled, rx);
-    rz = sh2_fxmul(dist_scaled, rz);
+    rx = math_fxmul(dist_scaled, rx);
+    rz = math_fxmul(dist_scaled, rz);
     cs->x = aim_x - rx;
     cs->z = aim_z + rz;
 
