@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Render a stage's music with the port's sound player (port/common/snd.c) to WAV.
 
-    python3 tools/snd_render.py FORE [song] [--seconds 60]     # build/sound/FORE_00.wav
-    python3 tools/snd_render.py FORE --list                    # the songs in FORESEQ
-    python3 tools/snd_render.py ALPS 0 --stems                 # one WAV per channel/instrument
+    python3 tools/snd_render.py ALPS [--seconds 120]       # the song, as the game plays it
+    python3 tools/snd_render.py ALPS --variant 2           # with another variant of every part
+    python3 tools/snd_render.py ALPS --variant 0,3,1,0,2,2,1   # or a variant for each part
+    python3 tools/snd_render.py ALPS 5                     # one sequence of ALPSSEQ, looped alone
+    python3 tools/snd_render.py ALPS --list                # the sequences: part and variant
+    python3 tools/snd_render.py ALPS --stems               # one WAV per channel/instrument
+    python3 tools/snd_render.py ALPS --dry                 # without the effect DSP (reverb)
+    python3 tools/snd_render.py ALPS --reference           # by the real driver instead (make snd-ref)
 
 Stage names are the file stems: ALPS, FORE, MAG, RUBB, SEA, SNOW. The music's tone
-bank is in <stem>SND, its songs in <stem>SEQ: after a copy of the area map, one
-sequence bank per song variant.
+bank is in <stem>SND, its sequences in <stem>SEQ: a song is a playlist of parts, and
+every part has four variants, which the game draws between as the stage's mood
+changes (docs/sound.md).
 """
 import argparse
 import struct
@@ -17,13 +23,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PRS = ROOT / "extracted" / "usa" / "prs"
+DRIVER = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
 OUT = ROOT / "build" / "sound"
 EXE = ROOT / "build" / "host" / "snd_render"
+REF = ROOT / "build" / "snd_ref" / "snd_ref"
 SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c"]
+
+# Per stage, from the game: the playlist it writes to sound RAM 0x7C0 before starting
+# sequence 0 (func_06032608 and the functions after it), and which of a part's four
+# sequences each variant number selects (snd_variant_order_table).
+STAGES = {
+    "ALPS": ([0, 1, 2, 3, 4, 5, 6, 0x80, 0, 0xFF], [0, 3, 1, 2]),
+    "SNOW": ([0, 1, 2, 3, 4, 5, 0x80, 0, 0xFF], [0, 1, 3, 2]),
+    "FORE": ([0, 1, 2, 3, 4, 0x80, 0, 0xFF], [0, 1, 2, 3]),
+    "SEA": ([0, 1, 2, 3, 4, 5, 0x80, 1, 0xFF], [0, 2, 1, 3]),
+    "RUBB": ([0, 1, 2, 3, 4, 5, 0x80, 0, 0xFF], [0, 1, 3, 2]),
+    "MAG": ([0, 1, 2, 3, 4, 5, 0x80, 0, 0xFF], [0, 3, 2, 1]),
+}
+LOOP_ONE = [0, 0x80, 0, 0xFF]
 
 
 def seq_banks(data: bytes) -> list[int]:
-    """Offsets of the one-song sequence banks after the area map."""
+    """Offsets of the one-song sequence banks after the area map: four per part."""
     found = []
     for o in range(0x1000, len(data) - 16, 2):
         if struct.unpack_from(">H", data, o)[0] != 1 or struct.unpack_from(">I", data, o + 2)[0] != 6:
@@ -35,7 +56,7 @@ def seq_banks(data: bytes) -> list[int]:
 
 
 def song_programs(data: bytes, bank: int) -> dict[int, set[int]]:
-    """Channel -> the programs its notes use, from a walk of the song's track."""
+    """Channel -> the programs its notes use, from a walk of the sequence's track."""
     base = bank + 6
     track = base + struct.unpack_from(">H", data, base + 4)[0]
     p, prog, used = track, [0] * 16, {}
@@ -62,6 +83,20 @@ def song_programs(data: bytes, bank: int) -> dict[int, set[int]]:
     return used
 
 
+def song(stage: str, banks: list[int], one: int | None, variants: list[int]) -> tuple[list[int], list[int], str]:
+    """The playlist, the sequence bank of each part, and a name for the output."""
+    if one is not None:
+        return LOOP_ONE, [banks[one]], f"{stage}_{one:02}"
+    playlist, order = STAGES[stage]
+    nparts = len(banks) // 4
+    if len(variants) == 1:
+        variants = variants * nparts
+    if len(variants) != nparts or not all(0 <= v < 4 for v in variants):
+        raise ValueError(f"{stage} has {nparts} parts, each with variants 0-3")
+    parts = [banks[part * 4 + order[v]] for part, v in enumerate(variants)]
+    return playlist, parts, stage if not any(variants) else f"{stage}_v{''.join(map(str, variants))}"
+
+
 def build() -> None:
     headers = list((ROOT / "port" / "common").glob("*.h"))
     if EXE.exists() and all(EXE.stat().st_mtime > p.stat().st_mtime for p in SOURCES + headers):
@@ -71,42 +106,90 @@ def build() -> None:
                     *map(str, SOURCES), "-lm", "-o", str(EXE)], check=True)
 
 
+def render(stage: str, playlist: list[int], parts: list[int], out: Path, seconds: float, *extra: str,
+           quiet: bool = False) -> int:
+    build()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([str(EXE), str(PRS / f"{stage}SND.BIN"), str(PRS / f"{stage}SEQ.BIN"), str(DRIVER),
+                           str(out), str(seconds), ",".join(map(str, playlist)), *map(hex, parts), *extra],
+                          stdout=subprocess.DEVNULL if quiet else None).returncode
+
+
+def render_reference(stage: str, playlist: list[int], parts: list[int], out: Path, seconds: float,
+                     channel: int | None, dry: bool) -> int:
+    """The same through tools/snd_ref: SDDRVS.TSK on an emulated 68000 and SCSP, at the Saturn's speed."""
+    if not REF.exists():
+        print("snd_render: build the reference first: make snd-ref", file=sys.stderr)
+        return 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(REF), str(DRIVER), str(PRS / f"{stage}SND.BIN")]
+    for off in parts:
+        cmd += ["--seq", f"{PRS / (stage + 'SEQ.BIN')}:{off}"]
+    cmd += ["--chain", ",".join(map(str, playlist)), "--seconds", str(seconds), "--wav", str(out)]
+    cmd += ["--solo", str(channel)] if channel is not None else []
+    cmd += ["--dry"] if dry else []
+    code = subprocess.run(cmd).returncode
+    if code == 0:
+        print(out)
+    return code
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("stage")
-    ap.add_argument("song", nargs="?", type=int, default=0)
-    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("stage", choices=sorted(STAGES))
+    ap.add_argument("sequence", nargs="?", type=int, help="play only this sequence of the SEQ file, looped")
+    ap.add_argument("--variant", default="0", help="variant (0-3) of every part, or one per part: 0,3,1,...")
+    ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--channel", type=int, help="render only this MIDI-style channel (0-15)")
+    ap.add_argument("--channel", type=int, help="render only this channel (0-15)")
     ap.add_argument("--stems", action="store_true",
                     help="one WAV per channel with notes, named after its instrument (program)")
+    ap.add_argument("--dry", action="store_true", help="leave out the effect DSP")
+    ap.add_argument("--reference", action="store_true",
+                    help="render with the real driver on the reference (tools/snd_ref) instead of the port's player")
     a = ap.parse_args()
 
     snd, seq = PRS / f"{a.stage}SND.BIN", PRS / f"{a.stage}SEQ.BIN"
     if not snd.exists() or not seq.exists():
         print(f"snd_render: need {snd.name} and {seq.name} in {PRS}", file=sys.stderr)
         return 2
-    banks = seq_banks(seq.read_bytes())
+    data = seq.read_bytes()
+    banks = seq_banks(data)
     if a.list:
+        order = STAGES[a.stage][1]
         for i, o in enumerate(banks):
-            print(f"{i:2}  0x{o:05X}")
+            print(f"{i:2}  0x{o:05X}  part {i // 4}, variant {order.index(i % 4)}")
         return 0
-    if not 0 <= a.song < len(banks):
-        print(f"snd_render: {seq.name} has songs 0-{len(banks) - 1}", file=sys.stderr)
+    if a.sequence is not None and not 0 <= a.sequence < len(banks):
+        print(f"snd_render: {seq.name} has sequences 0-{len(banks) - 1}", file=sys.stderr)
         return 2
-    build()
-    OUT.mkdir(parents=True, exist_ok=True)
-    driver = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
+    try:
+        playlist, parts, name = song(a.stage, banks, a.sequence, [int(v) for v in a.variant.split(",")])
+    except ValueError as e:
+        print(f"snd_render: {e}", file=sys.stderr)
+        return 2
+    extra = ["--dry"] if a.dry else []
+    if a.dry:
+        name += "_dry"
+    if a.reference:
+        if a.stems:
+            print("snd_render: --reference renders the mix or one --channel", file=sys.stderr)
+            return 2
+        name += "_ref" if a.channel is None else f"_ref_ch{a.channel:02}"
+        return render_reference(a.stage, playlist, parts, OUT / f"{name}.wav", a.seconds, a.channel, a.dry)
     if a.stems:
-        for ch, progs in sorted(song_programs(seq.read_bytes(), banks[a.song]).items()):
-            name = "+".join(f"prog{p:02}" for p in sorted(progs))
-            out = OUT / f"{a.stage}_{a.song:02}_ch{ch:02}_{name}.wav"
-            subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
-                            str(out), str(driver), hex(1 << ch)], check=True)
+        used: dict[int, set[int]] = {}
+        for bank in parts:
+            for ch, progs in song_programs(data, bank).items():
+                used.setdefault(ch, set()).update(progs)
+        for ch, progs in sorted(used.items()):
+            stem = "+".join(f"prog{p:02}" for p in sorted(progs))
+            render(a.stage, playlist, parts, OUT / f"{name}_ch{ch:02}_{stem}.wav", a.seconds, "--channel", str(ch), *extra)
         return 0
-    out = OUT / (f"{a.stage}_{a.song:02}.wav" if a.channel is None else f"{a.stage}_{a.song:02}_ch{a.channel:02}.wav")
-    return subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
-                           str(out), str(driver)] + ([hex(1 << a.channel)] if a.channel is not None else [])).returncode
+    if a.channel is not None:
+        return render(a.stage, playlist, parts, OUT / f"{name}_ch{a.channel:02}.wav", a.seconds,
+                      "--channel", str(a.channel), *extra)
+    return render(a.stage, playlist, parts, OUT / f"{name}.wav", a.seconds, *extra)
 
 
 if __name__ == "__main__":
