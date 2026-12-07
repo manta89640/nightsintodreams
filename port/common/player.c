@@ -232,6 +232,91 @@ void path_place_obj(const struct path_table *pt, struct obj_node *obj)
     obj->b.rot_y = s.yaw;
 }
 
+/* func_06018D64: shortest signed course distance from (c1, p1) to (c2, p2). */
+int32_t path_dist(const struct path_table *pt, int8_t c1, int32_t p1,
+                  int8_t c2, int32_t p2)
+{
+    const uint8_t *list_base = prg_ptr(pt, pt->course_list_addr);
+    if (!list_base) {
+        return p2 - p1;
+    }
+
+    /* Forward search */
+    int32_t fwd;
+    if (c1 == c2 && p2 >= p1) {
+        fwd = p2 - p1;
+    } else {
+        uint32_t visited = 0;
+        uint8_t c = (uint8_t)c1;
+        const uint8_t *desc = list_base + (uint32_t)c * 16u;
+        fwd = rd_be32s(desc + 4) - p1;
+        for (;;) {
+            int8_t bflag = (int8_t)desc[11];
+            uint8_t next;
+            if (bflag >= 0 && (pt->branch_flags & (1u << (unsigned)bflag)) != 0u) {
+                next = desc[13];
+            } else {
+                next = desc[12];
+            }
+            uint32_t bit = 1u << (next & 31u);
+            if (visited & bit) {
+                fwd = 0x7FFFFFFF;
+                break;
+            }
+            visited |= bit;
+            if ((int8_t)next == c2) {
+                fwd += p2;
+                break;
+            }
+            desc = list_base + (uint32_t)next * 16u;
+            fwd += rd_be32s(desc + 4);
+            if (fwd >= 0x04000000) {
+                fwd = 0x7FFFFFFF;
+                break;
+            }
+        }
+    }
+
+    /* Backward search */
+    int32_t bwd;
+    if (c1 == c2 && p1 >= p2) {
+        bwd = p1 - p2;
+    } else {
+        uint32_t visited = 0;
+        uint8_t c = (uint8_t)c1;
+        const uint8_t *desc = list_base + (uint32_t)c * 16u;
+        bwd = p1;
+        for (;;) {
+            int8_t bflag = (int8_t)desc[8];
+            uint8_t prev;
+            if (bflag >= 0 && (pt->branch_flags & (1u << (unsigned)bflag)) != 0u) {
+                prev = desc[10];
+            } else {
+                prev = desc[9];
+            }
+            uint32_t bit = 1u << (prev & 31u);
+            if (visited & bit) {
+                bwd = 0x7FFFFFFF;
+                break;
+            }
+            visited |= bit;
+            desc = list_base + (uint32_t)prev * 16u;
+            int32_t clen = rd_be32s(desc + 4);
+            if ((int8_t)prev == c2) {
+                bwd += clen - p2;
+                break;
+            }
+            bwd += clen;
+            if (bwd >= 0x04000000) {
+                bwd = 0x7FFFFFFF;
+                break;
+            }
+        }
+    }
+
+    return (bwd < fwd) ? -bwd : fwd;
+}
+
 /* func_06024612 */
 void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
 {

@@ -125,6 +125,10 @@ void path_eval(const struct path_table *pt, int8_t course, int32_t course_pos,
  * (0x06018E8C). */
 void path_place_obj(const struct path_table *pt, struct obj_node *obj);
 
+/* Shortest signed course distance from (c1, p1) to (c2, p2) (func_06018D64). */
+int32_t path_dist(const struct path_table *pt, int8_t c1, int32_t p1,
+                  int8_t c2, int32_t p2);
+
 /* Sets obj->b.vx (speed along the course) and vy from thrust, drift, gravity
  * and any push (func_06024612). */
 void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj);

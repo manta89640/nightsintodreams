@@ -744,6 +744,316 @@ static void static_solid_init_handler(struct obj_sys *sys, struct obj_node *obj,
     obj->handler_id = 0x0603D014u;
 }
 
+/* Mark a spawned object's placement slot permanently collected (-2) and free it. */
+static void stage_collect_free(struct stage_play *sp, struct obj_sys *sys,
+                               struct obj_node *obj)
+{
+    if (obj->b.work0[1] == 0u && obj->spawn_slot != 0u &&
+        obj->spawn_slot <= sp->spawn.count) {
+        sp->spawn.slots[obj->spawn_slot - 1u].state = -2;
+    }
+    obj_free(sys, obj);
+}
+
+/* func_06042D30: attracted blue chip or yellow star flying into the player. */
+static void item_fly_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (sp->gs.draw_pass != 0u) {
+        return;
+    }
+    int16_t phase = (int16_t)(((uint16_t)obj->b.work0[0] << 8) | obj->b.work0[1]);
+    if (phase > 0x4000) {
+        if (obj->b.work0[4] == 0u) {
+            if (sp->chips_held < 99u) sp->chips_held++;
+        } else {
+            if (sp->stars_held < 255u) sp->stars_held++;
+        }
+        obj_free(sys, obj);
+        return;
+    }
+    int16_t step = (int16_t)(((uint16_t)obj->b.work0[2] << 8) | obj->b.work0[3]);
+    phase = (int16_t)(phase + step);
+    obj->b.work0[0] = (uint8_t)((uint16_t)phase >> 8);
+    obj->b.work0[1] = (uint8_t)phase;
+}
+
+/* func_060429E0: spawn an attracted item (is_star: 0 = blue chip, 1 = yellow star). */
+static void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, uint8_t is_star)
+{
+    int failed = 0;
+    struct obj_node *n = obj_alloc(sys, OBJ_LIST_EFFECT, &failed);
+    if (failed) {
+        return;
+    }
+    n->handler = item_fly_handler;
+    n->handler_id = is_star ? 0x06042CC8u : 0x06042A90u;
+    sp->rng = sp->rng * 0x41C64E6Du + 0x3039u;
+    sp->rng = sp->rng * 0x41C64E6Du + 0x3039u;
+    sp->rng = sp->rng * 0x41C64E6Du + 0x3039u;
+    int16_t step = (int16_t)((sp->rng & 0x01FFu) + 0x01FFu);
+    n->b.work0[0] = 0;
+    n->b.work0[1] = 0;
+    n->b.work0[2] = (uint8_t)((uint16_t)step >> 8);
+    n->b.work0[3] = (uint8_t)step;
+    n->b.work0[4] = is_star;
+}
+
+/* D_06042868 / func_06042880: Blue Chip stage object. */
+static void blue_chip_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    if (sp->pl_obj->b.work0[7] != 0u) {
+        if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00400000) >= 0) {
+            item_spawn_fly(sp, sys, 0u);
+            stage_collect_free(sp, sys, obj);
+            return;
+        }
+        return;
+    }
+    if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00200000) >= 0) {
+        if (sp->chips_held < 99u) {
+            sp->chips_held++;
+        }
+        stage_collect_free(sp, sys, obj);
+    }
+}
+
+/* D_06042850: Blue Chip init. */
+static void blue_chip_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.work0[1] = 0;
+    obj->handler = blue_chip_handler;
+    obj->handler_id = 0x06042868u;
+}
+
+/* func_06042B70 / func_06042B88: Yellow Star stage object. */
+static void yellow_star_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    if (sp->pl_obj->b.work0[7] != 0u) {
+        if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00400000) >= 0) {
+            item_spawn_fly(sp, sys, 1u);
+            stage_collect_free(sp, sys, obj);
+            return;
+        }
+        return;
+    }
+    if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00200000) >= 0) {
+        if (sp->stars_held < 255u) {
+            sp->stars_held++;
+        }
+        stage_collect_free(sp, sys, obj);
+    }
+}
+
+/* func_06042B50: Yellow Star init. */
+static void yellow_star_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.work0[1] = 0;
+    obj->handler = yellow_star_handler;
+    obj->handler_id = 0x06042B70u;
+}
+
+/* func_06017400: 2D XZ sphere check against player_obj. */
+static int stage_obj_near_player_2d(const struct stage_play *sp,
+                                    int32_t ox, int32_t oz, int32_t rad)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t r2 = (int32_t)(((int64_t)rad * rad) >> 32);
+    int32_t dx = pl->b.x - ox;
+    int32_t d2 = (int32_t)(((int64_t)dx * dx) >> 32);
+    if (d2 >= r2) return -1;
+    int32_t dz = pl->b.z - oz;
+    d2 += (int32_t)(((int64_t)dz * dz) >> 32);
+    if (d2 >= r2) return -1;
+    return 0;
+}
+
+/* func_06031DE0: step v toward target by step. */
+static int32_t step_toward(int32_t v, int32_t target, int32_t step)
+{
+    if (v > target) {
+        v -= step;
+        return (v <= target) ? target : v;
+    }
+    v += step;
+    return (v >= target) ? target : v;
+}
+
+/* func_060267F8: lock player into Ideya Capture impact pose. */
+static void player_capture_lock(struct stage_play *sp)
+{
+    struct obj_node *pl = sp->pl_obj;
+    pl->b.work64 = (int32_t)(((uint32_t)pl->b.work64 & 0x00FFFFFFu) | (0xB4u << 24));
+    pl->b.rot_z = 0;
+    pl->b.vy = 0;
+    sp->pl.thrust = 0;
+    sp->pl.flags |= (PLAYER_MOVE_LOCK | PLAYER_INPUT_LOCK);
+    sp->pl.held = 0;
+    sp->pl.trig = 0;
+    if (pl->b.work0[6] == 1u || pl->b.work0[6] == 2u) {
+        sp->pl.anim.motion_req = 75;
+        sp->pl.motion_wait = 0x0083;
+        sp->pl.action = 1;
+        return;
+    }
+    sp->pl.trigger_pose = 0;
+    sp->pl.hit_cooldown = 0;
+    sp->pl.steer_lock = 0;
+    sp->pl.mode = PLAYER_MODE_FLIGHT;
+    sp->pl.anim.motion_req = 72;
+    sp->pl.motion_wait = 54;
+}
+
+static void capture0_idle_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+
+/* func_0603F714: Ideya Capture #0 exploding after chips_needed hits 0. */
+static void capture0_break_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int32_t fl, cl;
+    ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &cl, &fl);
+    obj->b.vy += 0x00003000;
+    obj->b.y += obj->b.vy;
+    if (obj->b.y >= fl) {
+        obj->b.y = fl;
+        obj->b.vy = (-obj->b.vy) >> 1;
+    }
+    int16_t t = (int16_t)(((uint16_t)obj->b.work0[8] << 8) | obj->b.work0[9]);
+    t--;
+    if (t < 0) {
+        sp->cam.ctrl_flags &= ~1u;
+        if (sp->pl_obj->b.work0[6] == 0u) {
+            sp->cam_dist_ease = 1;
+        }
+        sp->nightmaren.mgr_mask = 2u;
+        sp->nightmaren.mgr_cmd = 6;
+        obj_free(sys, obj);
+        return;
+    }
+    obj->b.work0[8] = (uint8_t)((uint16_t)t >> 8);
+    obj->b.work0[9] = (uint8_t)t;
+}
+
+/* func_0603F5CC: Ideya Capture #0 absorbing NiGHTS' blue chips. */
+static void capture0_absorb_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    int16_t t = (int16_t)(((uint16_t)obj->b.work0[8] << 8) | obj->b.work0[9]);
+    t--;
+    int extra_nudge = 0;
+    if (t < 0) {
+        /* In func_0603F5CC, setting handler = func_0603F238 clobbers r0 with
+         * 0x0603F238 (>= 0x0070), so the t >= 0x70 nudge runs once more. */
+        sp->cam.ctrl_flags &= ~1u;
+        obj->handler = capture0_idle_handler;
+        obj->handler_id = 0x0603F238u;
+        extra_nudge = 1;
+    }
+    obj->b.work0[8] = (uint8_t)((uint16_t)t >> 8);
+    obj->b.work0[9] = (uint8_t)t;
+    if (t >= 0x0070 || extra_nudge) {
+        struct obj_node *pl = sp->pl_obj;
+        pl->b.course_pos += obj->b.vx;
+        pl->b.x += obj->b.vx;
+        pl->b.y += obj->b.vy;
+        pl->b.z += obj->b.vz;
+    }
+    if (t == 108) {
+        int32_t rem = sp->chips_needed - (int32_t)sp->chips_held;
+        if (rem <= 0) {
+            sp->chips_held = (uint8_t)(-rem);
+            sp->chips_needed = 0;
+            sp->dualized = 1;
+            obj->b.vy = (int32_t)0xFFFC0000;
+            obj->b.work0[8] = 0;
+            obj->b.work0[9] = 0x6Cu;
+            obj->handler = capture0_break_handler;
+            obj->handler_id = 0x0603F714u;
+            return;
+        }
+        sp->chips_held = 0;
+        sp->chips_needed = rem;
+    }
+}
+
+/* func_0603F238: Ideya Capture #0 active and waiting for blue chips. */
+static void capture0_idle_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (sp->dualized == 1) {
+        obj_free(sys, obj);
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    sp->nightmaren.target_x = obj->b.x;
+    sp->nightmaren.target_y = obj->b.y - 0x00500000;
+    sp->nightmaren.target_z = obj->b.z;
+
+    if (pl->b.work0[6] != 0u) {
+        int32_t cl, fl;
+        ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &cl, &fl);
+        obj->b.y = step_toward(obj->b.y, fl + (int32_t)0xFFD00000, 0x00038000);
+    } else if (obj->b.work64 < 0) {
+        obj->b.y = step_toward(obj->b.y, -obj->b.work64, 0x00038000);
+    } else if (stage_obj_near_player_2d(sp, obj->b.x, obj->b.z, 0x01000000) < 0) {
+        int32_t cl, fl;
+        ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &cl, &fl);
+        int32_t lo = cl + 0x01100000;
+        int32_t hi = fl - 0x00300000;
+        int32_t ty = pl->b.y + 0x00C40000;
+        if (ty < lo) ty = lo;
+        if (ty >= hi) ty = hi;
+        obj->b.y = step_toward(obj->b.y, ty, 0x00038000);
+    }
+
+    if (((uint32_t)pl->b.work64 >> 24) != 0u) {
+        return;
+    }
+    if (pl->b.work0[6] != 0u) {
+        if (stage_obj_near_player(sp, obj->b.x, obj->b.y - 0x00C00000,
+                                  obj->b.z, 0x00600000) == 0 &&
+            sp->chips_held != 0u) {
+            player_capture_lock(sp);
+            obj->b.vx = (obj->b.x - pl->b.x) >> 4;
+            obj->b.vy = (obj->b.y - 0x00C00000 - pl->b.y) >> 4;
+            obj->b.vz = (obj->b.z - pl->b.z) >> 4;
+            obj->b.work0[8] = 0;
+            obj->b.work0[9] = 0x80u;
+            obj->handler = capture0_absorb_handler;
+            obj->handler_id = 0x0603F5CCu;
+        }
+    } else {
+        if (stage_obj_near_player(sp, obj->b.x, obj->b.y - 0x00C00000,
+                                  obj->b.z, 0x00400000) == 0 &&
+            sp->chips_held != 0u) {
+            player_capture_lock(sp);
+            int32_t dist = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                                     pl->b.course, pl->b.course_pos);
+            obj->b.vx = -(dist >> 4);
+            obj->b.vy = (obj->b.y - 0x00C00000 - pl->b.y) >> 4;
+            obj->b.vz = 0;
+            obj->b.work0[8] = 0;
+            obj->b.work0[9] = 0x80u;
+            sp->cam.ctrl_flags |= 1u;
+            obj->handler = capture0_absorb_handler;
+            obj->handler_id = 0x0603F5CCu;
+        }
+    }
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -762,6 +1072,14 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (obj->handler_id == 0x0603D000u) {
         obj->handler = static_solid_init_handler;
+        return;
+    }
+    if (obj->handler_id == 0x06042850u) {
+        obj->handler = blue_chip_init_handler;
+        return;
+    }
+    if (obj->handler_id == 0x06042B50u) {
+        obj->handler = yellow_star_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -1193,6 +1511,26 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
                 int32_t probe_y = (cy < 0) ? -cy : cy;
                 ground_height(&sp->ground, cx, cz, probe_y, &fl, &cl);
                 int32_t cap_y = cl - 0x00300000;
+
+                int failed = 0;
+                struct obj_node *cap = obj_alloc(sys, OBJ_LIST_EFFECT, &failed);
+                if (!failed) {
+                    uint32_t tbl_off = 0x0603EB54u - 0x06004000u + (uint32_t)(sp->gs.stage >> 1) * 4u;
+                    uint32_t list_addr = be32(sp->nights + tbl_off);
+                    uint32_t rec_addr = be32(sp->nights + (list_addr - 0x06004000u));
+                    const uint8_t *rec = sp->nights + (rec_addr - 0x06004000u);
+                    int32_t w0 = (int32_t)be32(rec);
+                    int32_t w1 = (int32_t)be32(rec + 4);
+                    cap->b.course = (int8_t)(w0 & 0xFF);
+                    cap->b.course_pos = w0;
+                    cap->b.work64 = w1;
+                    path_place_obj(&sp->path, cap);
+                    cap->b.y = cap_y;
+                    cap->handler = capture0_idle_handler;
+                    cap->handler_id = 0x0603F238u;
+                }
+                sp->chips_needed = 20;
+
                 sp->ideya[3].delay = 127;
                 sp->nightmaren.mgr_mask = 2u;
                 sp->nightmaren.mgr_cmd = 7;
