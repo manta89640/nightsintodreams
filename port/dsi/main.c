@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "platform/platform.h"
+#include "common/sdiv.h"
 #include "common/snd_stage.h"
 #include "landtex.h"
 #include "music.h"
@@ -140,6 +141,29 @@ static bool music_check(void)
     return sounding && !st.skips;
 }
 
+/* The ARM9's divider against C's 64-bit division, on the kinds of operands
+ * the projections use and on ones that saturate. */
+static bool divider_check(void)
+{
+    enum { CASES = 20000 };
+    uint32_t x = 0x12345678;
+    unsigned bad = 0;
+    for (unsigned i = 0; i < CASES; i++) {
+        x = x * 1664525u + 1013904223u;
+        uint32_t y = x * 22695477u + 1;
+        int64_t num = (int64_t)(int32_t)x << (i % 33);
+        int32_t den = (int32_t)(y >> (i % 31));
+        if (den == 0 || (num == INT64_MIN && den == -1))
+            continue;
+        int64_t q = num / den;
+        int32_t want = q > INT32_MAX ? INT32_MAX : q < INT32_MIN ? INT32_MIN : (int32_t)q;
+        if (sdiv64_sat(num, den) != want)
+            bad++;
+    }
+    plat_log("Divider: %u of %u differ\n", bad, (unsigned)CASES);
+    return bad == 0;
+}
+
 /* Frames for a new scene to reach the screen before it is captured. */
 #define SETTLE_FRAMES 3
 /* The demo tick each landscape is captured at: the child is walking, and the
@@ -210,7 +234,7 @@ static bool self_check(void)
     }
     landtex_load(0);
     landview_enter();
-    return sound_check() && music_check() && pace_check();
+    return divider_check() && sound_check() && music_check() && pace_check();
 }
 
 int main(void)

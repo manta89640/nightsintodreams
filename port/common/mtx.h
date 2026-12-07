@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "sdiv.h"
 #include "sin_lut.h"
 
 #define MTX_STACK_MAX 20
@@ -45,21 +46,7 @@ static inline int32_t math_mul_hi(int32_t a, int32_t b)
  * division by zero it saturates instead of trapping. */
 static inline int32_t math_div64(int32_t dvdnth, uint32_t dvdntl, int32_t dvsr)
 {
-    int64_t num = ((int64_t)dvdnth << 32) | (int64_t)dvdntl;
-    if (dvsr == 0) {
-        return (num < 0) ? (int32_t)0x80000000u : (int32_t)0x7FFFFFFFu;
-    }
-    if (num == INT64_MIN && dvsr == -1) {
-        return (int32_t)0x7FFFFFFFu;
-    }
-    int64_t q = num / (int64_t)dvsr;
-    if (q > 0x7FFFFFFFLL) {
-        return (int32_t)0x7FFFFFFFu;
-    }
-    if (q < -0x80000000LL) {
-        return (int32_t)0x80000000u;
-    }
-    return (int32_t)q;
+    return sdiv64_sat((int64_t)(((uint64_t)(uint32_t)dvdnth << 32) | dvdntl), dvsr);
 }
 
 /* math_sincos: 2.14 sin/cos. Angles are 16-bit, 0x10000 = 360 degrees. */

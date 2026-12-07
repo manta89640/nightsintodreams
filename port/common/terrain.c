@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "be.h"
+#include "sdiv.h"
 #include "sin_lut.h"
 
 #define GRD_LOAD_ADDR   0x00200000u
@@ -27,14 +28,7 @@ static inline int32_t fx_mul(int32_t a, int32_t b)
 /* Signed 64/32 divide; the SH-2 divide unit saturates on overflow. */
 static int32_t div_sat(int64_t num, int32_t den)
 {
-    if (den == 0)
-        return num >= 0 ? INT32_MAX : INT32_MIN;
-    int64_t q = num / (int64_t)den;
-    if (q > INT32_MAX)
-        return INT32_MAX;
-    if (q < INT32_MIN)
-        return INT32_MIN;
-    return (int32_t)q;
+    return sdiv64_sat(num, den);
 }
 
 static inline void put_be16(uint8_t *p, uint16_t v)
