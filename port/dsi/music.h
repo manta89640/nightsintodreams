@@ -1,9 +1,12 @@
 /* A stage's music on the DS: the fast renderer (port/common/snd_fast.h)
- * streamed through two of the console's sound channels. */
+ * streamed through two of the console's sound channels, its ordinary voices
+ * played by the other 14 (port/common/snd_hw.h). */
 #ifndef PORT_DSI_MUSIC_H
 #define PORT_DSI_MUSIC_H
 
 #include <stdbool.h>
+
+#include "common/snd_hw.h"
 
 /* The rate the music is rendered and played at, as the channels' period on the
  * DS's sound clock: a multiple of 32. 512 is the mixer's own rate, 32728 Hz, at
@@ -30,6 +33,9 @@ struct music_stats {
     unsigned frames;        /* audio frames it rendered */
     unsigned skips;         /* times the channels caught up with the rendering */
     unsigned ahead;         /* frames it now keeps rendered ahead: how late an effect is heard */
+    unsigned events_us;     /* time the voices' events have taken since the song started */
+    unsigned events;        /* and how many */
+    struct snd_hw_stats voices;
 };
 void music_get_stats(struct music_stats *st);
 

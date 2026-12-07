@@ -65,9 +65,16 @@ static bool load_main_program(void)
  * every stage's song at the DS mixer's rate and at two thirds of it (MUSIC_TIMER
  * 512 and 768), as milliseconds of ARM9 per second of music: the mean, and the
  * busiest second; then at the first rate with every sound effect of the stage
- * played over the song (snd_stage_effect_script). The sums are of the samples
- * of the first and the last, and are what tools/snd_render.py --fast (with
- * --effects) prints for the same sound. */
+ * played over the song (snd_stage_effect_script); then the hybrid the DSi
+ * plays, its ordinary voices handed to 14 hardware channels (snd_hw.h), without
+ * and with the effects, and for those two the voices' events a second, the
+ * notes started on a channel, those on a channel taken from another voice, and
+ * the notes left to the mix, and where the time goes (snd_fast_profile, ms a
+ * second): blocks' bookkeeping, hardware voices, FM at the SCSP's rate and
+ * brought to the output rate, ordinary voices mixed, the effect. The sums are
+ * of the samples of the first and the
+ * third, and are what tools/snd_render.py --fast (with --effects) prints for
+ * the same sound. */
 static bool sound_check(void)
 {
     static const char *const stems[] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
@@ -76,6 +83,8 @@ static bool sound_check(void)
     static struct snd_fast fast;
     static int16_t buf[2 * 1024];
     static struct snd_command cmd[256];
+    static struct snd_hw hw;
+    static const uint8_t channels[] = { 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
     enum { SECONDS = 8 };
 
     if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &fast.song)) {
@@ -88,19 +97,30 @@ static bool sound_check(void)
     plat_log("\nSound: 1 s of ALPS takes\n%lu ms played exactly\n", (unsigned long)((plat_time_us() - t0) / 1000));
     snd_stage_free(&stage);
 
-    plat_log("Fast: ms per second, mean and\nworst of %u s, at %u, %u Hz,\nat %u with effects\n", SECONDS,
-             rates[0], rates[1], rates[0]);
+    plat_log("Fast: ms per second, mean and\nworst of %u s, at %u, %u Hz,\nat %u with effects; hybrid\n"
+             "without and with them\n", SECONDS, rates[0], rates[1], rates[0]);
     for (unsigned i = 0; i < sizeof stems / sizeof stems[0]; i++) {
         uint32_t sum[2] = { 0, 0 };
+        struct snd_hw_stats st[2];
+        struct snd_fast_profile pf[2];
         if (!snd_stage_load(&stage, stems[i], 0))
             return false;
         unsigned ncmd = snd_stage_effect_script(&stage, cmd, sizeof cmd / sizeof cmd[0]);
         plat_log("%-4s", stems[i]);
-        for (unsigned r = 0; r < 3; r++) {
-            uint32_t total = 0, worst = 0, rate = rates[r == 2 ? 0 : r];
-            unsigned next = r == 2 ? 0 : ncmd;
+        for (unsigned r = 0; r < 5; r++) {
+            uint32_t total = 0, worst = 0, rate = rates[r == 1 ? 1 : 0];
+            unsigned next = r == 2 || r == 4 ? 0 : ncmd;
             if (!snd_stage_start_fast(&stage, &fast, rate))
                 return false;
+            if (r >= 3) {
+                if (!snd_hw_init(&hw, &stage.banks, stage.words, channels, sizeof channels))
+                    return false;
+                hw.sends = true;
+                fast.hw = &hw;
+                fast.fm_half = true;
+                memset(&snd_fast_profile, 0, sizeof snd_fast_profile);
+                snd_fast_clock = cpuGetTiming;
+            }
             for (unsigned sec = 0; sec < SECONDS; sec++) {
                 uint32_t us = 0;
                 for (unsigned done = 0; done < rate;) {
@@ -116,8 +136,10 @@ static bool sound_check(void)
                     t0 = plat_time_us();
                     snd_fast_render(&fast, buf, n);
                     us += (uint32_t)(plat_time_us() - t0);
-                    for (unsigned k = 0; k < n * 2 && r != 1; k++)
+                    for (unsigned k = 0; k < n * 2 && (r == 0 || r == 2); k++)
                         sum[r / 2] = sum[r / 2] * 31 + (uint16_t)buf[k];
+                    for (struct snd_hw_event e; r >= 3 && snd_hw_next(&hw, UINT32_MAX, &e);)
+                        ;
                     done += n;
                 }
                 total += us;
@@ -125,8 +147,22 @@ static bool sound_check(void)
                     worst = us;
             }
             plat_log(" %3lu %3lu", (unsigned long)(total / SECONDS / 1000), (unsigned long)(worst / 1000));
+            if (r >= 3) {
+                st[r - 3] = hw.stats;
+                pf[r - 3] = snd_fast_profile;
+                snd_fast_clock = NULL;
+                snd_hw_free(&hw);
+            }
         }
         plat_log("\n     %08lx %08lx\n", (unsigned long)sum[0], (unsigned long)sum[1]);
+        for (unsigned k = 0; k < 2; k++) {
+#define MS(x) ((unsigned long)((uint64_t)(x) * 1000 / BUS_CLOCK / SECONDS))
+            plat_log("     %lu/s %lu %lu %lu\n", (unsigned long)(st[k].events / SECONDS), (unsigned long)st[k].starts,
+                     (unsigned long)st[k].taken, (unsigned long)st[k].mixed);
+            plat_log("     %lu %lu %lu+%lu %lu %lu\n", MS(pf[k].slots), MS(pf[k].hardware), MS(pf[k].careful),
+                     MS(pf[k].careful_out), MS(pf[k].plain), MS(pf[k].effect));
+#undef MS
+        }
         snd_stage_free(&stage);
     }
     return true;
@@ -150,8 +186,10 @@ static bool music_check(void)
             worst = st.render_us;
     }
     bool sounding = music_sounding();
-    plat_log("Music: ALPS on two channels,\n%s; %u us a frame,\n%u at most, %u skips,\n%u ms ahead\n",
-             sounding ? "playing" : "NOT PLAYING", total / FRAMES, worst, st.skips, st.ahead * 1000 / MUSIC_RATE);
+    plat_log("Music: ALPS on two channels,\n%s; %u us a frame,\n%u at most, %u skips,\n%u ms ahead; voices: %u events\n"
+             "%u us, %lu notes, %lu taken\n",
+             sounding ? "playing" : "NOT PLAYING", total / FRAMES, worst, st.skips, st.ahead * 1000 / MUSIC_RATE,
+             st.events, st.events_us, (unsigned long)st.voices.starts, (unsigned long)st.voices.taken);
     music_stop();
     return sounding && !st.skips;
 }
