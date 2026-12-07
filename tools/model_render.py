@@ -41,6 +41,7 @@ RUNNER_C = r"""
 #include <string.h>
 #include "mtx.h"
 #include "model.h"
+#include "anim.h"
 #include "vdp1_cmd.h"
 
 #define MAX_CMDS 4096
@@ -68,8 +69,8 @@ static uint8_t *read_all(const char *path, size_t *out_len)
 
 int main(int argc, char **argv)
 {
-    /* argv: tex_table.bin bin_file base_addr scene.bin out_cmds.bin */
-    if (argc != 6) return 2;
+    /* argv: tex_table.bin bin_file base_addr scene.bin out_cmds.bin [plmot.bin motion_id frame_idx] */
+    if (argc != 6 && argc != 9) return 2;
 
     size_t tex_len = 0, bin_len = 0;
     uint8_t *tex_raw = read_all(argv[1], &tex_len);
@@ -107,6 +108,55 @@ int main(int argc, char **argv)
     struct vdp1_zsort_list zl;
     vdp1_zsort_begin(&zl, g_cmds, g_next, MAX_CMDS, MAX_CMDS - 16, 0, 3);
 
+    if (argc == 9) {
+        size_t plmot_len = 0;
+        uint8_t *plmot = read_all(argv[6], &plmot_len);
+        if (!plmot) return 7;
+        int16_t mot_id = (int16_t)atoi(argv[7]);
+        uint32_t kf_idx = (uint32_t)atoi(argv[8]);
+
+        struct anim_dir_entry ent;
+        anim_read_dir_entry(bin + (0x06029ED4u - base_addr), mot_id, &ent);
+        struct anim_pose pose;
+        memset(&pose, 0, sizeof(pose));
+        if (!anim_decode_keyframe(plmot, (uint32_t)plmot_len, ent.ptr, kf_idx, &pose)) {
+            free(plmot);
+            return 8;
+        }
+
+        const uint8_t *ptbl = bin + (0x06055BCCu - base_addr);
+        struct model_raw parts[ANIM_BONE_COUNT];
+        for (int i = 0; i < ANIM_BONE_COUNT; i++) {
+            uint32_t pa = ((uint32_t)ptbl[i*4]<<24)|((uint32_t)ptbl[i*4+1]<<16)|
+                          ((uint32_t)ptbl[i*4+2]<<8)|ptbl[i*4+3];
+            const uint8_t *mh = bin + (pa - base_addr);
+            uint32_t pts_a = ((uint32_t)mh[0]<<24)|((uint32_t)mh[1]<<16)|((uint32_t)mh[2]<<8)|mh[3];
+            parts[i].points = bin + (pts_a - base_addr);
+            parts[i].num_points = ((uint32_t)mh[4]<<24)|((uint32_t)mh[5]<<16)|((uint32_t)mh[6]<<8)|mh[7];
+            uint32_t pol_a = ((uint32_t)mh[8]<<24)|((uint32_t)mh[9]<<16)|((uint32_t)mh[10]<<8)|mh[11];
+            parts[i].polygons = bin + (pol_a - base_addr);
+            parts[i].num_polygons = ((uint32_t)mh[12]<<24)|((uint32_t)mh[13]<<16)|((uint32_t)mh[14]<<8)|mh[15];
+            uint32_t atr_a = ((uint32_t)mh[16]<<24)|((uint32_t)mh[17]<<16)|((uint32_t)mh[18]<<8)|mh[19];
+            parts[i].attrs = bin + (atr_a - base_addr);
+            parts[i].normals = NULL;
+        }
+
+        struct mtx_stack ms;
+        mtx_init(&ms);
+        mtx_translate(&ms, 0, 2 << 16, 86 << 16);
+        mtx_rot_y(&ms, 0x3000);
+        mtx_rot_x(&ms, 0x0400);
+        mtx_translate(&ms, pose.trans[0], pose.trans[1], pose.trans[2]);
+
+        struct model_obj_params obj;
+        memset(&obj, 0, sizeof(obj));
+        obj.scale_4 = 0x0100;
+        obj.scale_16 = 0x0100;
+
+        anim_draw_skeleton(&ctx, &ms, &zl, &obj, &pose,
+                           bin + (0x06055C08u - base_addr), parts, NULL, NULL);
+        free(plmot);
+    } else {
     uint32_t n_parts = 0;
     if (fread(&n_parts, 4, 1, fsc) != 1) return 4;
 
@@ -159,6 +209,7 @@ int main(int argc, char **argv)
         } else {
             poly_draw_model(&ctx, &ms, &zl, &obj, &mr, 0, 0);
         }
+    }
     }
 
     uint32_t linked_n = vdp1_zsort_end(&zl, g_order, zl.base_slot + zl.count);
@@ -231,6 +282,7 @@ def compile_runner(tmpdir):
         src,
         os.path.join(PORT_COMMON, "mtx.c"),
         os.path.join(PORT_COMMON, "model.c"),
+        os.path.join(PORT_COMMON, "anim.c"),
         "-o", exe,
     ], check=True)
     return exe
@@ -520,6 +572,10 @@ def main():
     ap.add_argument("--bsphere", action="store_true", help="Model has 12-byte bounding-radius header")
     ap.add_argument("--z", type=int, default=120, help="Camera Z distance for custom model")
     ap.add_argument("--ry", type=int, default=0x2000, help="Y rotation (16-bit angle)")
+    ap.add_argument("--motion", type=int, default=None,
+                    help="Render NiGHTS in PLMOT motion ID (0..229)")
+    ap.add_argument("--frame", type=int, default=0,
+                    help="30Hz keyframe index within --motion (default: 0)")
     ap.add_argument("-o", "--out", help="Output PNG path")
     args = ap.parse_args()
 
@@ -527,7 +583,28 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         exe = compile_runner(tmpdir)
-        if args.all_presets or (not args.preset and not args.bin):
+        if args.motion is not None:
+            tex_p = os.path.join(tmpdir, "tex_tbl.bin")
+            sc_p = os.path.join(tmpdir, "scene.bin")
+            out_p = os.path.join(tmpdir, "cmds.bin")
+            with open(tex_p, "wb") as f:
+                f.write(tex_tbl)
+            with open(sc_p, "wb") as f:
+                f.write(struct.pack("<I", 0))
+            subprocess.run([
+                exe, tex_p, os.path.join(FILES_DIR, "0NIGHTS"), hex(0x06004000),
+                sc_p, out_p, os.path.join(PRS_DIR, "PLMOT.BIN"),
+                str(args.motion), str(args.frame),
+            ], check=True)
+            with open(out_p, "rb") as f:
+                n_cmds = struct.unpack("<I", f.read(4))[0]
+                cmds = [struct.unpack("<16H", f.read(32)) for _ in range(n_cmds)]
+            out_png = args.out or os.path.join(OUT_DIR_DEFAULT, f"nights_m{args.motion:03d}_f{args.frame:02d}.png")
+            os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+            rows = rasterize_cmds(vram, cmds)
+            tex2png.write_png(out_png, FB_W, FB_H, rows)
+            print(f"NiGHTS motion={args.motion} frame={args.frame} -> {out_png} ({n_cmds} VDP1 cmds)")
+        elif args.all_presets or (not args.preset and not args.bin):
             for name, fn, out_name in [
                 ("NiGHTS", build_nights_scene, "nights.png"),
                 ("Nightopian", build_nightopian_scene, "nightopian.png"),
