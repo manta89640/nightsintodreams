@@ -175,9 +175,10 @@ struct report {
     char magic[8] __attribute__((nonstring));
     uint32_t status;
     uint32_t len;
+    uint32_t shot;   /* address of a 256x192 RGB555 capture, 0 if none */
     char text[4096];
 };
-struct report dsi_report = { "NIGHTSLG", REPORT_RUNNING, 0, "" };
+struct report dsi_report = { "NIGHTSLG", REPORT_RUNNING, 0, 0, "" };
 
 /* The harness reads RAM, not the ARM9's write-back data cache. */
 static void report_sync(void)
@@ -206,5 +207,18 @@ void plat_log(const char *fmt, ...)
 void plat_set_result(bool ok)
 {
     dsi_report.status = ok ? REPORT_OK : REPORT_FAILED;
+    report_sync();
+}
+
+/* Display capture of the main screen into VRAM bank D, mapped to the CPU, where
+ * the harness reads it. The capture runs while the next frame is displayed. */
+void plat_capture_screen(void)
+{
+    vramSetBankD(VRAM_D_LCD);
+    REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_SRC_A(DCAP_SRC_A_COMPOSITED) |
+                     DCAP_SIZE(3) /* 256x192 */ | DCAP_BANK(3) /* bank D */;
+    while (REG_DISPCAPCNT & DCAP_ENABLE)
+        swiWaitForVBlank();
+    dsi_report.shot = (uint32_t)VRAM_D;
     report_sync();
 }

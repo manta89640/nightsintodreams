@@ -59,4 +59,8 @@ void plat_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * self-check finished. Does nothing for players. */
 void plat_set_result(bool ok);
 
+/* Captures the next displayed frame of the main screen for the test harness,
+ * which saves it as a PNG. */
+void plat_capture_screen(void);
+
 #endif

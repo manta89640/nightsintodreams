@@ -53,8 +53,12 @@ devkitPro with `nds-dev` (`sudo dkp-pacman -S nds-dev`), and runs in DSi mode on
 ```sh
 make dsi                              # build/dsi/nights.nds
 make dsi-sd DSI_SD=/Volumes/SDCARD    # copies extracted/usa/files/ to <card>/nights/
-python3 tools/dsi_run.py --bios-dir <dumps>   # boots it in melonDS (DSi mode), prints its log
+python3 tools/dsi_run.py --bios-dir <dumps>   # boots it in melonDS (DSi mode): log + build/dsi/shot.png
+make dsi-test DSI_BIOS_DIR=<dumps>    # checks that screenshot pixel for pixel
 ```
+
+For now the ROM runs a boot check and then a landscape tile viewer (D-pad: page and fog
+level, Select: next stage).
 
 `tools/dsi_run.py` runs a separate melonDS instance, so it never changes your melonDS settings. It needs your own DS
 and DSi BIOS, firmware and NAND dumps (named as in your melonDS config) and a

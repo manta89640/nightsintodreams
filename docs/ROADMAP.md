@@ -66,7 +66,11 @@ Done:
 - [x] Platform interface (`port/platform/platform.h`) and DSi backend (`port/dsi/`)
 - [x] Game files read from `sd:/nights/` (`make dsi-sd`)
 - [x] Headless test runner (`tools/dsi_run.py`): melonDS in DSi mode, result read over GDB
-- [x] PRS decompressor in portable C (`port/common/prs.c`)
+- [x] PRS decompressor in portable C (`port/common/prs.c`), asset loading (`port/common/asset.c`)
+- [x] Landscape tiles on the DS 3D engine (`port/dsi/tileview.c`): VDP1 4-bpp CLUT tiles as
+      16-colour textures, each quad picking its CLUT and fog level from the stage's CLUT block.
+      `make dsi-test` matches the screen pixel for pixel. Screen-space quads need one vertex unit
+      per pixel: at coarser scales the transform's rounding shifts texels by a row.
 
 Next:
 

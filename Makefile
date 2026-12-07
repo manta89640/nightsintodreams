@@ -18,7 +18,7 @@ BUILD   := build/$(REGION)
 MAIN    := 0NIGHTS
 MAIN_CFG := config/$(REGION)/$(MAIN).toml
 
-.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-sd clean distclean
+.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-sd dsi-test clean distclean
 
 all: check
 
@@ -151,6 +151,11 @@ DEVKITPRO ?= /opt/devkitpro
 
 dsi:
 	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO)
+
+# Boots the ROM in melonDS and checks its screenshot. Needs melonDS, ../ds-bug-lab and
+# your DS/DSi dumps (DSI_BIOS_DIR=<folder>), so it is not part of `make test`.
+dsi-test: dsi
+	$(PYTHON) tests/test_dsi_tileview.py
 
 dsi-sd: $(EXTRACT)/manifest.txt
 	@test -n "$(DSI_SD)" || (echo "set DSI_SD to the SD card root (or melonDS's DSi SD folder)"; exit 1)

@@ -3,9 +3,10 @@
 
     python3 tools/dsi_run.py [build/dsi/nights.nds] [--bios-dir DIR] [--timeout 60] [--keep]
 
-melonDS still opens a window, but nothing is read from the screen: the ROM keeps its
-log and a result flag in `dsi_report` (port/dsi/platform_dsi.c), and this script reads
-them over melonDS's GDB stub. Exit status 0 means the ROM reported success.
+melonDS still opens a window, but nothing is read from it: the ROM keeps its log, a
+result flag and the address of a screen capture in `dsi_report`
+(port/dsi/platform_dsi.c), and this script reads them over melonDS's GDB stub and
+saves the capture as a PNG. Exit status 0 means the ROM reported success.
 
 The user's own melonDS setup is never touched. The script runs a separate instance:
 an APFS clone of /Applications/melonDS.app in build/dsi/melonds/ with a portable/
@@ -28,8 +29,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import struct
 import time
 import tomllib
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,6 +48,26 @@ GDB_PORT = 3333
 
 REPORT_MAGIC = b"NIGHTSLG"
 REPORT_STATUS = {0: "running", 1: "ok", 2: "failed"}
+SHOT_W, SHOT_H = 256, 192
+SHOT_BYTES = SHOT_W * SHOT_H * 2
+
+
+def write_png(path: Path, rgb555: bytes) -> None:
+    """A display capture (little-endian RGB555, red in the low bits) as an RGB PNG."""
+    rows = []
+    for y in range(SHOT_H):
+        row = bytearray(b"\0")
+        for v in struct.unpack_from(f"<{SHOT_W}H", rgb555, y * SHOT_W * 2):
+            r, g, b = v & 31, v >> 5 & 31, v >> 10 & 31
+            row += bytes((r << 3 | r >> 2, g << 3 | g >> 2, b << 3 | b >> 2))
+        rows.append(bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", SHOT_W, SHOT_H, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
 def die(msg: str) -> None:
@@ -198,6 +221,8 @@ def main() -> int:
     ap.add_argument("--region", default="usa")
     ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for a result")
     ap.add_argument("--keep", action="store_true", help="leave melonDS running afterwards")
+    ap.add_argument("--shot", default=str(ROOT / "build" / "dsi" / "shot.png"),
+                    help="where to save the screenshot, if the ROM captures one")
     ap.add_argument("--bios-dir", default=os.environ.get("DSI_BIOS_DIR"),
                     help="folder holding the DS/DSi BIOS, firmware and NAND files named in your melonDS config")
     a = ap.parse_args()
@@ -225,14 +250,21 @@ def main() -> int:
                 return t.read32(addr + 8)
             finished = t.run(until=lambda: status() != 0, timeout=a.timeout, raise_on_timeout=False)
             st = status() if finished else 0
-            length = min(t.read32(addr + 12), 4096) if t.read_bytes(addr, 8) == REPORT_MAGIC else 0
-            text = b"".join(t.read_bytes(addr + 16 + o, min(512, length - o)) for o in range(0, length, 512))
+            valid = t.read_bytes(addr, 8) == REPORT_MAGIC
+            length = min(t.read32(addr + 12), 4096) if valid else 0
+            text = b"".join(t.read_bytes(addr + 20 + o, min(512, length - o)) for o in range(0, length, 512))
+            shot_addr = t.read32(addr + 16) if valid else 0
+            shot = b"".join(t.read_bytes(shot_addr + o, 512) for o in range(0, SHOT_BYTES, 512)) if shot_addr else b""
     except gp.RSPError as e:
         die(f"GDB: {e} (log: {INSTANCE / 'melonds.log'})")
     finally:
         if not a.keep:
             stop()
 
+    if shot:
+        out = Path(a.shot)
+        write_png(out, shot)
+        print(f"[dsi_run] screenshot: {out}")
     sys.stdout.write(text.decode("latin-1"))
     if not text.endswith(b"\n"):
         print()

@@ -1,12 +1,13 @@
 /*
- * Boot check for the DSi build: confirms DSi mode and its 16 MB, finds the
- * user's game files, and times loading the main program. Replaced by the
- * ported game loop once there is one.
+ * Development entry point until the game loop is ported: a boot check (DSi
+ * mode and its 16 MB, the user's game files, timing a load), then the
+ * landscape tile viewer. tools/dsi_run.py reads the result and a screenshot.
  */
 #include <nds.h>
 #include <stdlib.h>
 
 #include "platform/platform.h"
+#include "tileview.h"
 
 #define MAIN_PROGRAM      "0NIGHTS"
 #define MAIN_PROGRAM_SIZE 447868 /* USA V1.000, see README.md */
@@ -71,12 +72,24 @@ int main(void)
         plat_log("Files: %s\n", plat_data_root());
         ok = load_main_program();
     }
-    plat_log("\n%s\n\nSTART to exit.\n", ok ? "Ready." : "Boot check failed.");
+    if (ok) {
+        tileview_init();
+        ok = tileview_open(0);
+        for (int i = 0; ok && i < 3; i++) {   /* let the first frame reach the screen */
+            tileview_frame();
+            plat_frame_end();
+        }
+        if (ok)
+            plat_capture_screen();
+    }
+    plat_log("\n%s\n", ok ? "Ready." : "Boot check failed.");
     plat_set_result(ok);
 
     while (plat_frame_end()) {
         if (plat_pad_pressed() & PAD_START)
             break;
+        if (ok)
+            tileview_frame();
     }
     return 0;
 }
