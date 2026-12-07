@@ -229,7 +229,7 @@ void path_place_obj(const struct path_table *pt, struct obj_node *obj)
     obj->b.rot_y = s.yaw;
 }
 
-/* Exact port of func_06024612 (06021E28.s lines 5393..5560). */
+/* Exact port of func_06024612 (06021E28.s lines 5393..5687). */
 void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
 {
     int16_t ang = (int16_t)(((uint16_t)obj->b.work0[4] << 8) | (uint16_t)obj->b.work0[5]);
@@ -283,7 +283,7 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
     obj->b.vx = vx;
     obj->b.vy = vy;
 
-    /* Coasting/inertia relaxation toward thrust (060246F0..06024722). */
+    /* Coasting/inertia relaxation toward thrust (060246F0..0602475E). */
     int32_t inrt = pf->inertia;
     int32_t step = (int32_t)(int16_t)((uint32_t)pf->thrust >> 8) * 2;
     if (pf->thrust < 0) {
@@ -295,12 +295,70 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
             inrt += step;
         }
     }
-    int32_t damp = sh2_fxmul(inrt, inrt) >> 3;
-    inrt -= damp;
-    if (inrt < 0) {
-        inrt = 0;
+    int32_t damp = sh2_fxmul(inrt, inrt) >> 9;
+    if (inrt >= 0) {
+        inrt -= damp;
+        inrt -= 0x0100;
+        if (inrt < 0) {
+            inrt = 0;
+        }
+    } else {
+        inrt += damp;
+        inrt += 0x0100;
+        if (inrt >= 0) {
+            inrt = 0;
+        }
     }
     pf->inertia = inrt;
+
+    /* Inertia angle tracking toward pitch_ang (06024760..060247C8). */
+    int32_t rem = 0x00050000 - pf->thrust;
+    if (rem < 0) {
+        rem = 0;
+    }
+    int32_t turn = 0x0280 + (int32_t)((uint32_t)rem >> 8);
+    uint32_t target_u = (uint16_t)pf->pitch_ang;
+    if (pf->thrust != 0) {
+        uint32_t cur_u = (uint16_t)pf->inertia_ang;
+        if (cur_u != target_u) {
+            uint32_t diff = (target_u - cur_u) & 0xFFFFu;
+            uint32_t wrapped = (diff + 0x5000u) & 0xFFFFu;
+            if (wrapped >= 0xA000u) {
+                turn = 0x0800;
+            }
+            if (diff >= 0x8000u) {
+                turn = -turn;
+            }
+            int32_t before = (int32_t)cur_u - (int32_t)target_u;
+            int32_t next_a = (int32_t)cur_u + turn;
+            int32_t after = next_a - (int32_t)target_u;
+            int32_t cross = (before >= 0 ? 1 : 0) + (after >= 0 ? 1 : 0);
+            if (cross == 1) {
+                cur_u = target_u;
+            } else {
+                cur_u = (uint32_t)next_a & 0xFFFFu;
+            }
+        }
+        pf->inertia_ang = (int16_t)(cur_u & 0xFFFFu);
+    }
+
+    /* Total speed stored at @(0, r1) (obj->b.work0[0..3]). */
+    uint32_t tot = (uint32_t)(pf->thrust + pf->inertia);
+    obj->b.work0[0] = (uint8_t)(tot >> 24);
+    obj->b.work0[1] = (uint8_t)(tot >> 16);
+    obj->b.work0[2] = (uint8_t)(tot >> 8);
+    obj->b.work0[3] = (uint8_t)(tot);
+
+    /* Gravity/stall bias update (060247D0..06024820). */
+    if (pf->thrust >= 0x00027000) {
+        pf->grav_y = 0;
+    } else {
+        int32_t gy = pf->grav_y + 0x0200;
+        if (gy >= 0x00050000) {
+            gy = 0x00050000;
+        }
+        pf->grav_y = gy;
+    }
 }
 
 void player_init_flight(struct player_flight_state *pf, struct obj_node *obj,

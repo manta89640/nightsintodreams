@@ -198,10 +198,18 @@ void cam_update_normal(struct cam_state *cs,
         cs->lead_yaw = (int16_t)lead;
     }
 
-    /* 2. Focus point = target position (06030482..060304D0). */
+    /* 2. Focus point = target position (06030482..060304D0).
+     * Note: in the original SH-2, func_06030CA4 clobbers r5 = -0x1800 and
+     * r6 = lead_vx (D_0602FF30), which func_06030344 then adds into cam_obj+32
+     * (focus_x) and cam_obj+36 (focus_y) while GBR_CAM_FOCUS_X/Y/Z hold the
+     * un-offset target position. We mirror that exact behavior so cam_x/y/z
+     * and the view matrix match SH-2 bit-for-bit. */
     cs->focus_x = target->b.x;
     cs->focus_y = target->b.y;
     cs->focus_z = target->b.z;
+    int32_t cam_fx = target->b.x - 0x1800;
+    int32_t cam_fy = target->b.y + cs->lead_vx;
+    int32_t cam_fz = target->b.z;
 
     /* 3. Track Y smoothing (06030532..0603057A). */
     int32_t ty = target_height_y;
@@ -231,11 +239,11 @@ void cam_update_normal(struct cam_state *cs,
     cs->track_y = ty;
 
     /* 4. Vertical deadzone +-16 units around smoothed_y (0603057A..060305B0). */
-    int32_t dy_focus = cs->focus_y - cs->smoothed_y;
+    int32_t dy_focus = cam_fy - cs->smoothed_y;
     if (dy_focus >= (16 << 16)) {
-        cs->smoothed_y = cs->focus_y - (16 << 16);
+        cs->smoothed_y = cam_fy - (16 << 16);
     } else if (dy_focus <= -(16 << 16)) {
-        cs->smoothed_y = cs->focus_y + (16 << 16);
+        cs->smoothed_y = cam_fy + (16 << 16);
     }
 
     /* 5. Pitch from atan2(smoothed_y - track_y, pitch_dist), clamped +-0x2000 (060305B0..06030630). */
@@ -257,9 +265,9 @@ void cam_update_normal(struct cam_state *cs,
     uint32_t am = (cs->aspect_mode < 3u) ? cs->aspect_mode : 0u;
     int32_t dist_scaled = sh2_fxmul(k_aspect_cam_dist[am], (int32_t)cs->dist << 8);
     int32_t py_ofs = sh2_fxmul(dist_scaled, sp << 10);
-    int32_t pz_ofs = sh2_fxmul(dist_scaled, cp << 10);
+    int32_t pz_ofs = cp << 10;
     cs->y = cs->smoothed_y - py_ofs + cs->y_offset;
-    int32_t cam_z_tmp = cs->focus_z - pz_ofs;
+    int32_t cam_z_tmp = cam_fz - pz_ofs;
 
     /* 6. Yaw stepping toward target.rot_y + yaw_offset + lead_yaw (06030780..060307CC). */
     int16_t desired_yaw = (int16_t)((uint16_t)target->b.rot_y +
@@ -283,13 +291,13 @@ void cam_update_normal(struct cam_state *cs,
     cs->cos_yaw = (int16_t)cy_trig;
 
     /* 7. Rotate horizontal back-offset by yaw (060307EC..06030840). */
-    int16_t dz_int = (int16_t)((uint32_t)(cam_z_tmp - cs->focus_z) >> 16);
+    int16_t dz_int = (int16_t)((uint32_t)(cam_z_tmp - cam_fz) >> 16);
     int32_t rx = (-((int32_t)(int16_t)sy * (int32_t)dz_int)) << 2;
     int32_t rz = (((int32_t)(int16_t)cy_trig * (int32_t)dz_int)) << 2;
     rx = sh2_fxmul(dist_scaled, rx);
     rz = sh2_fxmul(dist_scaled, rz);
-    cs->x = cs->focus_x - rx;
-    cs->z = cs->focus_z + rz;
+    cs->x = cam_fx - rx;
+    cs->z = cam_fz + rz;
 
     /* 8. Build view matrix on mtx_stack (06030854..0603087A). */
     if (ms) {
