@@ -8,6 +8,7 @@
     python3 tools/snd_render.py ALPS --list                # the sequences: part and variant
     python3 tools/snd_render.py ALPS --stems               # one WAV per channel/instrument
     python3 tools/snd_render.py ALPS --dry                 # without the effect DSP (reverb)
+    python3 tools/snd_render.py ALPS --reference           # by the real driver instead (make snd-ref)
 
 Stage names are the file stems: ALPS, FORE, MAG, RUBB, SEA, SNOW. The music's tone
 bank is in <stem>SND, its sequences in <stem>SEQ: a song is a playlist of parts, and
@@ -25,6 +26,7 @@ PRS = ROOT / "extracted" / "usa" / "prs"
 DRIVER = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
 OUT = ROOT / "build" / "sound"
 EXE = ROOT / "build" / "host" / "snd_render"
+REF = ROOT / "build" / "snd_ref" / "snd_ref"
 SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c"]
 
 # Per stage, from the game: the playlist it writes to sound RAM 0x7C0 before starting
@@ -113,6 +115,25 @@ def render(stage: str, playlist: list[int], parts: list[int], out: Path, seconds
                           stdout=subprocess.DEVNULL if quiet else None).returncode
 
 
+def render_reference(stage: str, playlist: list[int], parts: list[int], out: Path, seconds: float,
+                     channel: int | None, dry: bool) -> int:
+    """The same through tools/snd_ref: SDDRVS.TSK on an emulated 68000 and SCSP, at the Saturn's speed."""
+    if not REF.exists():
+        print("snd_render: build the reference first: make snd-ref", file=sys.stderr)
+        return 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(REF), str(DRIVER), str(PRS / f"{stage}SND.BIN")]
+    for off in parts:
+        cmd += ["--seq", f"{PRS / (stage + 'SEQ.BIN')}:{off}"]
+    cmd += ["--chain", ",".join(map(str, playlist)), "--seconds", str(seconds), "--wav", str(out)]
+    cmd += ["--solo", str(channel)] if channel is not None else []
+    cmd += ["--dry"] if dry else []
+    code = subprocess.run(cmd).returncode
+    if code == 0:
+        print(out)
+    return code
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("stage", choices=sorted(STAGES))
@@ -124,6 +145,8 @@ def main() -> int:
     ap.add_argument("--stems", action="store_true",
                     help="one WAV per channel with notes, named after its instrument (program)")
     ap.add_argument("--dry", action="store_true", help="leave out the effect DSP")
+    ap.add_argument("--reference", action="store_true",
+                    help="render with the real driver on the reference (tools/snd_ref) instead of the port's player")
     a = ap.parse_args()
 
     snd, seq = PRS / f"{a.stage}SND.BIN", PRS / f"{a.stage}SEQ.BIN"
@@ -148,6 +171,12 @@ def main() -> int:
     extra = ["--dry"] if a.dry else []
     if a.dry:
         name += "_dry"
+    if a.reference:
+        if a.stems:
+            print("snd_render: --reference renders the mix or one --channel", file=sys.stderr)
+            return 2
+        name += "_ref" if a.channel is None else f"_ref_ch{a.channel:02}"
+        return render_reference(a.stage, playlist, parts, OUT / f"{name}.wav", a.seconds, a.channel, a.dry)
     if a.stems:
         used: dict[int, set[int]] = {}
         for bank in parts:

@@ -262,6 +262,7 @@ playlist; `snd_render` produces 44.1 kHz stereo. It is integer-only once started
     python3 tools/snd_render.py ALPS --list         # sequences: part and variant
     python3 tools/snd_render.py ALPS --stems        # one WAV per channel
     python3 tools/snd_render.py ALPS --dry          # without the effect DSP
+    python3 tools/snd_render.py ALPS --reference    # by the real driver (see Checking) -> ALPS_ref.wav
 
 Only the music is played (sequence control number 0). Sound effects are ordinary sequences on
 the other control numbers and would run on the same slots.

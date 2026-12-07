@@ -924,13 +924,19 @@ static unsigned work_byte(const struct snd_song *s, unsigned at)
     return 0;
 }
 
-/* Controller 10 for the notes already sounding, the way the driver does it (0x3360).
- * It means to give the channel's slots the new pan, but: it looks for the channel's
- * own block where the slot holds its sequence's, so only channel 0 ever matches; it
- * tests a byte for "not this slot" after halving its offset, so the wrong byte; and
- * when that test fails it carries on from the halved offset, out of step with the
- * slots, matching and writing whatever lies there. A slot can miss its pan that
- * way, and another get the pan written into some other register. */
+/* Controller 10 for the notes already sounding: the driver's own loop (0x3360), bugs
+ * and all, because the Saturn sounds like this.
+ * - It compares each slot's sequence block with the channel's own, so only channel
+ *   0's notes are ever re-panned.
+ * - It halves its slot offset to reach the SCSP register, tests "leave this slot
+ *   alone" with the halved offset (so on the wrong byte: for an odd slot, the top
+ *   byte of a slot's vibrato step), and when the test fails carries on from the
+ *   halved offset. From there it is out of step with the slots: the rest of
+ *   channel 0's notes keep their old pan, and whatever it matches gets the pan
+ *   written into the wrong register byte (on the reference, RUBB: the high byte
+ *   of slot 2's loop end, cutting that sample's loop short).
+ * It takes a pan on channel 0 while that vibrato step is negative; MAG and RUBB
+ * are the stages with vibrato. */
 static void pan_sounding(struct snd_song *s, unsigned ch, unsigned pan)
 {
     unsigned at = 0;
