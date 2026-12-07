@@ -27,12 +27,49 @@ static const uint16_t opening_view[8][2] = {
     { 0x4000, 0x8000 }, { 0x4000, 0x8000 }, { 0xC000, 0x0000 }, { 0xC000, 0x0000 },
 };
 
+/* D_06033928: fixed camera position during the opening cutscene, per even stage. */
+static const int16_t opening_cam_pos[6][3] = {
+    { 0x0F80, 0x0A1B, 0x062D },
+    { 0x155F, 0x08A8, 0x09AD },
+    { 0x1B48, 0x0728, 0x08B0 },
+    { 0x1431, 0x0422, 0x0EA1 },
+    { 0x1910, 0x02E9, 0x0A05 },
+    { 0x137D, 0x18E9, 0x04EF },
+};
+
+/* Ideya Palace (func_0603D8A0 / func_0603D9B6) world pose per even stage,
+ * after path_place_obj; it registers D_0603D910 as a solid box every frame. */
+static const struct {
+    int32_t x, y, z;
+    int16_t rot_y;
+} palace_pose[6] = {
+    { 0x0FFF3FC0, 0x092B0000, 0x0B400000, (int16_t)0x8000 },
+    { 0x14AB0000, 0x0AD10000, 0x069D0000, 0x0000 },
+    { 0x1C05C99C, 0x06CB0000, 0x04C00000, 0x0000 },
+    { 0x0DB50000, 0x032E0000, 0x0DE00000, 0x0000 },
+    { 0x1454FF47, 0x04690000, 0x0B000000, 0x0000 },
+    { 0x12000000, 0x18DC0000, 0x07DF0000, 0x4000 },
+};
+
+/* D_060338F8: each Ideya's starting angle offset around the child, per even stage. */
+static const uint16_t ideya_ang_ofs[6][4] = {
+    { 0xA000, 0x2001, 0xE001, 0x6002 },
+    { 0xA000, 0x2001, 0xE001, 0x6000 },
+    { 0xA000, 0x2000, 0xE000, 0x6000 },
+    { 0xA000, 0x2000, 0xE000, 0x6000 },
+    { 0xA000, 0x2000, 0xE000, 0x6000 },
+    { 0xA000, 0x2000, 0xE000, 0x6000 },
+};
+
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
     (void)obj;
     struct stage_play *sp = user;
     sp->cw.pad_trig = sp->gs.pad1.trig;
+    sp->cw.look_x = sp->nightmaren.x;
+    sp->cw.look_y = sp->nightmaren.y;
+    sp->cw.look_z = sp->nightmaren.z;
     cam_follow(&sp->cam, sp->pl_obj, &sp->cw, &sp->ms);
 }
 
@@ -108,27 +145,249 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
         sp->opening_state = 4;
         return;
     }
-    case 4:
-        /* func_060329D6: once they are gone the camera watches from a fixed
-         * point (D_06033928) and the child stays still. */
+    case 4: {
+        /* func_060329D6: once the last Ideya flies off, fix the camera on
+         * Nightmaren #1 from D_06033928 and lock player input. */
         if (sp->opening_signal == 0) {
             return;
         }
+        cam->ctrl_flags |= 4u;
         cam->mode = 1;
+        uint32_t idx = (uint32_t)(sp->gs.stage >> 1);
+        if (idx < 6u) {
+            cam->fixed_x = (int32_t)opening_cam_pos[idx][0] << 16;
+            cam->fixed_y = (int32_t)opening_cam_pos[idx][1] << 16;
+            cam->fixed_z = (int32_t)opening_cam_pos[idx][2] << 16;
+        }
         sp->pl.flags |= PLAYER_INPUT_LOCK;
         sp->opening_state = 5;
         return;
+    }
+    case 5:
+        /* func_06032A70: wait until Ideya #3 finishes the cutscene. */
+        if (sp->opening_signal != -2) {
+            return;
+        }
+        cam->ctrl_flags &= ~12u;
+        cam->mode = 0;
+        cam->track_y = sp->pl_obj->b.y;
+        cam->flags &= (uint16_t)~1u;
+        sp->opening_done = 1;
+        sp->opening_state = 6;
+        return;
     default:
-        /* func_06032A70 and on: not ported. */
         return;
     }
+}
+
+/* Reads Ideya Capture #0 position for stage from D_0603EB54 in 0NIGHTS. */
+static void capture0_pos(const struct stage_play *sp,
+                         int32_t *out_x, int32_t *out_y, int32_t *out_z)
+{
+    uint32_t tbl_off = 0x0603EB54u - 0x06004000u + (uint32_t)(sp->gs.stage >> 1) * 4u;
+    uint32_t list_addr = be32(sp->nights + tbl_off);
+    uint32_t rec_addr = be32(sp->nights + (list_addr - 0x06004000u));
+    const uint8_t *rec = sp->nights + (rec_addr - 0x06004000u);
+    int32_t w0 = (int32_t)be32(rec);
+    int32_t w1 = (int32_t)be32(rec + 4);
+    if (w0 >= 0) {
+        struct path_sample s;
+        path_eval(&sp->path, (int8_t)(w0 & 0xFF), w0, &s);
+        *out_x = s.x;
+        *out_z = s.z;
+    } else {
+        *out_x = 0x1F300000;
+        *out_z = 0x10F00000;
+    }
+    *out_y = (w1 >= 0) ? w1 : -w1;
+}
+
+/* func_06034956: orbit offset around (cx, cy, cz) with radius r_int. */
+static void nightmaren_orbit(struct stage_play *sp, int32_t r_int,
+                             int32_t cx, int32_t cy, int32_t cz)
+{
+    int16_t a2 = (int16_t)(sp->nightmaren.ang2 + 64u);
+    sp->nightmaren.ang2 = (uint16_t)a2;
+    int32_t lim = 0x4000;
+    int32_t v = a2;
+    if (v > lim) {
+        v = (lim << 1) - v;
+        lim = -lim;
+    }
+    if (v <= lim) {
+        v = (lim << 1) - v;
+    }
+    int32_t s, c;
+    math_sincos((int16_t)v, &s, &c);
+    int16_t delta = (int16_t)((uint32_t)s >> 4);
+    uint16_t a0 = (uint16_t)(sp->nightmaren.ang0 + (uint16_t)delta + 32u);
+    sp->nightmaren.ang0 = a0;
+    math_sincos((int16_t)a0, &s, &c);
+    int32_t sx = (int32_t)((uint32_t)s << 2);
+    int32_t cx_t = (int32_t)((uint32_t)c << 2);
+    sp->nightmaren.x = cx + (int32_t)((int64_t)sx * (int64_t)r_int);
+    sp->nightmaren.z = cz + (int32_t)((int64_t)cx_t * (int64_t)r_int);
+
+    uint16_t a1 = (uint16_t)(sp->nightmaren.ang1 + 0x0400u);
+    sp->nightmaren.ang1 = a1;
+    math_sincos((int16_t)a1, &s, &c);
+    int32_t sy = (int32_t)((uint32_t)s << 2);
+    sp->nightmaren.y = cy + (int32_t)((int64_t)sy * (int64_t)r_int);
+}
+
+/* func_060349D0 + func_0603489C: compute velocity toward target and step once. */
+static void nightmaren_launch(struct stage_play *sp)
+{
+    int32_t dx = sp->nightmaren.target_x - sp->nightmaren.x;
+    int32_t dy = sp->nightmaren.target_y - sp->nightmaren.y;
+    int32_t dz = sp->nightmaren.target_z - sp->nightmaren.z;
+    int64_t sum = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+    uint32_t dist = math_sqrt((uint32_t)((uint64_t)sum >> 32));
+    int32_t dvsr = (int32_t)(dist << 16);
+    int32_t ux = math_div64((int16_t)((uint32_t)dx >> 16), (uint32_t)dx << 16, dvsr);
+    int32_t uy = math_div64((int16_t)((uint32_t)dy >> 16), (uint32_t)dy << 16, dvsr);
+    int32_t uz = math_div64((int16_t)((uint32_t)dz >> 16), (uint32_t)dz << 16, dvsr);
+    int32_t spd = (int32_t)((uint16_t)sp->nightmaren.speed_w >> 8);
+    sp->nightmaren.vx = spd * ux;
+    sp->nightmaren.vy = spd * uy;
+    sp->nightmaren.vz = spd * uz;
+    sp->nightmaren.dist_rem = (int32_t)dist - spd;
+    sp->nightmaren.x += sp->nightmaren.vx;
+    sp->nightmaren.y += sp->nightmaren.vy;
+    sp->nightmaren.z += sp->nightmaren.vz;
+}
+
+/* func_060344F0: Nightmaren #1 (D_060F30B0), which the camera watches. */
+static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    if (sp->nightmaren.mgr_mask & 2u) {
+        sp->nightmaren.mgr_mask ^= 2u;
+        sp->nightmaren.state = sp->nightmaren.mgr_cmd;
+    }
+    switch (sp->nightmaren.state) {
+    case 0: /* func_060347F0 */
+        sp->nightmaren.speed_w = 0x0500;
+        sp->nightmaren.orbit_r &= 0x0000FFFF;
+        return;
+    case 9: /* func_06034660: orbit the Ideya */
+        if (sp->opening_done != 0) {
+            return;
+        }
+        sp->nightmaren.speed_w = 0x0500;
+        {
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+        }
+        if (sp->nightmaren.orbit_r > 0x00030000) {
+            sp->nightmaren.orbit_r -= 0x4000;
+        } else if (sp->nightmaren.orbit_r < 0x00030000) {
+            sp->nightmaren.orbit_r += 0x4000;
+        }
+        nightmaren_orbit(sp, (int32_t)((uint32_t)sp->nightmaren.orbit_r >> 16),
+                         sp->nightmaren.target_x, sp->nightmaren.target_y,
+                         sp->nightmaren.target_z);
+        return;
+    case 7: /* func_060347C2 -> func_06034862 */
+        {
+            int16_t sw = (int16_t)(sp->nightmaren.speed_w + 16);
+            sp->nightmaren.speed_w = (sw > 0x2000) ? 0x2000 : sw;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            sp->nightmaren.orbit_r &= 0x0000FFFF;
+            nightmaren_launch(sp);
+            sp->nightmaren.state = 8;
+        }
+        return;
+    case 8: /* func_060347E0 -> func_060348E2 */
+        {
+            int16_t sw = (int16_t)(sp->nightmaren.speed_w + 16);
+            sp->nightmaren.speed_w = (sw > 0x2000) ? 0x2000 : sw;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            sp->nightmaren.orbit_r &= 0x0000FFFF;
+            sp->nightmaren.x += sp->nightmaren.vx;
+            sp->nightmaren.y += sp->nightmaren.vy;
+            sp->nightmaren.z += sp->nightmaren.vz;
+            int32_t rem = sp->nightmaren.dist_rem - 6;
+            if (rem > 0) {
+                sp->nightmaren.dist_rem = rem;
+            } else {
+                sp->nightmaren.x = sp->nightmaren.target_x;
+                sp->nightmaren.y = sp->nightmaren.target_y;
+                sp->nightmaren.z = sp->nightmaren.target_z;
+                sp->nightmaren.state = 9;
+            }
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+/* func_060333A8: position an Ideya at radius around the player, clamped to ground. */
+static void ideya_place_around_player(struct stage_play *sp, int k)
+{
+    int32_t s, c;
+    math_sincos_fx(sp->ideya[k].angle, &s, &c);
+    int32_t x = sp->pl_obj->b.x + math_fxmul(sp->ideya[k].radius, c);
+    int32_t z = sp->pl_obj->b.z + math_fxmul(sp->ideya[k].radius, s);
+    sp->ideya[k].x = x;
+    sp->ideya[k].z = z;
+    int32_t fl, cl;
+    ground_height(&sp->ground, x, z, sp->ideya[k].y, &fl, &cl);
+    fl += 0x00400000;
+    cl -= 0x00400000;
+    int32_t y = sp->pl_obj->b.y;
+    if (y >= cl) {
+        y = cl;
+    }
+    if (y < fl) {
+        y = fl;
+    }
+    sp->ideya[k].y = y;
+}
+
+/* func_0603340C: advance Ideya #3 along its yaw and step y toward target. */
+static void ideya_fly_step(struct stage_play *sp, int k)
+{
+    int32_t s, c;
+    math_sincos_fx(sp->ideya[k].yaw, &s, &c);
+    sp->ideya[k].x += math_fxmul(sp->ideya[k].speed, c);
+    sp->ideya[k].z += math_fxmul(sp->ideya[k].speed, s);
+    math_step_toward(&sp->ideya[k].y, sp->ideya[k].radius, 0x00040000);
+    int32_t fl, cl;
+    ground_height(&sp->ground, sp->ideya[k].x, sp->ideya[k].z, sp->ideya[k].y, &fl, &cl);
+    fl += 0x00400000;
+    cl -= 0x00400000;
+    if (sp->ideya[k].y >= cl) {
+        sp->ideya[k].y = cl;
+    }
+    if (sp->ideya[k].y < fl) {
+        sp->ideya[k].y = fl;
+    }
+}
+
+/* func_0603384C: tell Nightmaren #1 to orbit Ideya #3's current position. */
+static void ideya3_tell_nightmaren(struct stage_play *sp)
+{
+    sp->nightmaren.mgr_mask |= 2u;
+    sp->nightmaren.mgr_cmd = 9;
+    sp->nightmaren.target_x = sp->ideya[3].x;
+    sp->nightmaren.target_y = sp->ideya[3].y;
+    sp->nightmaren.target_z = sp->ideya[3].z;
 }
 
 /* D_060338F0: how long each Ideya waits before flying at the child. */
 static const int16_t ideya_delay[4] = { 0, 10, 20, 30 };
 
 /* func_06033246 and on: each Ideya circles in to the child, knocks it back,
- * and flies off. Only their timing and the knock touch the player. */
+ * and flies off; Ideya #3 then leads Nightmaren #1 to Ideya Capture #0. */
 static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
@@ -139,6 +398,11 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         switch (sp->ideya[k].phase) {
         case 1:     /* func_06033246 */
             sp->ideya[k].delay = ideya_delay[k];
+            {
+                uint32_t si = (uint32_t)(sp->gs.stage >> 1);
+                uint16_t base = opening_view[si & 7u][1];
+                sp->ideya[k].angle = (int16_t)(base + ideya_ang_ofs[si < 6u ? si : 0u][k]);
+            }
             sp->ideya[k].radius = 0x01000000;
             sp->ideya[k].speed = 0x00040000;
             sp->ideya[k].phase = 2;
@@ -161,6 +425,9 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             int32_t r = sp->ideya[k].radius - v;
             if (r >= 0) {
                 sp->ideya[k].radius = r;
+                if (k == 3) {
+                    ideya_place_around_player(sp, 3);
+                }
                 break;
             }
             sp->ideya[k].speed = -v;
@@ -185,12 +452,77 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             int32_t r = sp->ideya[k].radius - v;
             if (r >= (int32_t)0xFF000000) {
                 sp->ideya[k].radius = r;
+                if (k == 3) {
+                    ideya3_tell_nightmaren(sp);
+                    ideya_place_around_player(sp, 3);
+                }
                 break;
             }
             if (k == 3) {
                 sp->opening_signal = -1;
+                int32_t cx, cy, cz;
+                capture0_pos(sp, &cx, &cy, &cz);
+                int16_t a = math_atan2(sp->ideya[3].x - cx, sp->ideya[3].z - cz);
+                int32_t s, c;
+                math_sincos(a, &s, &c);
+                sp->ideya[3].x = cx + (int32_t)((uint32_t)c << 12);
+                sp->ideya[3].z = cz + (int32_t)((uint32_t)s << 12);
+                sp->ideya[3].phase = 5;
+            } else {
+                sp->ideya[k].phase = 7;
             }
-            sp->ideya[k].phase = 5;
+            break;
+        }
+        case 5: {   /* func_06033598: Ideya #3 flying to Ideya Capture #0 */
+            int32_t cx, cy, cz;
+            capture0_pos(sp, &cx, &cy, &cz);
+            sp->ideya[3].radius = cy;
+            sp->ideya[3].yaw = math_atan2(cx - sp->ideya[3].x, cz - sp->ideya[3].z);
+            int32_t dx = sp->ideya[3].x - cx;
+            int32_t dz = sp->ideya[3].z - cz;
+            int32_t d2x = (int32_t)(((int64_t)dx * dx) >> 32);
+            int32_t d2z = (int32_t)(((int64_t)dz * dz) >> 32);
+            if (d2x < 0x4000 && (d2x + d2z) < 0x4000) {
+                /* func_0603362C spawns Ideya Capture #0 (func_0603EF88), which
+                 * runs later on this same tick and sets its Y from ground_height
+                 * minus 0x300000, then directs Nightmaren #1 to cap_y - 0x500000. */
+                int32_t fl, cl;
+                int32_t probe_y = (cy < 0) ? -cy : cy;
+                ground_height(&sp->ground, cx, cz, probe_y, &fl, &cl);
+                int32_t cap_y = cl - 0x00300000;
+                sp->ideya[3].delay = 127;
+                sp->nightmaren.mgr_mask = 2u;
+                sp->nightmaren.mgr_cmd = 7;
+                sp->nightmaren.target_x = cx;
+                sp->nightmaren.target_y = cap_y - 0x00500000;
+                sp->nightmaren.target_z = cz;
+                sp->ideya[3].radius = cy - 0x00800000;
+                sp->ideya[3].phase = 6;
+            } else {
+                ideya3_tell_nightmaren(sp);
+            }
+            ideya_fly_step(sp, 3);
+            break;
+        }
+        case 6: {   /* func_060337B8: waiting 127 ticks at the Capture */
+            int16_t d = (int16_t)(sp->ideya[3].delay - 1);
+            if (d >= 0) {
+                sp->ideya[3].delay = d;
+                if (d == 40) {
+                    sp->pl.anim.motion_req = 0xAE;
+                    sp->pl.anim.motion_cur = 0;
+                    sp->pl.motion_wait = 0x9E;
+                    sp->pl.held = 0;
+                    sp->pl.trig = 0;
+                    sp->pl.action = -127;
+                    sp->pl.thrust = 0;
+                    pl->b.vy = (int32_t)0xFFFC0000;
+                }
+                ideya_fly_step(sp, 3);
+            } else {
+                sp->opening_signal = -2;
+                sp->ideya[3].phase = 7;
+            }
             break;
         }
         default:
@@ -209,13 +541,30 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     gs->user = sp;
     game_demo_start(gs, f->demo, f->demo_size, (stage & 1) ? 0x0708 : 0x0E10);
 
+    sp->nights = f->nights;
+    sp->nights_size = f->nights_size;
+    sp->nightmaren.ang0 = 0x4000u;
+    sp->nightmaren.ang1 = 0x4000u;
+    sp->nightmaren.ang2 = 0x4000u;
     sp->path.prg_buf = f->prg;
     sp->path.prg_size = f->prg_size;
     sp->path.prg_base = PRG_OVERLAY_BASE;
     sp->path.course_list_addr = path_stage_course_addr(stage);
     sp->ground.grd = f->grd;
     sp->ground.grd_size = f->grd_size;
+    sp->ground.rd_hdr = f->rd_hdr;
+    sp->ground.rd_hdr_size = f->rd_hdr_size;
     sp->ground.stage = stage;
+    if ((stage & 1u) == 0u && (stage >> 1) < 6u && f->nights &&
+        f->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
+        unsigned si = stage >> 1;
+        sp->ground.solids[0].x = palace_pose[si].x;
+        sp->ground.solids[0].y = palace_pose[si].y;
+        sp->ground.solids[0].z = palace_pose[si].z;
+        sp->ground.solids[0].rot_y = palace_pose[si].rot_y;
+        sp->ground.solids[0].boxes = f->nights + (0x0603D910u - 0x06004000u);
+        sp->ground.n_solids = 1;
+    }
 
     sp->pw.gs = gs;
     sp->pw.path = &sp->path;
@@ -281,6 +630,9 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
 
     /* The stage's managers that touch the player and camera. */
     struct obj_node *n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    n->handler = nightmaren_handler;
+    n->handler_id = 0x060344F0u;
+    n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = trail_handler;
     n->handler_id = 0x06017F80u;
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);

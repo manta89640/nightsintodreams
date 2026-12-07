@@ -99,9 +99,10 @@ What the game does for a normal-stage demo (traced in `tools/sh2sys/stage.py`):
 
 `tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
 the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
-(`path_eval`, `path_place_obj`), `math_atan2` and angle stepping, flight velocity
-(`func_06024612`), the chase camera (`func_06030344`) on made-up inputs, and the floor, ceiling
-and surface type under a point (`func_0601030C`, `func_06010BA0`).
+(`path_eval`, `path_place_obj`), `math_atan2`, `math_dist2d` (`0x06007D4A`), and angle stepping,
+flight velocity (`func_06024612`), the chase camera (`func_06030344`) on made-up inputs, and the
+floor, ceiling and surface type under a point (`func_0601030C`, `func_06010BA0`, and Snow's
+overhangs `func_06010348`, `func_06010BA4`).
 
 It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
 with its own frame and all its objects; the port sets the stage up its own way
@@ -110,13 +111,21 @@ GBR's camera block and the two objects' places in the lists match from the start
 
 | Demo | Exact ticks | First divergence |
 |---|---:|---|
-| DEMO00, 02, 04, 06, 10 | 362 | the camera turns to the Nightmaren object, which isn't ported |
+| DEMO00 (Alps) | 805 | child enters the Ideya Palace and dualizes into NiGHTS (`pl+4`) |
+| DEMO02 (Snow) | 812 | child enters the Ideya Palace and dualizes into NiGHTS (`pl+4`) |
+| DEMO04 (Forest) | 875 | child enters the Ideya Palace and dualizes into NiGHTS (`pl+30`) |
+| DEMO06 (Ocean) | 913 | child enters the Ideya Palace and dualizes into NiGHTS (`pl+4`) |
 | DEMO08 (Rubber) | 3 | Rubber's floor gives under the child: a stage object moves the landscape heights in RAM |
+| DEMO10 (Magnet) | 885 | child enters the Ideya Palace and dualizes into NiGHTS (`pl+4`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
-(`func_06030894`), and the opening up to the Ideya flying off. Not ported: the cutscene after
-that, the Ideya Palace and dualizing, NiGHTS' flight (`func_06022774`; the old draft was removed),
-the stage's other objects (rings, the Ideya Capture's solid box, enemies), the camera's height
+(`func_06030894`), fixed-position cutscene camera mode 1 (`func_060310C4`), Snow's overhangs
+(`func_06010348`, `func_06010BA4`), the Ideya Palace's solid box (`D_0603D910`), the full opening
+cutscene (`func_060329D6`, `func_06032A70`, Ideya #3 `func_06033598`/`func_060337B8`, Ideya
+Capture #0 height `func_0603EF88`, Nightmaren #1 `func_060344F0`), and the child walking to the
+Ideya Palace. Not ported: the Ideya Palace dualization trigger (`func_0603D9B6`), NiGHTS' flight
+(`func_06022774`; the old draft was removed), Rubber's dynamic floor, the stage's other objects
+(rings, enemies), the camera's height
 curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
 VBlank's drawing, which only the emulator runs.

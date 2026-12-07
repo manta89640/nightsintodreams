@@ -20,6 +20,8 @@ struct ground_box {
 struct ground {
     const uint8_t *grd;     /* GRD*.BIN, which the game loads at 0x00200000 */
     uint32_t grd_size;
+    const uint8_t *rd_hdr;  /* RD2PH.BIN (0x06098000), for Snow's overhangs */
+    uint32_t rd_hdr_size;
     uint8_t stage;
     struct ground_box solids[GROUND_MAX_BOXES];
     uint8_t n_solids;
