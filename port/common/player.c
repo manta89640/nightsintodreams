@@ -787,8 +787,17 @@ static void child_land(struct player_state *ps, struct obj_node *obj)
     if (ps->dash != 0) {
         /* func_06023716: a held jump bounces off the ground. */
         obj->b.draw_flags &= 0xF7u;
-        if (ps->action & 4) {
-            return;     /* .L06023804: not ported */
+        if ((ps->action & 4) && ps->dash >= 9) {
+            /* .L06023804: bouncing again while jump is still held high
+             * goes higher. */
+            ps->action = 13;
+            obj->b.vy = (int32_t)0xFFF40000;
+            obj->b.y += obj->b.vy;
+            ps->thrust += (int32_t)((uint32_t)ps->thrust >> 1);
+            ps->anim.motion_req = 0x93;
+            ps->dash = 0;
+            ps->jump_kind = 4;
+            return;
         }
         ps->action = 5;
         obj->b.vy = (int32_t)0xFFF70000;
