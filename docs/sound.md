@@ -286,7 +286,7 @@ be something cheaper than the SCSP's program.
 
 ## Checking
 
-`sh tools/build_snd_ref.sh` builds the reference, `tools/snd_ref`: `SDDRVS.TSK` on Mednafen's
+`make snd-ref` (`tools/build_snd_ref.sh`) builds the reference, `tools/snd_ref`: `SDDRVS.TSK` on Mednafen's
 68000 and SCSP cores (fetched into `build/`, GPL-2, not in this repository), with sound RAM set
 up and the driver commanded as the game does it (`snd_init_stage`: sound initial, CD levels, map
 change, effect change, mixer change; then the playlist and sequence start). It writes the SCSP's

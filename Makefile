@@ -18,7 +18,7 @@ BUILD   := build/$(REGION)
 MAIN    := 0NIGHTS
 MAIN_CFG := config/$(REGION)/$(MAIN).toml
 
-.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-test clean distclean
+.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain snd-ref dsi dsi-test clean distclean
 
 all: check
 
@@ -116,6 +116,11 @@ check: $(BUILD)/$(MAIN)
 export-asm: split
 	@rm -rf asm/game && mkdir -p asm && cp -R $(BUILD)/asm/game asm/game && rm -f asm/game/*.o
 	@echo "exported $$(ls asm/game/*.s | wc -l | tr -d ' ') game units to asm/game"
+
+# The sound player's reference: the game's own driver on Mednafen's 68000 and SCSP,
+# fetched into build/. With it built, tests/test_snd.py checks the player against it.
+snd-ref:
+	sh tools/build_snd_ref.sh
 
 test: | $(AS)
 	$(PYTHON) tests/test_sh2dis.py
