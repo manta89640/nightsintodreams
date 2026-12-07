@@ -204,9 +204,15 @@ All 5 sprite paths emit VDP1 commands into list 0 via `vdp1_zsort_insert` and ad
 
 ---
 
-## 8. `PLMOT` and Character Skeletons (Partially Unconfirmed)
+## 8. `PLMOT` and Character Skeletons
 
 - `PLMOT.PRS` (352,024 bytes decompressed) is loaded to `0x002A0000` by `load_title_data` (`asm/game/06007898.s:74`).
-- Playable characters (NiGHTS and morph forms at `0x06055BCC`, `0x0605766C`, `0x0605910C`, `0x0605ABAC`, referenced by `D_0602AF54` in `06029E70.s`) consist of **15 rigid body-part models** with identical vertex and polygon counts across forms (`12, 34, 55, 15, 20, 10, 15, 20, 10, 8, 16, 10, 8, 16, 10` vertices), allowing `func_0602AFD4` (`asm/game/0602AFD4.s`) to linearly morph vertices between forms over `n` frames.
-- `func_060289B0` / `func_06028CC8` (`asm/game/060289B0.s`) and `func_06029518` (`asm/game/060294B0.s`) traverse the 15-bone hierarchy using `mtx_push` / `mtx_translate` / `mtx_rot_{z,y,x}` / `light_shade_model` / `poly_draw_model` / `mtx_pop`, reading per-bone translation vectors from `r14` and 16-bit Euler angles from `r12` (skipping `mtx_rot_x` when `GBR_MODEL_FLAG > 0`).
-- **Unconfirmed:** The exact directory/keyframe stream format inside `PLMOT.BIN` (`0x002A0000`) and how animation IDs map to offsets within `PLMOT.BIN` have not yet been fully reverse-engineered.
+- **Motion directory (`D_06029ED4` in `0NIGHTS`, 230 entries × 16 bytes):**
+  - `+0x00` (`u32`): `ptr` into `PLMOT.BIN` (`0x002A0000`..`0x002F5F18`) pointing to a `0x0000`-terminated array of `s16` relative byte offsets (one per 30 Hz keyframe, indexed by `frame & ~1` so each keyframe holds for two 60 Hz ticks).
+  - `+0x08` (`s16`): `blend_frames` (`0` = snap; power-of-two `2, 4, 8, 16, 32` = linear transition blend from previous pose via `func_06029E08` / `func_06029DCE`).
+  - `+0x0A` (`s16`): `end_mode` (`2` = loop, `4` = chain to `+0x0C` adding `+0x0E` to `rot_x`, `5` = select next motion from roll table `D_06029CB2`, `6` = chain to `alt_next`, else hold last frame).
+- **Per-frame keyframe (`ptr + rel_ofs`, decoded by `func_06029B94`):**
+  - `u16 hdr`: low byte (`s8 fmt`, written to `GBR_MODEL_FLAG`) selects angle count (`0` = 45 `s16` angles = 15×`(rz,ry,rx)`; `> 0` = 30 `s16` angles = 15×`(rz,ry)` with `rx=0`; `< 0` = 31 `s16` angles = bone 0 `(rz,ry,rx)` + bones 1..14 `(rz,ry)`). High byte bits `0..2` indicate which 16.16 root translation components `(tx, ty, tz)` precede the angles.
+- **Character skeletons & morphing:**
+  - Playable characters (NiGHTS and morph forms at `0x06055BCC`, `0x0605766C`, `0x0605910C`, `0x0605ABAC`, referenced by `D_0602AF54` in `06029E70.s`) consist of **15 rigid body-part models** (306 vertices total) with bone offsets at `0x06055C08`, allowing `func_0602AFD4` to linearly morph vertices over power-of-two durations.
+  - `func_06028CC8` traverses the 15-bone tree (`0 -> 1 -> {2, 3->4->5, 6->7->8}`, `0 -> {9->10->11, 12->13->14}`) using `mtx_translate` + `mtx_rot_z` + `mtx_rot_y` + `mtx_rot_x`.
