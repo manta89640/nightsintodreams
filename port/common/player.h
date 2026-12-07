@@ -183,6 +183,11 @@ void player_enter_flight(struct player_state *ps, struct obj_node *obj,
                          const struct player_world *w,
                          int32_t course_pos, int8_t course, int32_t y);
 
+/* func_060243A8: a stage object sends NiGHTS dashing in direction dir
+ * (its rot_z), adding boost to the thrust. The child is left alone. */
+void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
+                   int32_t boost);
+
 /* The player's object handler (func_060225E0). */
 void player_update(struct player_state *ps, struct obj_node *obj,
                    const struct player_world *w);

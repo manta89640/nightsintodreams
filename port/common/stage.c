@@ -1542,6 +1542,83 @@ static void hopper_init_handler(struct obj_sys *sys, struct obj_node *obj, void 
     obj->handler_id = 0x060BD0A0u;
 }
 
+/* ---- Ocean (stage 6): the launcher (PRG4P 0x060B0C58 / 0x060B0C7C) ----
+ * Touching it sends NiGHTS dashing away from it, along the course, and
+ * throws the child up. obj+0 holds its radius, 16.16; obj+15 (anim_timer)
+ * its state: 0 waiting, 1 NiGHTS still inside. */
+
+static void launcher_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj) || sp->gs.freeze != 0) {
+        return;
+    }
+    int32_t radius = rd_w0_i32(obj, 0);
+    int near = stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, radius) >= 0;
+    if (obj->b.anim_timer != 0u) {
+        /* PRG4P 0x060B0E88: ready again once NiGHTS has left. */
+        if (!near) {
+            obj->b.anim_timer = 0;
+        }
+        return;
+    }
+    if (!near) {
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u) {
+        /* The child (PRG4P 0x060B0D3E). */
+        if (((uint32_t)pl->b.work64 >> 24) != 0u) {
+            return;
+        }
+        if (sp->pl.trick == 3u) {
+            obj->b.anim_timer = 1;   /* func_060243A8 skips the child */
+            return;
+        }
+        sp->pl.anim.motion_req = 0xAE;
+        sp->pl.anim.motion_cur = 0;
+        sp->pl.motion_wait = 0x9E;
+        sp->pl.flags = PLAYER_INPUT_LOCK;
+        sp->pl.held = 0;
+        sp->pl.trig = 0;
+        sp->pl.action = -127;
+        if (sp->pl.thrust >= 0) {
+            sp->pl.thrust = -0x00020000;
+            pl->b.vy = -0x00050000;
+        }
+        int16_t a = math_atan2(pl->b.x - obj->b.x, pl->b.z - obj->b.z);
+        pl->b.rot_y = (int16_t)-(int16_t)((uint16_t)a + 0x8000u);
+        return;
+    }
+    /* NiGHTS (PRG4P 0x060B0DE0): turned to face away from the launcher;
+     * only a near-straight approach launches, unless rot_x is set. */
+    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                          pl->b.course, pl->b.course_pos);
+    uint16_t away = (uint16_t)math_atan2(obj->b.y - pl->b.y, -d);
+    int16_t off = (int16_t)(0x8000u + away - (uint16_t)w0_s16(pl, 4));
+    if (off < 0) {
+        off = (int16_t)-off;
+    }
+    if (obj->b.rot_x == 0 && off >= 0x1800) {
+        w0_set16(pl, 4, (int16_t)(away + 0x8000u));
+        return;
+    }
+    obj->b.anim_timer = 1;
+    player_launch(&sp->pl, pl, (int16_t)(0x8000u + away), 0x00040000);
+}
+
+/* PRG4P 0x060B0C58: the launcher's init. */
+static void launcher_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    int32_t r = (int32_t)w0_s16(obj, 4) << 8;
+    wr_w0_i32(obj, 4, r);
+    wr_w0_i32(obj, 0, (int32_t)(((int64_t)r * 0x01000000) >> 16));
+    obj->handler = launcher_handler;
+    obj->handler_id = 0x060B0C7Cu;
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -1572,6 +1649,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0528u) {
         obj->handler = geyser_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 6 && obj->handler_id == 0x060B0C58u) {
+        obj->handler = launcher_init_handler;
         return;
     }
     if (sp->gs.stage == 2 && obj->handler_id == 0x060BD020u) {

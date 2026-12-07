@@ -1739,6 +1739,44 @@ static void flight_move(struct player_state *ps, struct obj_node *obj,
     flight_integrate(ps, obj);
 }
 
+/* func_0602448C: a burst of speed. */
+static void player_boost(struct player_state *ps, int32_t boost)
+{
+    int32_t t = ps->thrust + boost;
+    ps->thrust = (t >= 0x00050000) ? 0x00050000 : t;
+    ps->inertia += (int32_t)((uint32_t)boost >> 1);
+    ps->boost_timer = 15;
+    ps->steer_lock = 0;
+}
+
+void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
+                   int32_t boost)
+{
+    if (ps->mode == PLAYER_MODE_CHILD) {
+        return;
+    }
+    ps->anim.morph_id = 11;
+    ps->anim.motion_req = 100;
+    ps->anim.alt_next = 100;
+    if (ps->motion_wait >= 0) {
+        ps->motion_wait = -1;
+        ps->flags &= 0xCFu;
+    }
+    ps->dash_timer = 30;
+    ps->dash = -15;
+    ps->steer_lock = 0;
+    if (ps->mode == PLAYER_MODE_HOLD) {
+        /* func_06024F04: let go. */
+        ps->held_obj->b.draw_flags &= (uint8_t)~2u;
+    }
+    ps->mode = PLAYER_MODE_FLIGHT;
+    obj->b.rot_z = dir;
+    set_body_word4(obj, (uint16_t)dir);
+    ps->inertia_ang = dir;
+    ps->pitch_ang = dir;
+    player_boost(ps, boost);
+}
+
 /* ---- Touching stage objects (func_060268F8) ---- */
 
 void touch_add(struct touch_list *tl, struct obj_node *obj, int16_t radius,
