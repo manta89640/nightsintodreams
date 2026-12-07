@@ -64,13 +64,15 @@ def effect_songs(stage: str) -> list[tuple[int, int]]:
     return sorted(found)
 
 
-def effect_script(stage: str, start: float = 1.0, every: float = 0.15) -> list[tuple[int, list[int]]]:
+def effect_script(stage: str) -> list[tuple[int, list[int]]]:
     """Driver commands that play every sound effect of a stage over its music, as
-    (sample, [command, parameters...]): each on the next of control numbers 1-7 in
-    turn, which stops what that number was playing, and every fourth stopped 70 ms in."""
+    (sample, [command, parameters...]): one each 150 ms from 1 s on, each on the next
+    of control numbers 1-7 in turn, which stops what that number was playing, and
+    every fourth stopped 70 ms in. The DSi's boot check plays the same
+    (snd_stage_effect_script)."""
     cmds = []
     for i, (bank, song) in enumerate(effect_songs(stage)):
-        at, ctl = int((start + every * i) * 44100), 1 + i % 7
+        at, ctl = 44100 + 6615 * i, 1 + i % 7
         cmds.append((at, [1, ctl, bank, song]))
         if i % 4 == 3:
             cmds.append((at + 3087, [2, ctl]))

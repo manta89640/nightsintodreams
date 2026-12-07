@@ -1,6 +1,7 @@
 #include <nds.h>
 #include <string.h>
 
+#include "common/sfx.h"
 #include "common/snd_stage.h"
 #include "music.h"
 #include "platform/platform.h"
@@ -8,9 +9,14 @@
 /* Two channels, hard left and hard right, loop over a buffer each. The ARM9
  * keeps rendering ahead of where they play. Nothing tells it where that is,
  * but they run off the clock the system tick does, a whole number of ticks to
- * a frame, so it counts. */
+ * a frame, so it counts.
+ * The game's sound effects go into the same renderer as it asks for them, so
+ * they are heard once what is rendered ahead has played: it renders twice the
+ * longest of the last few frames ahead, from a thirtieth of a second to an
+ * eighth. */
 #define RING        16384       /* frames in each channel's buffer: half a second at the mixer's rate */
-#define AHEAD       (MUSIC_RATE / 8)    /* frames kept rendered ahead of the channels */
+#define AHEAD_MIN   (MUSIC_RATE / 30)   /* frames kept rendered ahead of the channels */
+#define AHEAD_MAX   (MUSIC_RATE / 8)
 #define CHUNK       512
 #define TICKS       (MUSIC_TIMER * 2 / 64)      /* system ticks, of 64 system clocks, to a frame */
 #define CHANNEL     4           /* and the next: plain PCM channels, not the capture or PSG ones */
@@ -25,7 +31,36 @@ static struct snd_fast fast;
 static bool playing;
 static u64 started;             /* the tick the channels started on */
 static u32 rendered;            /* frames since then */
+static u32 last_played, longest[4];     /* where the channels were last frame; the last frames' lengths */
 static struct music_stats stats;
+
+static void effect_play(void *user, unsigned ctl, unsigned bank, unsigned song)
+{
+    (void)user;
+    snd_effect_start(&fast.song, ctl, bank, song);
+}
+
+static void effect_stop(void *user, unsigned ctl)
+{
+    (void)user;
+    snd_effect_stop(&fast.song, ctl);
+}
+
+static const struct sfx_sink effects = { effect_play, effect_stop, NULL };
+
+/* Frames to keep rendered ahead, from how long the last few frames took. */
+static u32 ahead(u32 played)
+{
+    u32 most = played - last_played;
+    last_played = played;
+    memmove(longest + 1, longest, sizeof longest - sizeof longest[0]);
+    longest[0] = most;
+    for (unsigned i = 1; i < 4; i++)
+        if (longest[i] > most)
+            most = longest[i];
+    most *= 2;
+    return most < AHEAD_MIN ? AHEAD_MIN : most > AHEAD_MAX ? AHEAD_MAX : most;
+}
 
 /* Renders up to the frame numbered `until` into the rings. */
 static void render(u32 until)
@@ -54,6 +89,7 @@ void music_stop(void)
 {
     if (!playing)
         return;
+    sfx_route(NULL);
     soundStop(BOTH);
     playing = false;
     snd_stage_free(&stage);
@@ -74,14 +110,16 @@ bool music_play(const char *stem)
         return false;
     }
     memset(&stats, 0, sizeof stats);
-    rendered = 0;
-    render(AHEAD);
+    memset(longest, 0, sizeof longest);
+    rendered = last_played = 0;
+    render(AHEAD_MAX);
     for (unsigned side = 0; side < 2; side++)
         soundPreparePcm(CHANNEL + side, 2047, side ? 127 : 0, MUSIC_TIMER, SoundMode_Repeat, SoundFmt_Pcm16, ring[side], 0,
                         sizeof ring[0] / 4);
     soundStart(BOTH);
     started = tickGetCount();
     playing = true;
+    sfx_route(&effects);
     return true;
 }
 
@@ -104,7 +142,8 @@ void music_frame(void)
         }
         rendered = played;
     }
-    render(played + AHEAD);
+    stats.ahead = ahead(played);
+    render(played + stats.ahead);
     stats.render_us = (unsigned)(plat_time_us() - t0);
 }
 

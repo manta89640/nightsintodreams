@@ -92,3 +92,23 @@ bool snd_stage_start_fast(const struct snd_stage *st, struct snd_fast *fast, uns
     snd_driver(st->tsk, st->tsk_size);
     return snd_fast_start(fast, &st->banks, st->parts, st->nparts, st->playlist, rate, st->words);
 }
+
+unsigned snd_stage_effect_script(const struct snd_stage *st, struct snd_command *cmd, unsigned max)
+{
+    unsigned n = 0, i = 0;
+    for (unsigned bank = 1; bank <= 3; bank++) {
+        const struct snd_banks *b = &st->banks;
+        if (!b->seq[bank] || b->seq_size[bank] < 2)
+            continue;
+        unsigned songs = be16(st->snd + (b->seq[bank] - SND_RAM_SND));
+        for (unsigned song = 0; song < songs; song++, i++) {
+            uint32_t at = SND_RATE + 6615u * i;
+            unsigned ctl = 1 + i % 7;
+            if (n < max)
+                cmd[n++] = (struct snd_command){ at, 1, (uint8_t)ctl, (uint8_t)bank, (uint8_t)song };
+            if (i % 4 == 3 && n < max)
+                cmd[n++] = (struct snd_command){ at + 3087, 2, (uint8_t)ctl, 0, 0 };
+        }
+    }
+    return n;
+}

@@ -17,15 +17,19 @@
 bool music_play(const char *stem);
 void music_stop(void);
 
-/* Once a frame: renders what the channels will play before the next one comes.
- * A frame that takes longer than the music is rendered ahead (an eighth of a
- * second) is heard as a skip: stop the music before loading a stage. */
+/* Once a frame: renders what the channels will play before the next one comes,
+ * and a frame or more beyond. A frame that takes longer than the music is
+ * rendered ahead (twice the longest of the last four frames, from a thirtieth
+ * to an eighth of a second) is heard as a skip: stop the music before loading a
+ * stage. While it plays, the game's sound effects (port/common/sfx.h) join it,
+ * heard that far ahead of now. */
 void music_frame(void);
 
 struct music_stats {
     unsigned render_us;     /* the last music_frame */
     unsigned frames;        /* audio frames it rendered */
     unsigned skips;         /* times the channels caught up with the rendering */
+    unsigned ahead;         /* frames it now keeps rendered ahead: how late an effect is heard */
 };
 void music_get_stats(struct music_stats *st);
 
