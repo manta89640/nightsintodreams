@@ -125,6 +125,7 @@ struct player_state {
     int16_t yaw_bank;      /* +14 */
     int16_t prev_roll;     /* +16 */
     int16_t roll_bank;     /* +18 */
+    int16_t body_turn;     /* +20: Magnet manager turn offset (PRG6P 0x060BC568) */
     int16_t hold_pos[4];   /* +24..+30: the held object's course_pos, x, y,
                               z, whole units */
     int32_t vel_extra;     /* +32 */

@@ -1451,22 +1451,20 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00 (Alps) tick 2519: NiGHTS brings the Ideya back to the Palace
-#    and the next mare starts (func_0603D9E8 .L0603DE18, not ported).
+#  - DEMO00 (Alps): exact to the end.
 #  - DEMO02 (Snow): exact to the end.
 #  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
 #    0x060B10B8; player mode 16, func_06022988, not ported).
 #  - DEMO06 (Ocean): exact to the end.
-#  - DEMO08 (Rubber) tick 3066: the child lands on a Rubber spring object
-#    (PRG5P 0x060BD200, not ported), which puts it on course 9.
-#  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
-#    NiGHTS' body (r13+20).
-EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3066, 10: 1709}
+#  - DEMO08 (Rubber): exact to the end.
+#  - DEMO10 (Magnet) tick 2023: a Magnet enemy (PRG6P 0x060B8B4C / 0x060B920A)
+#    grabs NiGHTS and locks input (PLAYER_INPUT_LOCK).
+EXACT_TICKS = {0: 3600, 2: 3600, 4: 1852, 6: 3600, 8: 3600, 10: 2023}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
-# Gouraud colours) is exact for. Each demo's lights diverge where a stage
-# object the port has (or doesn't) asks for a light preset not ported yet.
-EXACT_DRAW_TICKS = {0: 1549, 2: 1360, 4: 1853, 6: 1753, 8: 2279, 10: 1699}
+# Gouraud colours) is exact for: every demo now matches at least as far as its
+# state does (Alps, Snow, Ocean, and Rubber to the end).
+EXACT_DRAW_TICKS = {0: 3600, 2: 3600, 4: 1853, 6: 3600, 8: 3600, 10: 2025}
 
 
 def test_demo_replay(exe, ticks, jobs):

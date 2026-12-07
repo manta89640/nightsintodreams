@@ -850,10 +850,12 @@ static void ahead(int16_t ang, int32_t dist, int32_t *dx, int32_t *dz)
 }
 
 /* func_060265E8: the slope along the heading, from the floors 16 units
- * either side. (Standing on an object, obj+30 bit 3, the game takes GBR+0x24C
- * instead; not ported.) */
+ * either side (or GBR+0x24C = 0 while standing on a solid object, bit 3). */
 static int16_t child_slope(const struct obj_node *obj, const struct player_world *w)
 {
+    if (obj->b.draw_flags & 8u) {
+        return 0;
+    }
     int32_t dx, dz, c1, f1, c2, f2;
     ahead(obj->b.rot_y, (int32_t)0xFFF00000, &dx, &dz);
     ground_height(w->ground, obj->b.x + dx, obj->b.z + dz, obj->b.y, &c1, &f1);
@@ -2195,6 +2197,7 @@ void player_pack(const struct player_state *ps, uint8_t r12[64], uint8_t r13[64]
     put16(r13 + 14, (uint16_t)ps->yaw_bank);
     put16(r13 + 16, (uint16_t)ps->prev_roll);
     put16(r13 + 18, (uint16_t)ps->roll_bank);
+    put16(r13 + 20, (uint16_t)ps->body_turn);
     for (int k = 0; k < 4; k++) {
         put16(r13 + 24 + 2 * k, (uint16_t)ps->hold_pos[k]);
     }

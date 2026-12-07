@@ -160,6 +160,12 @@ struct stage_play {
         int16_t speed_w;     /* obj+70 */
         int32_t orbit_r;     /* obj+72 */
     } nightmaren;
+    struct {                 /* Magnet manager (PRG6P 0x060BC4B4..0x060BC612) */
+        uint8_t state;       /* 0=idle 0x060BC50C, 1=turn 0x060BC51C, 2=hold 0x060BC580, 3=return 0x060BC5B4 */
+        int16_t target;      /* 0x060BC4B8 */
+        int16_t timer;       /* 0x060BC4BA */
+        uint8_t polarity;    /* D_06043AB9 (0 or 4) */
+    } mag;
 };
 
 /* Loads stage (0, 2, ..., 10) for its demo. While the game loads, the

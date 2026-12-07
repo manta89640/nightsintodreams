@@ -148,7 +148,7 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
     mtx_translate(ms, o->x - x, o->y - y, o->z - z);
     mtx_scale(ms, (int32_t)o->gfx, (int32_t)o->gfx, (int32_t)o->gfx);
     mtx_rot_y(ms, o->rot_y);
-    int16_t bank = 0x4000;   /* plus r13+20, which nothing ported writes */
+    int16_t bank = (int16_t)(0x4000 + ps->body_turn); /* r13+20, PRG6P 0x060BC568 */
     mtx_rot_z(ms, (int16_t)(-(o->rot_z + bank) - bank));
     mtx_rot_y(ms, (int16_t)(o->rot_x - ps->yaw_bank));
 

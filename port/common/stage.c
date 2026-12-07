@@ -110,11 +110,26 @@ static void stage_lights_handler(struct obj_sys *sys, struct obj_node *obj, void
         sp->stage_lights_on = 1;
         return;
     }
-    /* The palace's obj+14: it has let NiGHTS out. */
+    /* func_0602CB08: preset 8 while child waits with palace NiGHTS out
+     * (play_state[9] == 0), or presets 9..12 once the mare's Capture breaks
+     * (play_state[9] > 0, by play_state[3] mare index). */
     if (sp->dualized == 0 && sp->palace && sp->palace->b.anim_index != 0) {
         light_request(&sp->light, 0, 8, 90);
+    } else if (sp->dualized > 0) {
+        uint8_t mare = sp->mare;
+        uint8_t preset = (mare < 3u) ? (uint8_t)(9u + mare) : 12u;
+        light_request(&sp->light, 0, preset, 90);
     }
-    light_request(&sp->light, 0, stage_light[(sp->gs.stage >> 1) % 6u], 50);
+    uint8_t dream_preset = stage_light[(sp->gs.stage >> 1) % 6u];
+    if (sp->gs.stage == 6 && sp->pl_obj->b.z < 0x0C280000) {
+        /* PRG4P 0x060B0264: Ocean underwater/cave zone. */
+        dream_preset = 26;
+    } else if (sp->gs.stage == 8 && sp->pl_obj->b.x >= 0x10000000 &&
+               (sp->pl_obj->b.z < 0x05380000 || sp->pl_obj->b.z >= 0x10300000)) {
+        /* PRG5P 0x060B043A: Rubber indoor zone. */
+        dream_preset = 27;
+    }
+    light_request(&sp->light, 0, dream_preset, 50);
 }
 
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -495,6 +510,27 @@ static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         obj->handler_id = 0x060222A0u;
     }
 
+    if (sp->p2.step == 3) {
+        /* func_06022152: mare-clear celebration afterimage. */
+        if (ps->anim.motion_req == 0x0036) {
+            obj->b.work0[6] = 0x00;
+            obj->b.work0[7] = 0x01;
+            obj->b.work0[0] = 1;
+            obj->b.draw_flags |= OBJ_DRAW_HIDDEN;
+            sp->p2.step = 2;
+            obj->handler_id = 0x060222A0u;
+            return;
+        }
+        if (sp->pl.anim.motion_req == 0x005F && sp->pl.anim.blend_timer > 1u) {
+            obj->b.x = pl->b.x;
+            obj->b.y = pl->b.y;
+            obj->b.z = pl->b.z;
+            return;
+        }
+        p2_animate_and_draw(sp);
+        return;
+    }
+
     /* .L060222A0 */
     if ((pl->b.work0[7] & 0x70u) == 0u) {
         return;   /* the player is NiGHTS */
@@ -756,13 +792,16 @@ static int solid_shape_test(const uint8_t *shape, int32_t scale,
 }
 
 /* func_06017A98 / func_060179B4 / func_06017984: collide player against a
- * solid model's shape list. Returns -1 (none), 0 (wall), or 1 (top). */
+ * solid model's shape list. Returns -1 (none), 0 (wall), or 1 (top), and
+ * optionally writes the last matched face bitmask (r14 / GBR+102) to out_hit. */
 static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                          uint32_t tbl_addr, int32_t scale,
                          int32_t ox, int32_t oy, int32_t oz,
-                         int32_t flags_mask, int16_t rot_y, int16_t rot_z)
+                         int32_t flags_mask, int16_t rot_y, int16_t rot_z,
+                         int *out_hit)
 {
     int16_t res = -1;
+    int hit_out = 0;
     const uint8_t *tbl = stage_mem(sp, tbl_addr, 4u);
     if (!tbl) {
         return -1;
@@ -810,6 +849,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 pl->b.draw_flags |= 8u;
                 sp->pl.heading = 0;
                 res = 1;
+                hit_out = hit;
             } else {
                 sp->trail[head_idx].x = out_pos[0];
                 sp->trail[head_idx].y = out_pos[1];
@@ -828,6 +868,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 pl->b.course = obj->b.course;
                 if (res <= 0) {
                     res = 0;
+                    hit_out = hit;
                 }
             }
         }
@@ -847,6 +888,9 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
         if (sp->pl.inertia >= (4 << 16)) sp->pl.inertia = 4 << 16;
         if (sp->pl.thrust >= (4 << 16)) sp->pl.thrust = 4 << 16;
     }
+    if (out_hit) {
+        *out_hit = hit_out;
+    }
     return res;
 }
 
@@ -865,16 +909,141 @@ static void stage_add_solid(struct stage_play *sp, const struct obj_node *obj,
     b->boxes = boxes;
 }
 
+/* .L0603E5DC: alternate OBJ_DRAW_HIDDEN between player_obj and player_obj_p2. */
+static void mare_flicker_players(struct stage_play *sp)
+{
+    uint32_t sel = (sp->gs.tick_count >> 1) & 1u;
+    struct obj_node *objs[2] = { sp->pl_obj, sp->p2.obj };
+    for (uint32_t k = 0; k < 2u; k++) {
+        if (!objs[k]) {
+            continue;
+        }
+        if (k == sel) {
+            objs[k]->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
+        } else {
+            objs[k]->b.draw_flags |= OBJ_DRAW_HIDDEN;
+        }
+    }
+}
+
+/* func_0603E688: ease camera distance back out to 0x100 after mare clear. */
+static void mare_cam_out_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int16_t d = (int16_t)(sp->cam.dist + 2);
+    if (d >= 0x0100) {
+        sp->cam.dist = 0x0100;
+        sp->pl_obj->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
+        obj_free(sys, obj);
+        return;
+    }
+    sp->cam.dist = d;
+    mare_flicker_players(sp);
+}
+
+/* func_0603E66C: hold close camera distance for 100 ticks. */
+static void mare_cam_hold_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    uint16_t t = (uint16_t)(w0_s16(obj, 0) - 1);
+    if (t == 0u) {
+        obj->handler = mare_cam_out_handler;
+        obj->handler_id = 0x0603E688u;
+    } else {
+        w0_set16(obj, 0, (int16_t)t);
+    }
+    mare_flicker_players(sp);
+}
+
+/* func_0603E638: pull camera distance in to 0xA0 on mare clear. */
+static void mare_cam_in_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    int16_t d = (int16_t)(sp->cam.dist - 6);
+    if (d < 0x00A0) {
+        sp->cam.dist = 0x00A0;
+        w0_set16(obj, 0, 0x0064);
+        obj->handler = mare_cam_hold_handler;
+        obj->handler_id = 0x0603E66Cu;
+    } else {
+        sp->cam.dist = d;
+    }
+    mare_flicker_players(sp);
+}
+
+/* func_06026728: mare-clear celebration pose for NiGHTS and player_obj_p2. */
+static void player_mare_clear(struct stage_play *sp)
+{
+    struct obj_node *pl = sp->pl_obj;
+    pl->b.work64 = (int32_t)(((uint32_t)(uint8_t)-76 << 24) |
+                             ((uint32_t)pl->b.work64 & 0x00FFFFFFu));
+    pl->b.rot_z = 0;
+    w0_set16(pl, 4, 0);
+    pl->b.vy = 0;
+    memset(pl->b.work0, 0, 4);
+    sp->pl.thrust = 0;
+    sp->pl.inertia = 0;
+    sp->pl.flags |= PLAYER_MOVE_LOCK | PLAYER_INPUT_LOCK;
+    sp->pl.held = 0;
+    sp->pl.trig = 0;
+    sp->pl.trigger_pose = 0;
+    sp->pl.hit_cooldown = 0;
+    sp->pl.steer_lock = 0;
+    if (sp->pl.mode == PLAYER_MODE_HOLD && sp->pl.held_obj) {
+        sp->pl.held_obj->b.draw_flags &= (uint8_t)~2u;
+    }
+    sp->pl.mode = PLAYER_MODE_FLIGHT;
+    sp->pl.anim.motion_req = 0x005F;
+    sp->pl.motion_wait = 54;
+    if (sp->p2.obj) {
+        struct obj_node *p2 = sp->p2.obj;
+        sp->p2.step = 3;
+        p2->handler_id = 0x06022152u;
+        p2->b.gouraud = 0x1909;
+        p2->b.x = pl->b.x;
+        p2->b.y = pl->b.y;
+        p2->b.z = pl->b.z;
+        p2->b.rot_x = pl->b.rot_x;
+        p2->b.rot_y = pl->b.rot_y;
+        p2->b.rot_z = pl->b.rot_z;
+        sp->p2.ps.anim.motion_req = 0x0060;
+        sp->p2.ps.anim.frame = 0;
+        p2->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
+        /* func_06021F04: D_06021F28[stage >> 1] = 2 (Claris) or 1 (Elliot). */
+        uint8_t ch = ((sp->gs.stage >> 1) & 1u) ? 1u : 2u;
+        p2->b.work0[6] = ch;
+        p2->b.work0[7] = (uint8_t)((ch << 4) | 1u);
+    }
+}
+
+static void capture0_idle_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+
 /* func_0603D9B6 / func_0603E438 / func_0603E4D0: Ideya Palace roof clamp,
  * solid box registration, child-to-NiGHTS dualization, and camera distance ease. */
 static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     struct stage_play *sp = user;
-    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
-        if (sp->palace == obj) {
-            sp->palace = NULL;
+    /* func_0603D9B6: only frees on state == -128; when out of the spawn window
+     * (state != 0), clears D_060F30F4 (.L0603E120) and stays allocated so it
+     * resumes immediately on re-entry without re-running func_0603D8A0. */
+    if (obj->spawn_slot != 0u && obj->spawn_slot <= sp->spawn.count) {
+        struct spawn_slot *sl = &sp->spawn.slots[obj->spawn_slot - 1u];
+        if (sl->state == -128) {
+            sl->state = 1;
+            if (sp->palace == obj) {
+                sp->palace = NULL;
+            }
+            obj_free(sys, obj);
+            return;
         }
-        return;
+        if (sl->state != 0) {
+            if (sp->palace == obj) {
+                sp->palace = NULL;
+            }
+            return;
+        }
     }
     sp->palace = obj;
     int32_t px = obj->b.x;
@@ -904,7 +1073,7 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     if (pl->b.work0[6] != 0) {
         if (sp->dualized < 0) {
             int hit = solid_collide(sp, obj, 0x0603D920u, 0x00010000,
-                                    px, py, pz, 4, pal_ry, obj->b.rot_z);
+                                    px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
             if (hit == 0) {
                 /* Bounce child back from locked Palace (0x0603DB1C). */
                 sp->pl.anim.motion_req = 0x00AE;
@@ -925,11 +1094,11 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             }
         } else {
             solid_collide(sp, obj, 0x0603D930u, 0x00010000,
-                          px, py, pz, 4, pal_ry, obj->b.rot_z);
+                          px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
         }
     } else {
         solid_collide(sp, obj, 0x0603D94Cu, 0x00010000,
-                      px, py, pz, 4, pal_ry, obj->b.rot_z);
+                      px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
     }
 
     if (sp->nights && sp->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
@@ -952,11 +1121,9 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
 
     /* func_0603D9E8 .L0603DCC0: NiGHTS flying through the Palace, the same
      * way as last time, completes a lap: what was collected comes back. */
-    if (pl->b.y < py && sp->gs.freeze == 0 && pl->b.work0[6] == 0u) {
-        int32_t dx = px - pl->b.x;
-        int32_t dz = pz - pl->b.z;
-        int32_t d2x = math_mul_hi(dx, dx);
-        if (d2x < 0x0400 && d2x + math_mul_hi(dz, dz) < 0x0400) {
+    int in_palace = (pl->b.y < py && near_2d(px - pl->b.x, pz - pl->b.z, 0x0400));
+    if (in_palace) {
+        if (sp->gs.freeze == 0 && pl->b.work0[6] == 0u) {
             int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
                                   pl->b.course, pl->b.course_pos);
             int8_t side = (d >= 0) ? 1 : -1;
@@ -972,12 +1139,14 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
                 }
             }
         }
+    } else {
+        obj->b.work0[2] = 0;    /* .L0603DFEC */
     }
 
-    /* Dualization trigger (func_0603DC7A..func_0603DE18): child below palace->y,
-     * within 2D squared distance 0x400 (func_06017440), within +-0xA0 in Y,
-     * and not yet dualized. */
-    if (sp->dualized == 0 && pl->b.y < py &&
+    /* Dualization & end-of-mare trigger (func_0603DC7A..func_0603DE18):
+     * player below palace->y, within 2D squared distance 0x400 (func_06017440),
+     * within +-0xA0 in Y, and play_state[9] >= 0. */
+    if (sp->dualized >= 0 && pl->b.y < py &&
         ((uint32_t)pl->b.work64 >> 24) == 0u &&
         pl->b.y >= py - 0x00A00000 && pl->b.y < py + 0x00A00000) {
         int32_t dx = px - pl->b.x;
@@ -985,19 +1154,82 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
         int32_t d2x = math_mul_hi(dx, dx);
         int32_t d2z = math_mul_hi(dz, dz);
         if (d2x < 0x0400 && d2x + d2z < 0x0400) {
-            sp->dualized = -1;
-            if (pl->b.work0[6] != 0) {
-                player_enter_flight(&sp->pl, pl, &sp->pw,
-                                    obj->b.course_pos, obj->b.course,
-                                    py + (int32_t)0xFFB00000);
-                sfx_play(4, 1, 58);     /* 0x0603E486 */
-                sp->cam.yaw_offset = 0;
-                sp->cam_dist_ease = 1;
+            if (sp->dualized == 0) {
+                sp->dualized = -1;
+                if (pl->b.work0[6] != 0) {
+                    player_enter_flight(&sp->pl, pl, &sp->pw,
+                                        obj->b.course_pos, obj->b.course,
+                                        py + (int32_t)0xFFB00000);
+                    sfx_play(4, 1, 58);     /* 0x0603E486 */
+                    sp->cam.yaw_offset = 0;
+                    sp->cam_dist_ease = 1;
+                }
+                sp->gs.time_left = 0x1C20;
+                /* func_0603E9D0(0): Nightmaren #0 stops following the player. */
+                sp->nightmaren.mgr_mask |= 1u;
+                sp->nightmaren.mgr_cmd = 1;
+            } else {
+                /* .L0603DE18: NiGHTS returns with a freed Ideya, starting the
+                 * next mare. */
+                sp->gs.time_left = 0x1C20;
+                sp->dualized = -1;
+                pl->b.course_pos = obj->b.course_pos;
+                pl->b.y = py + (int32_t)0xFFB00000;
+                if (sp->mare != 3 && pl->b.work0[6] == 0u) {
+                    player_mare_clear(sp);
+                    int failed = 0;
+                    struct obj_node *mc = obj_alloc(sys, OBJ_LIST_EFFECT, &failed);
+                    if (!failed) {
+                        mc->handler = mare_cam_in_handler;
+                        mc->handler_id = 0x0603E638u;
+                    }
+                }
+                /* func_0603E9D0(mare + 1): Nightmaren #(mare+1) flies to Palace. */
+                if (sp->mare == 0) {
+                    sp->nightmaren.mgr_mask |= 2u;
+                    sp->nightmaren.mgr_cmd = 1;
+                }
+                /* func_0603E74E: advance mare and update D_06018CBC branch flags. */
+                if (sp->mare < 3) {
+                    sp->mare++;
+                }
+                if (sp->nights && sp->nights_size >= (0x0603ECE0u - 0x06004000u) + 28u) {
+                    uint32_t bptr = be32(sp->nights + (0x0603ECE0u - 0x06004000u) +
+                                         (uint32_t)(sp->gs.stage >> 1) * 4u);
+                    const uint8_t *bp = stage_mem(sp, bptr + (uint32_t)sp->mare * 4u, 4u);
+                    if (bp) {
+                        sp->path.branch_flags = (uint16_t)(
+                            (sp->path.branch_flags & be16(bp)) | be16(bp + 2));
+                    }
+                }
+                /* func_0603E964: spawn the next mare's Ideya Capture. */
+                if (sp->nights && sp->nights_size >= (0x0603EB54u - 0x06004000u) + 28u) {
+                    uint32_t list_addr = be32(sp->nights + (0x0603EB54u - 0x06004000u) +
+                                              (uint32_t)(sp->gs.stage >> 1) * 4u);
+                    const uint8_t *ep = stage_mem(sp, list_addr + (uint32_t)sp->mare * 4u, 4u);
+                    if (ep) {
+                        int32_t rec_addr = (int32_t)be32(ep);
+                        const uint8_t *rec = (rec_addr >= 0) ? stage_mem(sp, (uint32_t)rec_addr, 8u) : NULL;
+                        int failed = 0;
+                        struct obj_node *cap = rec ? obj_alloc(sys, OBJ_LIST_EFFECT, &failed) : NULL;
+                        if (cap && !failed) {
+                            int32_t w0 = (int32_t)be32(rec);
+                            int32_t w1 = (int32_t)be32(rec + 4);
+                            cap->b.course = (int8_t)(w0 & 0xFF);
+                            cap->b.course_pos = w0;
+                            cap->b.work64 = w1;
+                            path_place_obj(&sp->path, cap);
+                            int32_t fl, cl;
+                            ground_height(&sp->ground, cap->b.x, cap->b.z,
+                                          (w1 < 0) ? -w1 : w1, &cl, &fl);
+                            cap->b.y = fl - 0x00300000;
+                            cap->handler = capture0_idle_handler;
+                            cap->handler_id = 0x0603F238u;
+                            sp->chips_needed = 20;
+                        }
+                    }
+                }
             }
-            sp->gs.time_left = 0x1C20;
-            /* func_0603E9D0(0): Nightmaren #0 stops following the player. */
-            sp->nightmaren.mgr_mask |= 1u;
-            sp->nightmaren.mgr_cmd = 1;
         }
     }
 
@@ -1055,7 +1287,7 @@ static void static_solid_handler(struct obj_sys *sys, struct obj_node *obj, void
             }
             solid_collide(sp, obj, tbl_addr + 4u, scale,
                           obj->b.x, obj->b.y, obj->b.z,
-                          flags_mask, ry, obj->b.rot_z);
+                          flags_mask, ry, obj->b.rot_z, NULL);
         }
     }
     /* func_0603CF94: on draw passes, step any per-axis rotation in work0[0]. */
@@ -1240,7 +1472,8 @@ static void paraloop_form_handler(struct obj_sys *sys, struct obj_node *obj, voi
     sp->paraloop_live = -1;
     obj->b.rot_y = sp->pl_obj->b.rot_y;
     w0_set16(obj, LOOP_TIMER, 30);
-    /* Also: the loop's size for the score (D_060FFE70), a sound, and the
+    sfx_play(1, 1, 6);          /* 0x06018878 */
+    /* Also: the loop's size for the score (D_060FFE70) and the
      * ring it draws (func_06018A14, on obj_list_stage). */
     obj->handler = paraloop_handler;
     obj->handler_id = 0x06018910u;
@@ -1356,6 +1589,7 @@ static void blue_chip_handler(struct obj_sys *sys, struct obj_node *obj, void *u
         if (sp->chips_held < 99u) {
             sp->chips_held++;
         }
+        sfx_play(5, 1, 15);     /* 0x06042978 */
         stage_collect_free(sp, sys, obj);
     }
 }
@@ -1394,6 +1628,7 @@ static void yellow_star_handler(struct obj_sys *sys, struct obj_node *obj, void 
         if (sp->stars_held < 255u) {
             sp->stars_held++;
         }
+        sfx_play(4, 1, 22);     /* 0x06042BF4 */
         stage_collect_free(sp, sys, obj);
     }
 }
@@ -1525,6 +1760,7 @@ static void capture0_absorb_handler(struct obj_sys *sys, struct obj_node *obj, v
             obj->b.work0[9] = 0x6Cu;
             obj->handler = capture0_break_handler;
             obj->handler_id = 0x0603F714u;
+            sfx_play(4, 1, 32); /* 0x0603F6B6 */
             return;
         }
         sp->chips_held = 0;
@@ -1705,6 +1941,9 @@ static void geyser_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     struct obj_node *pl = sp->pl_obj;
     if (obj->b.anim_timer == 0u) {
         int16_t cnt = (int16_t)((uint32_t)obj->b.work76 >> 16);
+        if (obj->b.anim_index != 0u && (sp->gs.tick_count & 15u) == 0u) {
+            sfx_play(3, 3, 11); /* PRG4P 0x060B0716 */
+        }
         if (obj->b.anim_index != 0u && pl->b.work0[6] == 0u &&
             pl->b.course == obj->b.course) {
             sp->pl.thrust -= (sp->pl.thrust >> 4);
@@ -2081,6 +2320,7 @@ static void launcher_handler(struct obj_sys *sys, struct obj_node *obj, void *us
         /* PRG4P 0x060B0E88: ready again once NiGHTS has left. */
         if (!near) {
             obj->b.anim_timer = 0;
+            sfx_play(3, 3, 5);  /* PRG4P 0x060B0EA8 */
         }
         return;
     }
@@ -2127,6 +2367,7 @@ static void launcher_handler(struct obj_sys *sys, struct obj_node *obj, void *us
     }
     obj->b.anim_timer = 1;
     player_launch(&sp->pl, pl, (int16_t)(0x8000u + away), 0x00040000);
+    sfx_play(3, 3, 5);          /* PRG4P 0x060B0E48 */
 }
 
 /* PRG4P 0x060B0C58: the launcher's init. */
@@ -2141,6 +2382,691 @@ static void launcher_init_handler(struct obj_sys *sys, struct obj_node *obj, voi
     obj->handler_id = 0x060B0C7Cu;
 }
 
+/* func_06043DB2: bounce NiGHTS off a solid model's face (called with r0/r14
+ * from solid_collide). */
+static void nights_solid_bounce(struct stage_play *sp, struct obj_node *obj,
+                                int r, int hit)
+{
+    struct obj_node *pl = sp->pl_obj;
+    if (r < 0) {
+        obj->b.vx = pl->b.course_pos;
+        obj->b.vy = pl->b.y;
+        return;
+    }
+    int16_t ang;
+    if (hit & 6) {
+        if ((hit & 2) == 0 && (uint16_t)(pl->b.rot_z + 0x4000) <= 0x8000u) {
+            /* 0x06043DEA: ceiling/floor glance, restore previous pos only. */
+            pl->b.y = obj->b.vy;
+            pl->b.course_pos = obj->b.vx;
+            return;
+        }
+        ang = (int16_t)(-w0_s16(pl, 4) + 0x8000);
+    } else {
+        ang = (int16_t)(-w0_s16(pl, 4));
+    }
+    w0_set16(pl, 4, ang);
+    pl->b.rot_z = ang;
+    sp->pl.inertia_ang = ang;
+    sp->pl.pitch_ang = ang;
+    pl->b.y = obj->b.vy;
+    pl->b.course_pos = obj->b.vx;
+}
+
+/* 0x06043E0C / func_06043E24: scaled static solid platform (shape table in
+ * obj+8, scale in obj+4 << 8). */
+static void solid_scaled_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    uint32_t tbl_addr = (uint32_t)rd_w0_i32(obj, 8);
+    int32_t scale = (int32_t)w0_s16(obj, 4) << 8;
+    if (sp->pl_obj->b.work0[6] != 0u) {
+        solid_collide(sp, obj, tbl_addr, scale,
+                      obj->b.x, obj->b.y, obj->b.z,
+                      4, obj->b.rot_y, obj->b.rot_z, NULL);
+    } else if (obj->b.rot_x != 0) {
+        int hit = 0;
+        int r = solid_collide(sp, obj, tbl_addr, scale,
+                              obj->b.x, obj->b.y, obj->b.z,
+                              4, obj->b.rot_y, obj->b.rot_z, &hit);
+        nights_solid_bounce(sp, obj, r, hit);
+    }
+}
+
+/* PRG5P 0x060BDFA0 / 0x060BDFE8: Rubber's solid cannon/mouth prop.
+ * For the child it is a static solid (scale 0x1A000, shape 0x060BE384);
+ * NiGHTS capture state (0x060BE1E8) not ported. */
+static void rubber_cannon_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    int16_t ry = (int16_t)(obj->b.rot_y + w0_s16(obj, 2));
+    if (sp->pl_obj->b.work0[6] != 0u) {
+        solid_collide(sp, obj, 0x060BE384u, 0x0001A000,
+                      obj->b.x, obj->b.y, obj->b.z, 4, ry, 0, NULL);
+    } else {
+        int hit = 0;
+        int r = solid_collide(sp, obj, 0x060BE384u, 0x0001A000,
+                              obj->b.x, obj->b.y, obj->b.z, 4, ry, 0, &hit);
+        nights_solid_bounce(sp, obj, r, hit);
+    }
+}
+
+static void rubber_cannon_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    w0_set16(obj, 2, 0x4000);
+    obj->b.rot_x = (int16_t)0xF000;
+    obj->b.rot_z = (int16_t)0xD000;
+    obj->handler = rubber_cannon_handler;
+    obj->handler_id = 0x060BDFE8u;
+}
+
+/* PRG5P 0x060BE86C / 0x060BE888 / 0x060BE8A4 / 0x060BE8C0 / 0x060BE8F6 ->
+ * 0x06043CD4: Rubber scaled solid platforms. */
+static void rubber_solid_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    uint32_t tbl = (obj->handler_id == 0x060BE8F6u) ? 0x060BE914u : 0x060BE8DCu;
+    wr_w0_i32(obj, 8, (int32_t)tbl);
+    obj->handler = solid_scaled_handler;
+    obj->handler_id = 0x06043E0Cu;
+}
+
+/* ---- Rubber (stage 8): spring cushion (PRG5P 0x060BD1E4 / 0x060BD200) ---- */
+static void rubber_spring_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+
+/* PRG5P 0x060BD498: spring morphing back to rest after a bounce. */
+static void rubber_spring_morph_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    int hit = 0;
+    solid_collide(sp, obj, 0x060BD5A8u, 0x00010000,
+                  obj->b.x, obj->b.y, obj->b.z, 4, 0, 0, &hit);
+    /* NiGHTS hitting a morphing spring also calls func_06043DB2 (0x060BD4D8);
+     * not ported yet. */
+    if (sp->gs.draw_pass != 0u) {
+        return;
+    }
+    uint32_t idx = (uint32_t)obj->b.gfx >> 16;
+    int32_t step = (idx < 3u) ? 0x3333 : (idx == 3u ? 0x5555 : 0);
+    obj->b.gfx = (uint32_t)((int32_t)obj->b.gfx + step);
+    if ((int32_t)obj->b.gfx >= 0x00040000) {
+        obj->handler = rubber_spring_handler;
+        obj->handler_id = 0x060BD200u;
+    }
+}
+
+/* PRG5P 0x060BD428: 10-tick hold on top of the spring, then launch. */
+static void rubber_spring_launch_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    uint16_t t = (uint16_t)(w0_s16(obj, 0) - 1);
+    w0_set16(obj, 0, (int16_t)t);
+    if (t != 0u) {
+        rubber_spring_morph_handler(sys, obj, user);
+        return;
+    }
+    sp->pl.flags &= (uint8_t)~PLAYER_MOVE_LOCK;
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u) {
+        /* Child launch (0x060BD446). */
+        sp->pl.action = -127;
+        pl->b.draw_flags &= (uint8_t)~8u;
+        pl->b.vy = (int32_t)0xFFF90000;
+        sp->pl.thrust += 0x00030000;
+        sp->pl.anim.motion_req = 0x0081;
+        sp->pl.dash = 0;
+        sp->pl.jump_kind = 4;
+    } else {
+        /* NiGHTS launch (0x060BD402 / 0x060BD480). */
+        int16_t rz = obj->b.rot_z;
+        pl->b.rot_z = rz;
+        w0_set16(pl, 4, rz);
+        sp->pl.inertia_ang = rz;
+        sp->pl.pitch_ang = rz;
+        pl->b.vx = 0;
+        pl->b.vy = 0;
+        sp->pl.inertia += 0x00090000;
+        obj->handler = rubber_spring_morph_handler;
+        obj->handler_id = 0x060BD498u;
+    }
+    rubber_spring_morph_handler(sys, obj, user);
+}
+
+/* PRG5P 0x060BD200: spring cushion at rest. */
+static void rubber_spring_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    int hit = 0;
+    int r = solid_collide(sp, obj, 0x060BD5A8u, 0x00010000,
+                          obj->b.x, obj->b.y, obj->b.z, 4, 0, 0, &hit);
+    struct obj_node *pl = sp->pl_obj;
+    if (r >= 0) {
+        if (hit & 4) {
+            /* Top face hit (0x060BD32C). */
+            sp->pl.flags |= PLAYER_MOVE_LOCK;
+            w0_set16(obj, 0, 10);
+            obj->handler = rubber_spring_launch_handler;
+            obj->handler_id = 0x060BD428u;
+            sfx_play(3, 3, 8);          /* PRG5P 0x060BD35A */
+            obj->b.gfx = 0;
+            return;
+        }
+        if (r == 1) {
+            if (pl->b.work0[6] == 0u) { /* 0x060BD3B2 */
+                sp->pl.inertia_ang = (int16_t)(sp->pl.inertia_ang + 0x8000);
+                sp->pl.inertia = 0x00080000;
+                obj->handler = rubber_spring_morph_handler;
+                obj->handler_id = 0x060BD498u;
+                sfx_play(3, 3, 8);      /* PRG5P 0x060BD35A */
+                obj->b.gfx = 0;
+            }
+            return;
+        }
+        if (pl->b.work0[6] == 0u) {     /* side hit by NiGHTS, 0x060BD2E2 */
+            obj->handler = rubber_spring_morph_handler;
+            obj->handler_id = 0x060BD498u;
+            w0_set16(pl, 4, (int16_t)(-w0_s16(pl, 4) + 0x8000));
+            pl->b.rot_z = (int16_t)(-pl->b.rot_z + 0x8000);
+            sp->pl.inertia_ang = (int16_t)(-sp->pl.inertia_ang + 0x8000);
+            sp->pl.pitch_ang = (int16_t)(-sp->pl.pitch_ang + 0x8000);
+            pl->b.y = obj->b.vy;
+            pl->b.course_pos = obj->b.vx;
+            sfx_play(3, 3, 8);          /* PRG5P 0x060BD35A */
+            obj->b.gfx = 0;
+        }
+        return;
+    }
+    obj->b.vx = pl->b.course_pos;
+    obj->b.vy = pl->b.y;
+}
+
+/* PRG5P 0x060BD1E4: spring cushion init. */
+static void rubber_spring_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    w0_set16(obj, 0, 0);
+    obj->b.gfx = 0;
+    obj->handler = rubber_spring_handler;
+    obj->handler_id = 0x060BD200u;
+}
+
+/* ---- Magnet (stage 10): body-turn manager & magnet objects (PRG6P) ---- */
+
+/* PRG6P 0x060BC51C / 0x060BC5B4: ease obj->rot_x 1/8 toward target,
+ * writing (next - pl->rot_z) >> 1 into player r13+20 (body_turn). */
+static int magnet_ease_angle(struct obj_node *obj, const struct obj_node *pl,
+                             struct player_state *ps, int16_t tgt16)
+{
+    int32_t cur = obj->b.rot_x;
+    int32_t tgt = tgt16;
+    int32_t diff = tgt - cur;
+    if (diff < 0) {
+        diff = -diff;
+    }
+    if (diff > 0x8000) {
+        tgt = (uint16_t)tgt;
+        cur = (uint16_t)cur;
+    }
+    int32_t next = ((int32_t)(int16_t)cur * 7 + tgt) >> 3;
+    obj->b.rot_x = (int16_t)next;
+    int32_t rem = tgt - next;
+    if (rem <= 0) {
+        rem = -rem;
+    }
+    ps->body_turn = (int16_t)((next - (int32_t)pl->b.rot_z) >> 1);
+    return rem <= 0x400;
+}
+
+/* PRG6P 0x060BC4E4: Magnet manager on obj_list_effect. */
+static void magnet_mgr_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (sp->mare == 2) {
+        obj_free(sys, obj);
+        return;
+    }
+    const struct obj_node *pl = sp->pl_obj;
+    switch (sp->mag.state) {
+    case 0: /* 0x060BC50C: idle */
+        obj->b.rot_x = (int16_t)(pl->b.rot_z + sp->pl.body_turn);
+        break;
+    case 1: /* 0x060BC51C: turning toward magnet target */
+        if (magnet_ease_angle(obj, pl, &sp->pl, sp->mag.target)) {
+            sp->mag.state = 2; /* 0x060BC580 */
+        }
+        break;
+    case 2: /* 0x060BC580: holding */
+        sp->pl.body_turn = (int16_t)(((int32_t)obj->b.rot_x - (int32_t)pl->b.rot_z) >> 1);
+        if (--sp->mag.timer < 0) {
+            sp->mag.state = 3; /* 0x060BC5B4 */
+            sp->mag.timer = 0;
+        }
+        break;
+    case 3: /* 0x060BC5B4: returning to pl->rot_z */
+        if (magnet_ease_angle(obj, pl, &sp->pl, pl->b.rot_z)) {
+            sp->mag.state = 0; /* 0x060BC50C */
+        }
+        break;
+    }
+}
+
+/* PRG6P 0x060BBB90[0..7]: rotate (course_delta, dy) into magnet-local space. */
+static void magnet_local(uint8_t dir, int32_t *io_x, int32_t *io_y)
+{
+    int32_t x = *io_x, y = *io_y, t;
+    switch (dir & 7u) {
+    case 0: /* 0x060BC16E */
+        y += (int32_t)0xFF920000;
+        break;
+    case 1: /* 0x060BC1A8 */
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = t;
+        break;
+    case 2: /* 0x060BC188 */
+        t = x;
+        x = -y;
+        y = t + (int32_t)0xFF810000;
+        break;
+    case 3: /* 0x060BC1D4 */
+        y = -y;
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    case 4: /* 0x060BC178 */
+        y = -(y + 0x007B0000);
+        x = -x;
+        break;
+    case 5: /* 0x060BC200 */
+        t = fxmul(0xB504, x - y);
+        y = -fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    case 6: /* 0x060BC198 */
+        t = x;
+        x = y;
+        y = -t + (int32_t)0xFF810000;
+        break;
+    case 7: /* 0x060BC22C */
+        x = -x;
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    }
+    *io_x = x;
+    *io_y = y;
+}
+
+/* PRG6P 0x060BBC14: Magnet stage object (attracts same polarity, repels opposite). */
+static void magnet_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (obj->b.work0[0] == 0u && spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u) {
+        /* Child branch (0x060BC134): solid model only. */
+        solid_collide(sp, obj, (uint32_t)obj->b.vz, 0x00010000,
+                      obj->b.x, obj->b.y, obj->b.z, 4,
+                      obj->b.rot_y, obj->b.rot_z, NULL);
+        return;
+    }
+    uint8_t m = obj->b.work0[12];
+    if (m != (uint8_t)sp->mare && !(m == 4u && (sp->mare == 1 || sp->mare == 3))) {
+        return;
+    }
+
+    int32_t r14 = obj->b.y - pl->b.y;
+    int32_t r13 = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                            pl->b.course, pl->b.course_pos);
+    magnet_local(obj->b.work0[8], &r13, &r14);
+
+    if (r14 > 0 && r14 <= 0x012C0000 &&
+        r13 <= 0x00500000 && r13 >= -0x00500000) {
+        sp->pl.vel_extra = 0;
+        sp->pl.grav_y = 0;
+        int far;
+        if (obj->b.work0[1] != sp->mag.polarity) {
+            /* Repel (0x060BBD1A). */
+            far = (r14 > 0x00140000);
+            int push_away = 0;
+            if (sp->mag.state != 2u) {
+                sp->mag.state = 1u;
+                sp->mag.target = (int16_t)(-obj->b.rot_z + 0x8000);
+                push_away = 1;
+            } else {
+                sp->mag.timer = 5;
+                int16_t rz = obj->b.rot_z;
+                int16_t pa = w0_s16(pl, 4);
+                int in_cone;
+                if (rz == (int16_t)0x8000) {
+                    in_cone = (pa > (int16_t)0xD556 && (int32_t)pa <= 0x2AAA);
+                } else {
+                    int32_t lo = (uint16_t)(-rz + 0x8000 - 0x2AAA);
+                    int32_t upa = (uint16_t)pa;
+                    in_cone = (upa > lo && upa <= lo + 0x5554);
+                }
+                if (in_cone && sp->pl.thrust > 0x00025000) {
+                    push_away = 1;
+                } else {
+                    if (obj->b.work0[13] != 1u) {
+                        int16_t nr = (int16_t)(-obj->b.rot_z);
+                        w0_set16(pl, 4, nr);
+                        sp->pl.inertia_ang = nr;
+                        sp->pl.pitch_ang = nr;
+                        pl->b.vy = -pl->b.vy;
+                        sp->pl.inertia = (int32_t)((uint32_t)(0x012C0000 - r14) >> 3);
+                        obj->b.work0[13] = 1u;
+                    }
+                    r13 = 0;
+                    r14 = 0;
+                }
+            }
+            if (push_away) {
+                obj->b.work0[13] = 2u;
+                r13 = 0;
+                r14 = -(0x00083400 - fxmul(0x700, r14));
+            }
+        } else {
+            /* Attract (0x060BBDF4). */
+            sp->mag.target = (int16_t)(-obj->b.rot_z);
+            sp->mag.state = 1u;
+            r13 = fxmul(0x800, r13);
+            int32_t r4 = fxmul(0x800, 0x005C0000);
+            if (r13 < 0) {
+                r4 = -r4;
+            }
+            r4 -= r13;
+            if (r4 > r13) {
+                r13 = r4;
+            }
+            r13 = -r13;
+            far = (r14 > 0x00140000);
+            r14 = fxmul(0x1000, r14);
+            int32_t r3 = fxmul(0x1000, 0x01901000) - r14;
+            if (r3 > 0x00038000) {
+                r3 = 0x00038000;
+            }
+            r14 = r3;
+        }
+        if (!far) {
+            obj->b.work0[0] = 1u;
+        }
+        int32_t s, c;
+        math_sincos(obj->b.rot_z, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        sp->push_vy = fxmul(c, r14) + fxmul(s, r13);
+        sp->push_vx = fxmul(c, r13) + fxmul(-s, r14);
+    } else {
+        obj->b.work0[13] = 0u;
+    }
+
+    /* Solid collision (0x060BBEA8..0x060BBF3E). */
+    int hit = 0;
+    int r = solid_collide(sp, obj, (uint32_t)obj->b.vz, 0x00010000,
+                          obj->b.x, obj->b.y, obj->b.z, 4,
+                          obj->b.rot_y, obj->b.rot_z, &hit);
+    if (r >= 0) {
+        if (hit & 1) {
+            int16_t nr = (int16_t)(-obj->b.rot_z);
+            w0_set16(pl, 4, nr);
+            pl->b.rot_z = nr;
+            sp->pl.inertia_ang = nr;
+            sp->pl.pitch_ang = nr;
+            if ((nr & 0x7FFF) == 0) {
+                pl->b.course_pos = obj->b.vx;
+            } else {
+                pl->b.y = obj->b.vy;
+            }
+        } else if ((obj->b.rot_z & 0x7FFF) != 0) {
+            pl->b.course_pos = obj->b.vx;
+        }
+    }
+    obj->b.vx = pl->b.course_pos;
+    obj->b.vy = pl->b.y;
+
+    if (sp->gs.draw_pass == 0u && obj->b.work0[0] != 0u) {
+        int16_t t = (int16_t)(w0_s16(obj, 2) + 1);
+        if (t == 60) {
+            sfx_play(3, 3, 8);          /* PRG6P 0x060BBFEC */
+            /* Knockback if within 190 units (0x060BBFFA..0x060BC06E) not ported. */
+            stage_collect_free(sp, sys, obj);
+            return;
+        }
+        w0_set16(obj, 2, t);
+    }
+}
+
+/* PRG6P 0x060BBBB0 (polarity 4) / 0x060BBBB6 (polarity 0): Magnet init. */
+static void magnet_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.work0[1] = (obj->handler_id == 0x060BBBB0u) ? 4u : 0u;
+    obj->b.vz = (w0_s16(obj, 2) != 0) ? (int32_t)0x060BC270u : (int32_t)0x060BC258u;
+    obj->b.work0[12] = (uint8_t)((uint16_t)obj->b.rot_x >> 12);
+    obj->b.work0[0] = 0u;
+    w0_set16(obj, 2, 0);
+    obj->b.work0[13] = 1u;
+    w0_set16(obj, 6, 1);
+    obj->b.work0[8] = (uint8_t)((uint16_t)obj->b.rot_z >> 13);
+    obj->handler = magnet_handler;
+    obj->handler_id = 0x060BBC14u;
+}
+
+/* func_0601762C: point-in-shape test (returns 0 if inside, -1 if outside). */
+static int shape_contains_point(const uint8_t *shape, int32_t scale,
+                                int32_t ox, int32_t oy, int32_t oz,
+                                int16_t rot_y, int16_t rot_z,
+                                int32_t px, int32_t py, int32_t pz)
+{
+    int32_t x = px - ox, y = py - oy, z = pz - oz;
+    int32_t s, c;
+    if (rot_y != 0) {
+        math_sincos(rot_y, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t nx = fxmul(c, x) - fxmul(s, z);
+        int32_t nz = fxmul(c, z) + fxmul(s, x);
+        x = nx;
+        z = nz;
+    }
+    if (rot_z != 0) {
+        math_sincos(rot_z, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t nx = fxmul(c, x) + fxmul(s, y);
+        int32_t ny = fxmul(c, y) - fxmul(s, x);
+        x = nx;
+        y = ny;
+    }
+    int16_t type = (int16_t)be16(shape);
+    int32_t y0 = (int32_t)(int16_t)be16(shape + 2) * scale - (32 << 16);
+    int32_t y1 = (int32_t)(int16_t)be16(shape + 4) * scale + (32 << 16);
+    if (y < y0 || y > y1) {
+        return -1;
+    }
+    if (type == 0) {
+        x -= (int32_t)(int16_t)be16(shape + 6) * scale;
+        z -= (int32_t)(int16_t)be16(shape + 8) * scale;
+        int32_t rad = (int32_t)(int16_t)be16(shape + 10) * scale + (8 << 16);
+        int32_t rad2 = math_mul_hi(rad, rad);
+        int32_t d2 = math_mul_hi(x, x);
+        if (d2 >= rad2) {
+            return -1;
+        }
+        d2 += math_mul_hi(z, z);
+        return (d2 >= rad2) ? -1 : 0;
+    }
+    int32_t x0 = (int32_t)(int16_t)be16(shape + 6) * scale - (8 << 16);
+    int32_t z0 = (int32_t)(int16_t)be16(shape + 8) * scale - (8 << 16);
+    int32_t x1 = (int32_t)(int16_t)be16(shape + 10) * scale + (8 << 16);
+    int32_t z1 = (int32_t)(int16_t)be16(shape + 12) * scale + (8 << 16);
+    return (x < x0 || z < z0 || x > x1 || z > z1) ? -1 : 0;
+}
+
+/* 0x0603EDB4 / func_0603EDCC: wind current (pushes NiGHTS along rot_z). */
+static void wind_current_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    const struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u || sp->gs.freeze != 0) {
+        return;
+    }
+    const uint8_t *shape = stage_mem(sp, 0x0603D9AAu, 14u);
+    int32_t strength = rd_w0_i32(obj, 0);
+    if (shape && shape_contains_point(shape, 0x00010000,
+                                      obj->b.x, obj->b.y, obj->b.z,
+                                      obj->b.rot_y, obj->b.rot_z,
+                                      pl->b.x, pl->b.y, pl->b.z) == 0) {
+        strength += 0x00008000;
+        if (strength > 0x00060000) {
+            strength = 0x00060000;
+        }
+    } else {
+        strength -= 0x00002000;
+        if (strength < 0) {
+            strength = 0;
+        }
+    }
+    wr_w0_i32(obj, 0, strength);
+    int32_t s, c;
+    math_sincos(obj->b.rot_z, &s, &c);
+    int32_t r4 = fxmul(s << 2, strength);
+    int32_t r5 = fxmul(c << 2, strength);
+    sp->push_vx -= r4;
+    sp->push_vy += r5;
+}
+
+/* 0x0603EDA0: wind current init. */
+static void wind_current_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    wr_w0_i32(obj, 0, 0);
+    obj->handler = wind_current_handler;
+    obj->handler_id = 0x0603EDB4u;
+}
+
+/* ---- Alps (stage 0): Spring Valley waterfall (PRG1P 0x060BAC72) ---- */
+
+/* PRG1P 0x060BAB20: waterfall downward stream on obj_list_effect. */
+static void alps_waterfall_stream_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (obj->b.work64 > 0 && (uint32_t)obj->b.work64 <= sp->spawn.count &&
+        sp->spawn.slots[obj->b.work64 - 1].state != 0) {
+        obj_free(sys, obj);
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    int32_t px = pl->b.x, py = pl->b.y, pz = pl->b.z, pcp = pl->b.course_pos;
+    int r = solid_collide(sp, obj, (uint32_t)rd_w0_i32(obj, 8), 0x00010000,
+                          obj->b.x, obj->b.y, obj->b.z, 0,
+                          obj->b.rot_y, obj->b.rot_z, NULL);
+    pl->b.x = px;
+    pl->b.y = py;
+    pl->b.z = pz;
+    pl->b.course_pos = pcp;
+
+    int32_t push = 0;
+    if (r == 0) {
+        if (rd_w0_i32(obj, 4) == 0) {
+            sfx_play(3, 3, 10);         /* PRG1P 0x060BAB80 */
+            wr_w0_i32(obj, 4, 4);
+        }
+        if (pl->b.work0[6] == 0u) {
+            push = rd_w0_i32(obj, 0) + 0x00010000;
+            if (push > 0x00080000) {
+                push = 0x00080000;
+            }
+            wr_w0_i32(obj, 0, push);
+        }
+    } else {
+        wr_w0_i32(obj, 4, 0);
+        if (pl->b.work0[6] == 0u) {
+            push = rd_w0_i32(obj, 0);
+            if (push > 0) {
+                push -= 0x00010000;
+                if (push <= 0) {
+                    push = 0;
+                }
+                wr_w0_i32(obj, 0, push);
+            }
+        }
+    }
+    sp->push_vy += push;
+}
+
+/* PRG1P 0x060BA9F0 -> func_06043CF8: waterfall solid side walls. */
+static void alps_waterfall_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    uint32_t tbl_addr = (uint32_t)rd_w0_i32(obj, 8);
+    if (sp->pl_obj->b.work0[6] != 0u) {
+        solid_collide(sp, obj, tbl_addr, 0x00010000,
+                      obj->b.x, obj->b.y, obj->b.z,
+                      4, obj->b.rot_y, obj->b.rot_z, NULL);
+    } else if (obj->b.rot_x != 0) {
+        int hit = 0;
+        int r = solid_collide(sp, obj, tbl_addr, 0x00010000,
+                              obj->b.x, obj->b.y, obj->b.z,
+                              4, obj->b.rot_y, obj->b.rot_z, &hit);
+        nights_solid_bounce(sp, obj, r, hit);
+    }
+}
+
+/* PRG1P 0x060BAC72 -> 0x060BAAD2: Spring Valley waterfall init. */
+static void alps_waterfall_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)user;
+    wr_w0_i32(obj, 8, (int32_t)0x060BACA0u);
+    obj->b.work0[1] = 0u;
+    obj->handler = alps_waterfall_handler;
+    obj->handler_id = 0x060BA9F0u;
+    int failed = 0;
+    struct obj_node *ch = obj_alloc(sys, OBJ_LIST_EFFECT, &failed);
+    if (!failed) {
+        ch->handler = alps_waterfall_stream_handler;
+        ch->handler_id = 0x060BAB20u;
+        wr_w0_i32(ch, 8, (int32_t)0x060BACCCu);
+        wr_w0_i32(ch, 4, 0);
+        wr_w0_i32(ch, 0, 0);
+        ch->b.x = obj->b.x;
+        ch->b.y = obj->b.y;
+        ch->b.z = obj->b.z;
+        ch->b.rot_y = obj->b.rot_y;
+        ch->b.rot_x = obj->b.rot_x;
+        ch->b.course_pos = obj->b.course_pos;
+        ch->b.course = obj->b.course;
+        ch->b.work64 = (int32_t)obj->spawn_slot;
+    }
+}
+
 /* 0x0604053C: a booster: flying within 40 units of it sends NiGHTS dashing
  * along its rot_z (func_0602441C). */
 static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -2152,8 +3078,8 @@ static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     }
     if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 40 << 16) >= 0) {
         player_dash_launch(&sp->pl, sp->pl_obj, obj, 0x00040000);
-        /* Also a sound, and it restarts the current's animation
-         * (D_06040538, func_060404CE). */
+        sfx_play(3, 1, 27);     /* 0x06040598 */
+        /* Also restarts the current's animation (D_06040538, func_060404CE). */
     }
 }
 
@@ -2185,6 +3111,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = yellow_star_init_handler;
         return;
     }
+    if (sp->gs.stage == 0 && obj->handler_id == 0x060BAC72u) {
+        obj->handler = alps_waterfall_init_handler;
+        return;
+    }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0528u) {
         obj->handler = geyser_init_handler;
         return;
@@ -2193,12 +3123,36 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = booster_handler;
         return;
     }
+    if (obj->handler_id == 0x0603EDA0u) {
+        obj->handler = wind_current_init_handler;
+        return;
+    }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0C58u) {
         obj->handler = launcher_init_handler;
         return;
     }
     if (sp->gs.stage == 2 && obj->handler_id == 0x060BD020u) {
         obj->handler = hopper_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 && obj->handler_id == 0x060BD1E4u) {
+        obj->handler = rubber_spring_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 && obj->handler_id == 0x060BDFA0u) {
+        obj->handler = rubber_cannon_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 &&
+        (obj->handler_id == 0x060BE86Cu || obj->handler_id == 0x060BE888u ||
+         obj->handler_id == 0x060BE8A4u || obj->handler_id == 0x060BE8C0u ||
+         obj->handler_id == 0x060BE8F6u)) {
+        obj->handler = rubber_solid_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 10 &&
+        (obj->handler_id == 0x060BBBB0u || obj->handler_id == 0x060BBBB6u)) {
+        obj->handler = magnet_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -2523,7 +3477,7 @@ static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *
         sp->nightmaren.orbit_r &= 0x0000FFFF;
         return;
     case 9: /* func_06034660: orbit the Ideya */
-        if (sp->opening_done != 0) {
+        if (sp->opening_done != 0 && sp->mare != 0) {
             return;
         }
         sp->nightmaren.speed_w = 0x0500;
@@ -2540,6 +3494,57 @@ static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *
         nightmaren_orbit(sp, (int32_t)((uint32_t)sp->nightmaren.orbit_r >> 16),
                          sp->nightmaren.target_x, sp->nightmaren.target_y,
                          sp->nightmaren.target_z);
+        return;
+    case 1: /* func_060347B4: return to Palace */
+        sp->nightmaren.state = 4;
+        return;
+    case 4: /* func_060347D0: flying back to Palace */
+        return;
+    case 2: /* func_060345FA: orbiting player_obj, aiming GBR_LIGHT2_DIR */
+        {
+            sp->nightmaren.speed_w = 0x0500;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            int32_t r = sp->nightmaren.orbit_r;
+            if (r > 0x00200000) {
+                r -= 0x4000;
+            } else if (r < 0x00200000) {
+                r += 0x4000;
+            }
+            sp->nightmaren.orbit_r = r;
+            const struct obj_node *pl = sp->pl_obj;
+            struct orbit o = { &sp->nightmaren.ang0, &sp->nightmaren.ang1,
+                               &sp->nightmaren.ang2, &sp->nightmaren.x,
+                               &sp->nightmaren.y, &sp->nightmaren.z };
+            orbit_step(&o, (int32_t)((uint32_t)r >> 16), pl->b.x, pl->b.y, pl->b.z);
+            unit_vector(pl->b.x - sp->nightmaren.x, pl->b.y - sp->nightmaren.y,
+                        pl->b.z - sp->nightmaren.z, sp->light2_dir);
+        }
+        return;
+    case 6: /* .L06034726 / func_06034772: freed Ideya flying back to player */
+        {
+            int16_t sw = (int16_t)(sp->nightmaren.speed_w + 16);
+            sp->nightmaren.speed_w = (sw > 0x2000) ? 0x2000 : sw;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            int32_t r = sp->nightmaren.orbit_r;
+            if (r > 0) {
+                r -= 0x4000;
+            } else if (r < 0) {
+                r += 0x4000;
+            }
+            sp->nightmaren.orbit_r = r;
+            sp->nightmaren.target_x = sp->pl_obj->b.x;
+            sp->nightmaren.target_y = sp->pl_obj->b.y;
+            sp->nightmaren.target_z = sp->pl_obj->b.z;
+            nightmaren_launch(sp);
+            if (sp->nightmaren.dist_rem <= 0) {
+                sfx_play(4, 1, 31);     /* 0x06034796 */
+                sp->nightmaren.state = 2;
+            }
+        }
         return;
     case 7: /* func_060347C2 -> func_06034862 */
         {
@@ -2986,6 +3991,11 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
         n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
         n->handler = rubber_ripple_handler;
         n->handler_id = 0x060BF584u;
+    }
+    if (stage == 10) {
+        n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
+        n->handler = magnet_mgr_handler;
+        n->handler_id = 0x060BC4E4u;
     }
     n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
     n->handler = ideya_handler;
