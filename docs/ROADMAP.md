@@ -62,6 +62,11 @@ texture VRAM.
 - **Textures.** VDP1 textures use at most 448 KB of VDP1 VRAM (`0x10000`–`0x7FFFF`), and every
   gameplay format has a direct DS equivalent ([textures.md](textures.md)). The squeeze is the
   VRAM left for the 2D layers once textures take their share: VDP2 has its own 512 KB.
+- **Backgrounds.** VDP2 uses 72–329 KB per stage ([vdp2.md](vdp2.md)). The HUD layers (~17 KB)
+  fit the DS 2D engine as they are; the 8-bpp sky layers need 4-bpp and/or 256×192 versions to fit
+  the 64–160 KB of 2D VRAM left beside 3D textures. Drawing the rotation layers (RBG0 floors and
+  cloud rings) as 3D planes gets exact perspective, but their textures then compete with the
+  landscape and model textures for texture VRAM, so that budget has to be measured first.
 - **Input.** D-pad. The Saturn pad's three main buttons map to A/B/Y.
 
 Done:
@@ -84,7 +89,9 @@ Next:
       1702–2729 vertices per frame, under a third of the DS's 2048 / 6144 for the terrain.
 - [ ] Port the game's camera and terrain culling exactly (`func_0600F2F0`), so counts and fog
       match frame for frame; the viewer's camera and cull are stand-ins
-- [ ] Sky and backgrounds (VDP2, [vdp2.md](vdp2.md))
+- [x] How much VDP2 VRAM each stage uses and what fits the DS 2D engines ([vdp2.md](vdp2.md))
+- [ ] Sky and backgrounds on the DSi: NBG0/NBG1 as DS 2D layers, HUD layers, RBG0 as 3D
+- [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
 
