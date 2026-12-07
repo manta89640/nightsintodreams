@@ -1,5 +1,6 @@
-# DSi build. Run from the top level with `make dsi`; needs devkitPro nds-dev.
-# Output goes to build/dsi/, like every other generated file.
+# DSi build. Run from the top level with `make dsi`; needs devkitPro nds-dev and
+# the extracted game files, which go into the ROM's NitroFS. Output goes to
+# build/dsi/, like every other generated file, and is never committed.
 
 ifeq ($(strip $(DEVKITPRO)),)
 $(error DEVKITPRO is not set; install devkitPro and run `sudo dkp-pacman -S nds-dev`)
@@ -19,15 +20,19 @@ CFLAGS  := -std=gnu11 -g -O2 -Wall -Wextra -ffunction-sections -fdata-sections $
            -DARM9 $(_EXTRADEFS) -I$(ROOT)/port -I$(LIBNDS)/include
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
-LIBS    := -lfat -lnds9 -lcalico_ds9
+LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9
 
-BANNER  := NiGHTS into Dreams... port;DSi build;Needs your own game files
+# The game files packed into the ROM (prepared by the top-level `make dsi`).
+NITRO_DIR ?= $(OUT)/nitro
+
+BANNER  := NiGHTS into Dreams... port;DSi build;Built from your own game files
 
 .PHONY: all clean
 all: $(TARGET).nds
 
-$(TARGET).nds: $(TARGET).elf
-	ndstool -c $@ -9 $< -7 $(CALICO)/bin/ds7_maine.elf -b $(CALICO)/share/nds-icon.bmp "$(BANNER)"
+$(TARGET).nds: $(TARGET).elf $(NITRO_DIR)/.stamp
+	ndstool -c $@ -9 $< -7 $(CALICO)/bin/ds7_maine.elf -b $(CALICO)/share/nds-icon.bmp "$(BANNER)" \
+		-d $(NITRO_DIR)
 
 $(TARGET).elf: $(OBJECTS)
 	$(CC) $(LDFLAGS) $^ $(LIBS) -o $@

@@ -1,6 +1,7 @@
 /* DSi backend for port/platform/platform.h (libnds 2 / calico). */
 #include <nds.h>
 #include <fat.h>
+#include <filesystem.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,10 +10,9 @@
 
 #include "platform/platform.h"
 
-/* The user copies extracted/<region>/files/ here (see `make dsi-sd`).
- * "fat:" is a flashcart's card slot, which only matters if someone runs the
- * build there in DSi mode through a loader that passes it on. */
-static const char *const roots[] = { "sd:/nights/", "fat:/nights/" };
+/* `make dsi` packs the game files into the ROM's NitroFS. An SD card copy is
+ * still honoured, for builds made without them. */
+static const char *const roots[] = { "nitro:/", "sd:/nights/" };
 static const char *data_root;
 
 static uint32_t pad_held, pad_pressed;
@@ -96,8 +96,10 @@ bool plat_init(void)
     consoleDemoInit();
     cpuStartTiming(0);
 
-    if (!fatInitDefault() && !(isDSiMode() && mount_sd_unchecked())) {
-        plat_log("No SD card or flashcart found.\n");
+    bool nitro = nitroFSInit(NULL);
+    bool sd = fatInitDefault() || (isDSiMode() && mount_sd_unchecked());
+    if (!nitro && !sd) {
+        plat_log("No game files in the ROM, and no SD card.\n");
         return false;
     }
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
@@ -109,7 +111,7 @@ bool plat_init(void)
             return true;
         }
     }
-    plat_log("Game files not found.\nCopy extracted/usa/files/\nto sd:/nights/ (make dsi-sd).\n");
+    plat_log("Game files not found.\nBuild with `make dsi` after\n`make setup`.\n");
     return false;
 }
 

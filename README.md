@@ -47,14 +47,14 @@ Other targets:
 ## DSi port
 
 Work in progress under `port/` (see [docs/ROADMAP.md](docs/ROADMAP.md#dsi-port)). It needs
-devkitPro with `nds-dev` (`sudo dkp-pacman -S nds-dev`), and runs in DSi mode only, for the
-16 MB of RAM. The ROM holds no game data: it reads your extracted files from the SD card.
+devkitPro with `nds-dev` (`sudo dkp-pacman -S nds-dev`) and runs in DSi mode only, for the
+16 MB of RAM. `make dsi` packs your extracted game files (from `make setup`) into the ROM's
+NitroFS, so the ROM is built from your own dump: it stays in `build/` and must not be shared.
 
 ```sh
-make dsi                              # build/dsi/nights.nds
-make dsi-sd DSI_SD=/Volumes/SDCARD    # copies extracted/usa/files/ to <card>/nights/
-python3 tools/dsi_run.py --bios-dir <dumps>   # boots it in melonDS (DSi mode): log + build/dsi/shots/
-make dsi-test DSI_BIOS_DIR=<dumps>    # checks the tile screenshot pixel for pixel
+make dsi                                     # build/dsi/nights.nds, game files included
+python3 tools/dsi_run.py --bios-dir <dumps>  # boots it in melonDS (DSi mode): log + build/dsi/shots/
+make dsi-test DSI_BIOS_DIR=<dumps>           # checks the tile screenshot pixel for pixel
 ```
 
 For now the ROM runs a boot check, captures the tile viewer and a view of each stage's

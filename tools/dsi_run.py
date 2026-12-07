@@ -16,8 +16,7 @@ BIOS, firmware and NAND file names, which DSi mode needs, and copies those files
 from --bios-dir (default: where the config says) into portable/bios/, so melonDS
 never writes to the originals. macOS keeps a new app out of ~/Downloads, so dumps
 kept there need copying somewhere else first. The emulated SD card is
-build/dsi/sd/, holding clones of extracted/<region>/files/ under nights/, and under
-nights/port/ the data tools/vdp2_snapshot.py derives from them.
+build/dsi/sd/, left empty: `make dsi` packs the game files into the ROM.
 
 The GDB client is tools/gdb_poke.py from a ds-bug-lab checkout next to this repo
 (or the one named by DS_BUG_LAB).
@@ -129,27 +128,9 @@ def ensure_instance() -> None:
     PORTABLE.mkdir(parents=True, exist_ok=True)
 
 
-def ensure_sd(region: str) -> None:
-    """Clone the extracted game files into the emulated SD card (no extra disk space on APFS)."""
-    src = ROOT / "extracted" / region / "files"
-    if not src.is_dir():
-        die(f"{src} missing; run `make setup` first")
-    dst = SD_DIR / "nights"
-    dst.mkdir(parents=True, exist_ok=True)
-    for f in sorted(src.iterdir()):
-        if not f.is_file():
-            continue                                    # EXTRA/: PC wallpapers
-        g = dst / f.name
-        if g.exists() and g.stat().st_size == f.stat().st_size:
-            continue
-        if subprocess.run(["cp", "-c", str(f), str(g)], capture_output=True).returncode != 0:
-            shutil.copy2(f, g)
-    # Data the port derives from those files, until the ported game code builds it itself.
-    port = dst / "port"
-    tools = [ROOT / "tools" / "vdp2_snapshot.py", ROOT / "tools" / "vdp2_dump.py"]
-    newest = max(t.stat().st_mtime for t in tools)
-    if not (port / "VDP2_13.BIN").exists() or (port / "VDP2_13.BIN").stat().st_mtime < newest:
-        subprocess.run([sys.executable, str(tools[0]), str(port)], check=True)
+def ensure_sd() -> None:
+    """An empty emulated SD card: the ROM carries the game files in its NitroFS."""
+    SD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def setup_bios(paths: dict, bios_dir: str | None) -> dict:
@@ -227,7 +208,6 @@ def stop() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("rom", nargs="?", default=str(ROOT / "build" / "dsi" / "nights.nds"))
-    ap.add_argument("--region", default="usa")
     ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for a result")
     ap.add_argument("--keep", action="store_true", help="leave melonDS running afterwards")
     ap.add_argument("--shots", default=str(ROOT / "build" / "dsi" / "shots"),
@@ -245,7 +225,7 @@ def main() -> int:
 
     stop()                                              # a previous run left behind
     ensure_instance()
-    ensure_sd(a.region)
+    ensure_sd()
     write_config(a.bios_dir)
     log = open(INSTANCE / "melonds.log", "wb")
     subprocess.Popen([str(EXE), str(rom)], stdout=log, stderr=subprocess.STDOUT,

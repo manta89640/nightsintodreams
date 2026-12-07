@@ -71,9 +71,9 @@ texture VRAM.
 
 Done:
 
-- [x] Toolchain (devkitPro libnds 2 / calico), `make dsi`, a DSi-enhanced ROM with no game data
+- [x] Toolchain (devkitPro libnds 2 / calico), `make dsi`, a DSi-enhanced ROM
 - [x] Platform interface (`port/platform/platform.h`) and DSi backend (`port/dsi/`)
-- [x] Game files read from `sd:/nights/` (`make dsi-sd`)
+- [x] Game files packed into the ROM's NitroFS by `make dsi`, from the user's own extracted files
 - [x] Headless test runner (`tools/dsi_run.py`): melonDS in DSi mode, result read over GDB
 - [x] PRS decompressor in portable C (`port/common/prs.c`), asset loading (`port/common/asset.c`)
 - [x] Landscape tiles on the DS 3D engine (`port/dsi/tileview.c`): VDP1 4-bpp CLUT tiles as
@@ -95,7 +95,8 @@ Next:
       `port/dsi/sky.c` shows the Saturn's 352×224 window of it, resampled to 256×192, as a
       direct-colour bitmap background (64 KB of a 128 KB bank). Tiled DS backgrounds can't hold
       these layers: an 8-bpp 512×1024 layer has far more than the 1024 tiles one can address.
-      The VDP2 state comes from `tools/vdp2_snapshot.py` until the game code builds it; the sky
+      The VDP2 state comes from `tools/vdp2_snapshot.py` (packed into the ROM) until the game
+      code builds it; the sky
       scroll is a stand-in for the game's.
 - [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
       code at run time, so black for now), the HUD layers, RBG0 as 3D

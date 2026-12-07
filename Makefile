@@ -18,7 +18,7 @@ BUILD   := build/$(REGION)
 MAIN    := 0NIGHTS
 MAIN_CFG := config/$(REGION)/$(MAIN).toml
 
-.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-sd dsi-test clean distclean
+.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-test clean distclean
 
 all: check
 
@@ -146,24 +146,26 @@ upload: report
 		--data-binary @- \
 		"$(BYTEMATCH)?version=$(REGION)&commit=$$(git rev-parse HEAD)&commit_message=$$(git log -1 --format=%s | tr -d "\n" | jq -sRr @uri)"
 
-# DSi port (port/dsi/), built with devkitPro nds-dev. The ROM contains no game data:
-# `make dsi-sd DSI_SD=<SD card root>` copies your extracted files to <root>/nights/, plus the
-# data the port derives from them (nights/port/).
+# DSi port (port/dsi/), built with devkitPro nds-dev. The ROM carries the game files
+# (from `make setup`) in its NitroFS, plus the data the port derives from them, so
+# it is built from your own dump and must never be shared or committed.
 DEVKITPRO ?= /opt/devkitpro
+DSI_NITRO := build/dsi/nitro
 
-dsi:
-	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO)
+$(DSI_NITRO)/port/VDP2_13.BIN: $(EXTRACT)/manifest.txt tools/vdp2_snapshot.py tools/vdp2_dump.py
+	$(PYTHON) tools/vdp2_snapshot.py $(DSI_NITRO)/port
+
+$(DSI_NITRO)/.stamp: $(EXTRACT)/manifest.txt $(DSI_NITRO)/port/VDP2_13.BIN
+	rsync -a --exclude EXTRA $(EXTRACT)/files/ $(DSI_NITRO)/
+	touch $@
+
+dsi: $(DSI_NITRO)/.stamp
+	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO) NITRO_DIR=$(abspath $(DSI_NITRO))
 
 # Boots the ROM in melonDS and checks its screenshot. Needs melonDS, ../ds-bug-lab and
 # your DS/DSi dumps (DSI_BIOS_DIR=<folder>), so it is not part of `make test`.
 dsi-test: dsi
 	$(PYTHON) tests/test_dsi_tileview.py
-
-dsi-sd: $(EXTRACT)/manifest.txt
-	@test -n "$(DSI_SD)" || (echo "set DSI_SD to the SD card root (or melonDS's DSi SD folder)"; exit 1)
-	mkdir -p "$(DSI_SD)/nights"
-	rsync -a --exclude EXTRA $(EXTRACT)/files/ "$(DSI_SD)/nights/"
-	$(PYTHON) tools/vdp2_snapshot.py "$(DSI_SD)/nights/port"
 
 clean:
 	rm -rf build
