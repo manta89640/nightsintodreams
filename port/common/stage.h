@@ -35,6 +35,13 @@ struct stage_files {
     uint32_t demo_size;
 };
 
+/* player_trail: where NiGHTS has been, a point a tick. */
+struct trail_point {
+    int32_t x, y, z;
+    uint32_t cp_rot;   /* +12: course_pos >> 16, then rot_z; a solid object
+                          pushing NiGHTS stores the whole course_pos here */
+};
+
 struct stage_play {
     struct game_state gs;
     struct player_state pl;
@@ -51,8 +58,17 @@ struct stage_play {
     struct spawn_sys spawn;
     struct ground_box next_solids[GROUND_MAX_BOXES];
     uint8_t next_n_solids;
-    int32_t trail[256][4];   /* player_trail: (x, y, z, course_pos) ring buffer */
+    struct trail_point trail[256]; /* player_trail (0x060F1000) */
     uint16_t trail_head;     /* player_trail_head: byte offset (step 16, mask 0x0FF0) */
+    struct {                 /* the trail manager's fields (func_06017F80) */
+        int16_t turn_was;    /* obj+18: the last way NiGHTS rolled */
+        int16_t turn;        /* obj+20: which way NiGHTS is rolling: -1, 0, 1 */
+        int32_t turn_tick;   /* obj+32: when NiGHTS last stopped rolling */
+        int32_t loop_tick;   /* obj+36: where a paraloop may start, or -1 */
+    } trail_mgr;
+    struct obj_node *paraloop; /* D_060F3090: the latest paraloop */
+    int8_t paraloop_live;    /* D_060F30EC: -1 the frame a paraloop forms */
+    int16_t paraloop_bigger; /* play_state+12: paraloops count 1.5 times as big */
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */

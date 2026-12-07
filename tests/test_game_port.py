@@ -1364,10 +1364,9 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00 (Alps) tick 2183: Capture #0's second pass (paraloop chip
-#    suction, func_06017C90, not ported).
-#  - DEMO02 (Snow) tick 2804: Capture #0 takes its second load of chips; the
-#    port's NiGHTS collected 6 fewer chips before the first.
+#  - DEMO00 (Alps) tick 2519: NiGHTS brings the Ideya back to the Palace
+#    and the next mare starts (func_0603D9E8 .L0603DE18, not ported).
+#  - DEMO02 (Snow): exact to the end.
 #  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
 #    0x060B10B8; player mode 16, func_06022988, not ported).
 #  - DEMO06 (Ocean) tick 2651: an object near 0x06040588 sends NiGHTS
@@ -1375,7 +1374,7 @@ def replay_one(exe, stage, ticks):
 #  - DEMO08 (Rubber) tick 2909: r13+4 differs.
 #  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
 #    NiGHTS' body (r13+20).
-EXACT_TICKS = {0: 2183, 2: 2804, 4: 1852, 6: 2651, 8: 2909, 10: 1709}
+EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 2651, 8: 2909, 10: 1709}
 
 
 def test_demo_replay(exe, ticks, jobs):

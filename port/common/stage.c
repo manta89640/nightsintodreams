@@ -310,6 +310,25 @@ static int32_t fxmul(int32_t a, int32_t b)
     return (int32_t)(((int64_t)a * b) >> 16);
 }
 
+/* ---- Small helpers ---- */
+
+static int16_t w0_s16(const struct obj_node *o, int off)
+{
+    return (int16_t)(((uint16_t)o->b.work0[off] << 8) | o->b.work0[off + 1]);
+}
+
+static void w0_set16(struct obj_node *o, int off, int16_t v)
+{
+    o->b.work0[off] = (uint8_t)((uint16_t)v >> 8);
+    o->b.work0[off + 1] = (uint8_t)v;
+}
+
+/* (int64)a * a >> 32, as dmuls.l / sts mach. */
+static int32_t sq_hi(int32_t a)
+{
+    return (int32_t)(((int64_t)a * a) >> 32);
+}
+
 /* func_06017960: 2D cross product (bz-pz)*(cx-px) - (bx-px)*(cz-pz). */
 static int32_t solid_cross(int32_t px, int32_t pz, int32_t cx, int32_t cz,
                            int32_t bx, int32_t bz)
@@ -500,7 +519,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
             uint32_t prev_idx = ((uint32_t)(sp->trail_head - 16u) & 0x0FF0u) >> 4;
             uint32_t head_idx = ((uint32_t)sp->trail_head & 0x0FF0u) >> 4;
             int32_t prev_pos[3] = {
-                sp->trail[prev_idx][0], sp->trail[prev_idx][1], sp->trail[prev_idx][2]
+                sp->trail[prev_idx].x, sp->trail[prev_idx].y, sp->trail[prev_idx].z
             };
             struct obj_node *pl = sp->pl_obj;
             int32_t cur_pos[3] = { pl->b.x, pl->b.y, pl->b.z };
@@ -517,9 +536,9 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 if (pl->b.vy < 0) {
                     continue;
                 }
-                sp->trail[head_idx][0] = out_pos[0];
-                sp->trail[head_idx][1] = out_pos[1];
-                sp->trail[head_idx][2] = out_pos[2];
+                sp->trail[head_idx].x = out_pos[0];
+                sp->trail[head_idx].y = out_pos[1];
+                sp->trail[head_idx].z = out_pos[2];
                 pl->b.x = out_pos[0];
                 pl->b.y = out_pos[1];
                 pl->b.z = out_pos[2];
@@ -528,9 +547,9 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 sp->pl.heading = 0;
                 res = 1;
             } else {
-                sp->trail[head_idx][0] = out_pos[0];
-                sp->trail[head_idx][1] = out_pos[1];
-                sp->trail[head_idx][2] = out_pos[2];
+                sp->trail[head_idx].x = out_pos[0];
+                sp->trail[head_idx].y = out_pos[1];
+                sp->trail[head_idx].z = out_pos[2];
                 pl->b.x = out_pos[0];
                 pl->b.y = out_pos[1];
                 pl->b.z = out_pos[2];
@@ -540,7 +559,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 math_sincos(samp.yaw, &s, &c);
                 int32_t rx = fxmul(c << 2, out_local[0]) - fxmul(s << 2, out_local[1]);
                 int32_t new_cpos = obj->b.course_pos + rx;
-                sp->trail[head_idx][3] = new_cpos;
+                sp->trail[head_idx].cp_rot = (uint32_t)new_cpos;
                 pl->b.course_pos = new_cpos;
                 pl->b.course = obj->b.course;
                 if (res <= 0) {
@@ -643,6 +662,30 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             int32_t roof = py + (int32_t)0xFFEA0000;
             if (pl->b.y >= roof) {
                 pl->b.y = roof;
+            }
+        }
+    }
+
+    /* func_0603D9E8 .L0603DCC0: NiGHTS flying through the Palace, the same
+     * way as last time, completes a lap: what was collected comes back. */
+    if (pl->b.y < py && sp->gs.freeze == 0 && pl->b.work0[6] == 0u) {
+        int32_t dx = px - pl->b.x;
+        int32_t dz = pz - pl->b.z;
+        int32_t d2x = math_mul_hi(dx, dx);
+        if (d2x < 0x0400 && d2x + math_mul_hi(dz, dz) < 0x0400) {
+            int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                                  pl->b.course, pl->b.course_pos);
+            int8_t side = (d >= 0) ? 1 : -1;
+            int8_t last = (int8_t)obj->b.work0[2];   /* the side NiGHTS was on */
+            obj->b.work0[2] = (uint8_t)side;
+            if (last != 0 && (last ^ side) < 0) {
+                int8_t dir = (int8_t)obj->b.work0[3];   /* the way it last went through */
+                obj->b.work0[3] = (uint8_t)side;
+                if (dir == 0 || (dir ^ side) >= 0) {
+                    /* Also clears play_state[11] and D_060DB55E. */
+                    spawn_lap_reset(&sp->spawn, (int16_t)((uint32_t)pl->b.x >> 16),
+                                    (int16_t)((uint32_t)pl->b.z >> 16));
+                }
             }
         }
     }
@@ -799,6 +842,200 @@ static void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, uint8_t i
     n->b.work0[4] = is_star;
 }
 
+/* ---- Paraloops (asm/game/06017400.s) ----
+ * The trail manager (func_06017F80) watches NiGHTS' trail for a loop: once
+ * NiGHTS comes back within 16 units of a point at least 32 ticks behind,
+ * it spawns a paraloop object over the trail since then. For one frame
+ * the loop is live (D_060F30EC): items and enemies inside it are caught. */
+
+/* func_06017C90: which player's live paraloop obj is inside, grown by
+ * extra units, or -1. */
+static int stage_paraloop_hit(const struct stage_play *sp, const struct obj_node *obj,
+                              int32_t extra)
+{
+    const struct obj_node *lp = sp->paraloop;
+    if (sp->paraloop_live == 0 || lp == NULL || lp->b.vz <= 8) {
+        return -1;
+    }
+    int32_t r = lp->b.vz + extra;
+    int32_t r2 = (int32_t)(int16_t)r * (int16_t)r;    /* muls.w */
+    int32_t d = sq_hi(obj->b.x - lp->b.x);
+    if (d >= r2) {
+        return -1;
+    }
+    d += sq_hi(obj->b.y - lp->b.y);
+    if (d >= r2) {
+        return -1;
+    }
+    d += sq_hi(obj->b.z - lp->b.z);
+    if (d >= r2) {
+        return -1;
+    }
+    /* Also counts the catch for the bonus (D_0604DBB2). */
+    return 0;
+}
+
+/* A paraloop object's fields: obj+0 (s16) ticks left to show; obj+32 (vx)
+ * the trail point where it closed (a byte offset), obj+36 (vy) how many
+ * trail points it spans, obj+40 (vz) its radius in whole units; x, y, z
+ * and course_pos its centre. */
+#define LOOP_TIMER 0
+
+/* func_06018910: shows the paraloop for 30 ticks; it is live no more. */
+static void paraloop_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    sp->paraloop_live = 0;
+    int16_t t = (int16_t)(w0_s16(obj, LOOP_TIMER) - 1);
+    if (t == 0) {
+        obj_free(sys, obj);
+        return;
+    }
+    w0_set16(obj, LOOP_TIMER, t);
+    /* The rest draws the loop's line window. */
+}
+
+/* func_06018720: the paraloop's centre (the mean of the loop's trail
+ * points) and radius (the farthest of every fourth point). Too small a
+ * loop (under 12 units) is dropped. */
+static void paraloop_form_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int32_t n = obj->b.vy;
+    int32_t sum[4] = { 0, 0, 0, 0 };
+    uint32_t k = (uint32_t)obj->b.vx;
+    for (int32_t i = 0; i < n; i++, k += 16u) {
+        const struct trail_point *tp = &sp->trail[(k & 0x0FF0u) >> 4];
+        sum[0] += (int16_t)((uint32_t)tp->x >> 16);
+        sum[1] += (int16_t)((uint32_t)tp->y >> 16);
+        sum[2] += (int16_t)((uint32_t)tp->z >> 16);
+        sum[3] += (int16_t)(tp->cp_rot >> 16);
+    }
+    int32_t c[4];
+    for (int a = 0; a < 4; a++) {
+        c[a] = sum[a] / n;   /* DIVU, signed */
+    }
+    obj->b.x = (int32_t)((uint32_t)c[0] << 16);
+    obj->b.y = (int32_t)((uint32_t)c[1] << 16);
+    obj->b.z = (int32_t)((uint32_t)c[2] << 16);
+    obj->b.course_pos = (int32_t)((uint32_t)c[3] << 16);
+    /* (The nearest of them only goes into the score, D_060FFE70+4.) */
+    int32_t far2 = 0;
+    k = (uint32_t)obj->b.vx;
+    for (uint32_t i = (uint32_t)n >> 2; i != 0; i--, k += 64u) {
+        const struct trail_point *tp = &sp->trail[(k & 0x0FF0u) >> 4];
+        int16_t dx = (int16_t)((int16_t)((uint32_t)tp->x >> 16) - c[0]);
+        int16_t dy = (int16_t)((int16_t)((uint32_t)tp->y >> 16) - c[1]);
+        int16_t dz = (int16_t)((int16_t)((uint32_t)tp->z >> 16) - c[2]);
+        int32_t d2 = (int32_t)dx * dx + (int32_t)dy * dy + (int32_t)dz * dz;
+        if (d2 > far2) {
+            far2 = d2;
+        }
+    }
+    int32_t r = (int32_t)math_sqrt((uint32_t)far2);
+    if (sp->paraloop_bigger != 0) {
+        r += r >> 1;
+    }
+    obj->b.vz = r;
+    if (r < 12) {
+        obj_free(sys, obj);
+        return;
+    }
+    sp->paraloop_live = -1;
+    obj->b.rot_y = sp->pl_obj->b.rot_y;
+    w0_set16(obj, LOOP_TIMER, 30);
+    /* Also: the loop's size for the score (D_060FFE70), a sound, and the
+     * ring it draws (func_06018A14, on obj_list_stage). */
+    obj->handler = paraloop_handler;
+    obj->handler_id = 0x06018910u;
+}
+
+/* func_06018714: a new paraloop forms on its next run. */
+static void paraloop_new_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->handler = paraloop_form_handler;
+    obj->handler_id = 0x06018720u;
+}
+
+/* func_06017C6C: d (16.16) within 16 units, axis by axis as the game sums. */
+static int trail_near(int32_t dx, int32_t dy, int32_t dz)
+{
+    int32_t d = sq_hi(dx);
+    if (d >= 0x100) {
+        return 0;
+    }
+    d += sq_hi(dy);
+    if (d >= 0x100) {
+        return 0;
+    }
+    d += sq_hi(dz);
+    return d < 0x100;
+}
+
+/* func_06017F80, the part after the ribbon (.L06018544): look back along
+ * the trail since loop_tick for a loop NiGHTS has just closed. */
+static void trail_find_loop(struct stage_play *sp, struct obj_sys *sys)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    if (sp->paraloop_live != 0 || sp->trail_mgr.loop_tick < 0) {
+        return;
+    }
+    int32_t n = (int32_t)sp->gs.tick_count - sp->trail_mgr.loop_tick;
+    if (n <= 0) {
+        return;
+    }
+    if (n > 0x98) {
+        n = 0x98;
+    }
+    if (sp->pl.mode == PLAYER_MODE_HOLD) {
+        return;
+    }
+    uint32_t k = sp->trail_head;
+    int32_t count = 0;
+    /* Skip the points still near NiGHTS... */
+    for (;;) {
+        count++;
+        k = (k - 16u) & 0x0FF0u;
+        const struct trail_point *tp = &sp->trail[k >> 4];
+        if (!trail_near(tp->x - pl->b.x, tp->y - pl->b.y, tp->z - pl->b.z)) {
+            break;
+        }
+        if (--n == 0) {
+            return;
+        }
+    }
+    /* ...then find the first one back near it. */
+    if (--n <= 0) {
+        return;
+    }
+    for (;;) {
+        count++;
+        k = (k - 16u) & 0x0FF0u;
+        const struct trail_point *tp = &sp->trail[k >> 4];
+        if (trail_near(tp->x - pl->b.x, tp->y - pl->b.y, tp->z - pl->b.z)) {
+            break;
+        }
+        if (--n == 0) {
+            return;
+        }
+    }
+    if (count < 32) {
+        return;
+    }
+    sp->trail_mgr.loop_tick = (int32_t)sp->gs.tick_count;
+    int failed = 0;
+    struct obj_node *lp = obj_alloc(sys, OBJ_LIST_MANAGER, &failed);
+    lp->handler = paraloop_new_handler;
+    lp->handler_id = 0x06018714u;
+    lp->b.vx = (int32_t)k;
+    lp->b.vy = count;
+    lp->b.color = (uint16_t)sp->trail_mgr.turn_was;   /* obj+18 */
+    sp->paraloop = lp;
+    /* The ribbon behind NiGHTS also fades out here (D_060F6DF8). */
+}
+
 /* D_06042868 / func_06042880: Blue Chip stage object. */
 static void blue_chip_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -812,6 +1049,11 @@ static void blue_chip_handler(struct obj_sys *sys, struct obj_node *obj, void *u
             stage_collect_free(sp, sys, obj);
             return;
         }
+        return;
+    }
+    if (stage_paraloop_hit(sp, obj, 16) >= 0) {
+        item_spawn_fly(sp, sys, 0u);
+        stage_collect_free(sp, sys, obj);
         return;
     }
     if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00200000) >= 0) {
@@ -845,6 +1087,11 @@ static void yellow_star_handler(struct obj_sys *sys, struct obj_node *obj, void 
             stage_collect_free(sp, sys, obj);
             return;
         }
+        return;
+    }
+    if (stage_paraloop_hit(sp, obj, 48) >= 0) {
+        item_spawn_fly(sp, sys, 1u);
+        stage_collect_free(sp, sys, obj);
         return;
     }
     if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, 0x00200000) >= 0) {
@@ -1262,36 +1509,6 @@ static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void 
     obj->handler_id = 0x060B0554u;
 }
 
-/* ---- Shared helpers for stage enemies ---- */
-
-static int16_t w0_s16(const struct obj_node *o, int off)
-{
-    return (int16_t)(((uint16_t)o->b.work0[off] << 8) | o->b.work0[off + 1]);
-}
-
-static void w0_set16(struct obj_node *o, int off, int16_t v)
-{
-    o->b.work0[off] = (uint8_t)((uint16_t)v >> 8);
-    o->b.work0[off + 1] = (uint8_t)v;
-}
-
-/* (int64)a * a >> 32, as dmuls.l / sts mach. */
-static int32_t sq_hi(int32_t a)
-{
-    return (int32_t)(((int64_t)a * a) >> 32);
-}
-
-/* func_06017C90: which player's paraloop (D_060F30EC, D_060F3090) obj is
- * inside, grown by extra, or -1. The port has no paraloops yet. */
-static int stage_paraloop_hit(const struct stage_play *sp, const struct obj_node *obj,
-                              int32_t extra)
-{
-    (void)sp;
-    (void)obj;
-    (void)extra;
-    return -1;
-}
-
 /* The ground clamp a hopping enemy uses (PRG2P 0x060BD6AE): returns 1, with
  * obj sitting on the floor (18 units up) or under the ceiling, if it is
  * not in the air. */
@@ -1445,8 +1662,17 @@ static void hopper_handler(struct obj_sys *sys, struct obj_node *obj, void *user
         goto draw;
     }
     if (sp->hopper_calm != 1u) {
+        if ((int8_t)obj->b.work0[HOP_STATE] == -34) {
+            goto draw;   /* caught: spinning away (0x0603C594), not ported */
+        }
         if (stage_paraloop_hit(sp, obj, 20) >= 0) {
-            /* Caught in a paraloop (state -34, 0x0603C4C4): not ported. */
+            /* Caught in a paraloop (0x0603C4C4). */
+            obj->b.draw_flags = 0;
+            sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
+            obj->b.work0[HOP_STATE] = (uint8_t)-34;
+            obj->b.anim_timer = 0;
+            obj->b.anim_index = 0;
+            obj->b.rot_x = 0x0100;
             goto draw;
         }
         if (obj->b.draw_flags & 4u) {
@@ -1672,10 +1898,49 @@ static void spawner_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     spawn_step(&sp->spawn, sys, px, pz);
 }
 
-/* func_06017F80 (the trail manager): records player_trail and clears child dash_timer. */
+/* func_06017F80, .L06018132: follows which way NiGHTS rolls, every other
+ * tick. Reversing the roll restarts the trail a paraloop can form from. */
+static void trail_follow_turn(struct stage_play *sp)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t tick = (int32_t)sp->gs.tick_count;
+    /* Launched (morph 11) or slow, NiGHTS can't paraloop. (So too while
+     * D_060446C8 is set; nothing in the demos sets it.) */
+    if ((sp->pl.anim.morph_id & 127) == 11 || rd_w0_i32(pl, 0) < 0x00010000) {
+        sp->trail_mgr.turn_tick = -1;
+        sp->trail_mgr.loop_tick = -1;
+        return;
+    }
+    if (sp->trail_mgr.turn_tick < 0) {
+        sp->trail_mgr.turn_tick = tick;
+        sp->trail_mgr.loop_tick = tick;
+    }
+    const struct trail_point *prev = &sp->trail[((sp->trail_head - 16u) & 0x0FF0u) >> 4];
+    int16_t d = (int16_t)((uint16_t)pl->b.rot_z - (uint16_t)prev->cp_rot);
+    int16_t turn = (d >= 0x0400) ? 1 : (d > -0x0400) ? 0 : -1;
+    if (sp->trail_mgr.turn != turn) {
+        if (sp->trail_mgr.turn != 0) {
+            if (turn != 0) {
+                sp->trail_mgr.loop_tick = tick;
+                sp->trail_mgr.turn_was = turn;
+            } else {
+                sp->trail_mgr.turn_tick = tick;
+            }
+        } else if (sp->trail_mgr.turn_was != turn) {
+            sp->trail_mgr.loop_tick = sp->trail_mgr.turn_tick;
+            sp->trail_mgr.turn_was = turn;
+        }
+    }
+    sp->trail_mgr.turn = turn;
+}
+
+/* func_06017F80, the trail manager: records where NiGHTS is, follows its
+ * roll and looks for paraloops. The ribbon NiGHTS' hands leave
+ * (D_060F6DF8) and the dash sparkles are drawing; the two-handed ribbon
+ * (.L06018318, while D_060FFE70 > 0) is not ported: nothing in the demos
+ * sets it. */
 static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
-    (void)sys;
     (void)obj;
     struct stage_play *sp = user;
     struct obj_node *pl = sp->pl_obj;
@@ -1683,11 +1948,20 @@ static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         sp->pl.dash_timer = 0;
     }
     sp->trail_head = (uint16_t)((sp->trail_head + 16u) & 0x0FF0u);
-    uint32_t idx = (uint32_t)sp->trail_head >> 4;
-    sp->trail[idx][0] = pl->b.x;
-    sp->trail[idx][1] = pl->b.y;
-    sp->trail[idx][2] = pl->b.z;
-    sp->trail[idx][3] = pl->b.course_pos;
+    struct trail_point *tp = &sp->trail[sp->trail_head >> 4];
+    tp->x = pl->b.x;
+    tp->y = pl->b.y;
+    tp->z = pl->b.z;
+    tp->cp_rot = ((uint32_t)pl->b.course_pos & 0xFFFF0000u) | (uint16_t)pl->b.rot_z;
+    /* pl+7 & 0x70: the children's forms. */
+    int nights = (pl->b.work0[7] & 0x70u) == 0u;
+    if (sp->gs.freeze == 0 && (sp->gs.stage == 7 || nights) &&
+        (sp->gs.tick_count & 1u) == 0u) {
+        trail_follow_turn(sp);
+    }
+    if ((sp->gs.stage & 1u) || nights) {
+        trail_find_loop(sp, sys);
+    }
 }
 
 /* The dream's opening: func_060324F8, then func_06032874 for the even
@@ -2262,10 +2536,11 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     gs->game_mode = GAME_MODE_PLAY;
 
     for (int i = 0; i < 256; i++) {
-        sp->trail[i][0] = sp->pl_obj->b.x;
-        sp->trail[i][1] = sp->pl_obj->b.y;
-        sp->trail[i][2] = sp->pl_obj->b.z;
-        sp->trail[i][3] = sp->pl_obj->b.course_pos;
+        sp->trail[i].x = sp->pl_obj->b.x;
+        sp->trail[i].y = sp->pl_obj->b.y;
+        sp->trail[i].z = sp->pl_obj->b.z;
+        sp->trail[i].cp_rot = ((uint32_t)sp->pl_obj->b.course_pos & 0xFFFF0000u) |
+                              (uint16_t)sp->pl_obj->b.rot_z;
     }
 
     /* The stage's managers that touch the player and camera. */

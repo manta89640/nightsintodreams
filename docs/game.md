@@ -113,8 +113,8 @@ GBR's camera block and the two objects' places in the lists match from the start
 
 | Demo | Exact ticks | First divergence |
 |---|---:|---|
-| DEMO00 (Alps) | 2183 | Capture #0 breaks on pass 2 (`pl+48`; needs paraloop chip suction `func_06017C90`) |
-| DEMO02 (Snow) | 2804 | Capture #0's chip count: the port's NiGHTS collected 6 fewer chips before tick 1840 |
+| DEMO00 (Alps) | 2519 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
+| DEMO02 (Snow) | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 2651 | An object near `0x06040588` sends NiGHTS dashing (`func_0602441C`) |
 | DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
@@ -133,11 +133,15 @@ height `func_0603EF88`, Nightmaren #1 `func_060344F0`), and NiGHTS' normal fligh
 `func_06023C40`, `func_060248A2`, `func_06024826`, `func_06024530`, `func_06024952`,
 `func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`), NiGHTS touching the stage
 objects on the touch list (`D_060FB7F8`, `func_06016824`, `func_060268F8`: dashing through,
-rolling toward, or taking hold), blue chips and yellow stars (`func_06042880`, `0x06042B70`),
+rolling toward, or taking hold), paraloops (the trail manager `func_06017F80` and the paraloop
+`func_06018720`, `func_06018910`, `func_06017C90`; not the ribbon it draws), laps through the
+Ideya Palace bringing collected items back (`func_0603D9E8`, `func_0603E6C4`), blue chips and
+yellow stars (`func_06042880`, `0x06042B70`),
 Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`), solid models
 (`func_060176FC`), Ocean's geyser (`PRG4P 0x060B0554`) and launchers (`PRG4P 0x060B0C7C`,
 `func_060243A8`), and Snow's hopping snowman while it hops
 (`PRG2P 0x060BD0A0`). Not ported: most other stage objects (rings, enemies, currents, course
 triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
-paraloops, special camera curve opcodes (`-2..-6` in `func_06031BA4`), and the slave SH-2's and
-VBlank's drawing, which only the emulator runs.
+special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
+random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
+ticks, and the slave SH-2's and VBlank's drawing, which only the emulator runs.

@@ -353,3 +353,13 @@ int spawn_check_despawn(struct spawn_sys *ss, struct obj_sys *objs, struct obj_n
     }
     return 0;
 }
+
+void spawn_lap_reset(struct spawn_sys *ss, int16_t px, int16_t pz)
+{
+    spawn_window_init(ss, px, pz);
+    for (uint16_t i = 0; i < ss->count; i++) {
+        if (ss->slots[i].state == -2) {
+            ss->slots[i].state = 1;
+        }
+    }
+}

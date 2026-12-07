@@ -59,4 +59,8 @@ void spawn_step(struct spawn_sys *ss, struct obj_sys *objs, int16_t px, int16_t 
  * slot is negative, resets it to 1 (unspawned), frees the object and returns 1. */
 int spawn_check_despawn(struct spawn_sys *ss, struct obj_sys *objs, struct obj_node *obj);
 
+/* func_0603E6C4: a lap of the course is done; everything collected comes
+ * back (slots -2 become 1) and the window is placed around (px, pz) again. */
+void spawn_lap_reset(struct spawn_sys *ss, int16_t px, int16_t pz);
+
 #endif
