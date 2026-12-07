@@ -19,7 +19,11 @@ void vdp1_gx_upload_end(void);
  * colours, or NULL to read them from CMDGRDA. */
 void vdp1_gx_begin(void);
 void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud);
-unsigned vdp1_gx_end(void);   /* commands drawn */
+/* Sends the frame to the 3D engine by DMA and swaps buffers at the next
+ * vblank, without waiting: returns the commands drawn. Given polygons and
+ * vertices, it waits instead and reports what the 3D engine stored. */
+unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices);
+void vdp1_gx_wait(void);      /* until the last frame's list is in the 3D engine */
 
 unsigned vdp1_gx_missing(void);   /* commands drawn untextured: texture not uploaded */
 void vdp1_gx_tex_stats(unsigned *used, unsigned *dropped);   /* texture VRAM bytes; uploads that didn't fit */

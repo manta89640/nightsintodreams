@@ -8,6 +8,7 @@
 #include "landtex.h"
 #include "platform/platform.h"
 #include "sky.h"
+#include "vdp1_gx.h"
 #include "view.h"
 
 #define COLS     10
@@ -47,6 +48,7 @@ static void quad(int x, int y, unsigned entry)
     const int s = LAND_TILE_SIZE;
     if (!landtex_bind(entry, fog))
         return;
+    vdp1_gx_wait();                  /* the landscape viewer's last list */
     glBegin(GL_QUADS);
     glColor3b(255, 255, 255);
     glTexCoord2t16(0, 0);

@@ -281,19 +281,17 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     }
     while (ti < out.count)
         draw_terrain_cmd(&out.cmds[out.linked_order[ti++]]);
-    unsigned drawn = vdp1_gx_end();
-    while (GFX_STATUS & BIT(27))     /* geometry engine busy */
-        ;
+    unsigned polys = 0, verts = 0;
+    unsigned drawn = st ? vdp1_gx_end(&polys, &verts) : vdp1_gx_end(NULL, NULL);
     uint64_t t2 = plat_time_us();
     us_terrain += t1 - t0;
     us_draw += t2 - t1;
     if (st) {
         st->commands = drawn;
         st->missing = vdp1_gx_missing();
-        st->ds_polygons = GFX_POLYGON_RAM_USAGE;
-        st->ds_vertices = GFX_VERTEX_RAM_USAGE;
+        st->ds_polygons = polys;
+        st->ds_vertices = verts;
         st->render_us = (unsigned)(t1 - t0);
         st->draw_us = (unsigned)(t2 - t1);
     }
-    glFlush(0);
 }

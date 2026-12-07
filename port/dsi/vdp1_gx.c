@@ -30,6 +30,15 @@ static const uint8_t *vram;
 static struct tex_slot tex[TEX_SLOTS];
 static uint32_t tex_used;      /* bytes of bank A allocated */
 static uint16_t depth;         /* commands drawn this frame: each one nearer */
+
+/* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
+ * Commands"): a word of up to four command ids, then their parameters.
+ * vdp1_gx_end hands it to the geometry FIFO by DMA and returns at once; the
+ * next frame waits for that DMA before it touches the 3D engine. */
+#define LIST_WORDS (32 * 1024)
+#define LIST_DMA   0                 /* DMA channel */
+static uint32_t list[LIST_WORDS] __attribute__((aligned(32)));
+static unsigned list_n, head, head_cmds;
 static unsigned missing;
 static unsigned dropped;       /* textures that didn't fit */
 
@@ -131,8 +140,30 @@ void vdp1_gx_upload_end(void)
     vramSetBankC(VRAM_C_TEXTURE_SLOT1);
 }
 
+void vdp1_gx_wait(void)
+{
+    while (DMA_CR(LIST_DMA) & DMA_BUSY)
+        ;
+}
+
+/* One command and its parameters, appended to the list. */
+static inline void cmd(uint32_t id, unsigned n, uint32_t p0, uint32_t p1)
+{
+    if (head_cmds == 0 || head_cmds == 4) {
+        head = list_n++;
+        list[head] = 0;
+        head_cmds = 0;
+    }
+    list[head] |= id << (8 * head_cmds++);
+    if (n > 0)
+        list[list_n++] = p0;
+    if (n > 1)
+        list[list_n++] = p1;
+}
+
 void vdp1_gx_begin(void)
 {
+    vdp1_gx_wait();
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrthof32(0, SAT_W, SAT_H, 0, -4096, 4096);
@@ -141,13 +172,15 @@ void vdp1_gx_begin(void)
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
     depth = 0;
     missing = 0;
+    list_n = 0;
+    head_cmds = 0;                   /* no header open */
 }
 
 /* VDP1 Gouraud adds (colour - 16) to each channel; the DS multiplies, so 16 is full. */
-static void vertex_colour(uint16_t g)
+static uint16_t vertex_colour(uint16_t g)
 {
     unsigned r = g & 31, gr = g >> 5 & 31, b = g >> 10 & 31;
-    GFX_COLOR = RGB15(r > 15 ? 31 : r * 2, gr > 15 ? 31 : gr * 2, b > 15 ? 31 : b * 2);
+    return RGB15(r > 15 ? 31 : r * 2, gr > 15 ? 31 : gr * 2, b > 15 ? 31 : b * 2);
 }
 
 /* A Gouraud polygon's colour: each channel plus (gouraud - 16), saturated. */
@@ -166,6 +199,8 @@ PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
     unsigned kind = c->ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
         return;
+    if (list_n + 48 > LIST_WORDS)          /* a quad is at most 30 words */
+        return;
     uint16_t g[4] = { 0x4210, 0x4210, 0x4210, 0x4210 };
     if (c->pmod & 4) {                     /* Gouraud */
         if (gouraud)
@@ -181,15 +216,15 @@ PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
         struct tex_slot *s = find((uint32_t)c->srca << 16 | c->size, false);
         int32_t pal = lut_offset(c->colr);
         if (s && pal >= 0) {
-            GFX_TEX_FORMAT = s->param | (c->pmod & 0x40 ? 0 : 1u << 29);   /* SPD clear: 0 is clear */
-            GFX_PAL_FORMAT = (uint32_t)pal >> 4;
+            cmd(FIFO_TEX_FORMAT, 1, s->param | (c->pmod & 0x40 ? 0 : 1u << 29), 0);   /* SPD clear: 0 is clear */
+            cmd(FIFO_PAL_FORMAT, 1, (uint32_t)pal >> 4, 0);
             textured = true;
         } else {
             missing++;
         }
     }
     if (!textured)
-        GFX_TEX_FORMAT = 0;
+        cmd(FIFO_TEX_FORMAT, 1, 0, 0);
 
     /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
     int16_t u0 = 0, u1 = (int16_t)(w << 4), v0 = 0, v1 = (int16_t)(h << 4);
@@ -198,24 +233,41 @@ PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
     const int16_t uv[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
     const int16_t xy[4][2] = { { c->xa, c->ya }, { c->xb, c->yb }, { c->xc, c->yc }, { c->xd, c->yd } };
 
-    glBegin(GL_QUADS);
+    cmd(FIFO_BEGIN, 1, GL_QUADS, 0);
     for (int i = 0; i < 4; i++) {
+        uint16_t colour;
         if (kind == 4 && (c->pmod & 4))
-            GFX_COLOR = gouraud_add(c->colr, g[i]);
+            colour = gouraud_add(c->colr, g[i]);
         else if (kind == 4)
-            GFX_COLOR = c->colr & 0x7FFF;
+            colour = c->colr & 0x7FFF;
         else
-            vertex_colour(g[i]);
+            colour = vertex_colour(g[i]);
+        cmd(FIFO_COLOR, 1, colour, 0);
         if (textured)
-            glTexCoord2t16(uv[i][0], uv[i][1]);
-        glVertex3v16(xy[i][0], xy[i][1], (int16_t)depth);
+            cmd(FIFO_TEX_COORD, 1, (uint32_t)(uint16_t)uv[i][1] << 16 | (uint16_t)uv[i][0], 0);
+        cmd(FIFO_VERTEX16, 2, (uint32_t)(uint16_t)xy[i][1] << 16 | (uint16_t)xy[i][0], (uint16_t)depth);
     }
-    glEnd();
+    cmd(FIFO_END, 0, 0, 0);
     depth++;
 }
 
-unsigned vdp1_gx_end(void)
+unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
 {
+    bool count = polygons && vertices;
+    if (!count)
+        cmd(FIFO_FLUSH, 1, 0, 0);            /* swap buffers at the next vblank */
+    DC_FlushRange(list, list_n * 4);
+    DMA_SRC(LIST_DMA) = (uint32_t)list;
+    DMA_DEST(LIST_DMA) = (uint32_t)&GFX_FIFO;
+    DMA_CR(LIST_DMA) = DMA_FIFO | list_n;
+    if (count) {                             /* the counts reset at the swap */
+        vdp1_gx_wait();
+        while (GFX_STATUS & BIT(27))
+            ;
+        *polygons = GFX_POLYGON_RAM_USAGE;
+        *vertices = GFX_VERTEX_RAM_USAGE;
+        glFlush(0);
+    }
     return depth;
 }
 
