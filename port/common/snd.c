@@ -152,16 +152,24 @@ static uint8_t drv_byte(size_t off)
 /* pitch: 8.8 semitones from bend and fine tune. Index arithmetic is the driver's,
  * including where it runs past the end of its octave table (the FM modulators
  * of some voices sit there). */
+static int last_oct, last_fns;   /* of the latest driver_step, for key rate scaling */
+
 static uint32_t driver_step(unsigned key, unsigned unity, int pitch)
 {
-    if (!drv)
+    if (!drv) {
+        int semis = (int)key - (int)unity + pitch / 256;
+        last_oct = semis >= 0 ? semis / 12 : -((-semis + 11) / 12);
+        last_fns = 0;
         return pitch_step(((int)key - (int)unity) * 100 + pitch * 100 / 256);
+    }
     unsigned word = (unsigned)pitch & 0xFFFF;
     unsigned idx = ((word >> 8) + key + 96 - unity) & 255;
     unsigned t = drv_byte(DRV_OCTAVES + idx);
     int oct = (int8_t)(uint8_t)t >> 4;
     unsigned fi = (((t << 8) | (word & 0xFF)) & 0x0FFE) >> 1;
     unsigned fns = drv_byte(DRV_FNS + fi) + 256u * ((fi >= 495) + (fi >= 899) + (fi >= 1241));
+    last_oct = oct;
+    last_fns = (int)fns;
     /* SCSP: 2^OCT * (1024 + FNS) / 1024 source samples per output sample, as 8.24 */
     uint64_t step = (uint64_t)(1024 + fns) << 14;
     step = oct >= 0 ? step << oct : step >> -oct;
@@ -199,15 +207,25 @@ static void voice_gain(struct snd_song *s, struct snd_voice *v, unsigned vel)
 
 static struct snd_voice *alloc_voice(struct snd_song *s)
 {
-    struct snd_voice *best = NULL;
+    struct snd_voice *best = NULL, *free_voice = NULL;
+    unsigned busy = 0;
     for (int i = 0; i < SND_VOICES; i++) {
         struct snd_voice *v = &s->voice[i];
-        if (!v->on)
-            return v;
+        if (!v->on) {
+            if (!free_voice)
+                free_voice = v;
+            continue;
+        }
+        busy++;
         if (!best || (v->released && !best->released) ||
             (v->released == best->released && v->env > best->env))
             best = v;
     }
+    if (busy + 1 > s->voices_peak)
+        s->voices_peak = (uint8_t)(busy + 1);
+    if (free_voice)
+        return free_voice;
+    s->steals++;
     return best;
 }
 
@@ -229,7 +247,16 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         if (addr + (lea + 1) * (pcm8 ? 1u : 2u) > bank_size || lea == 0)
             continue;
 
-        struct snd_voice *v = alloc_voice(s);
+        /* The driver retriggers the slot already playing this channel and key
+         * (SDDRVS.TSK 0x36EC-0x371E) rather than taking another. */
+        struct snd_voice *v = NULL;
+        for (int j = 0; j < SND_VOICES && !v; j++) {
+            struct snd_voice *w = &s->voice[j];
+            if (w->on && w->ch == ch && w->key == key && w->layer == l)
+                v = w;
+        }
+        if (!v)
+            v = alloc_voice(s);
         memset(v, 0, sizeof *v);
         v->on = true;
         v->ch = (uint8_t)ch;
@@ -249,6 +276,10 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         v->unity = l[25];
         v->fine = (int8_t)l[26];
         v->step = driver_step(key, v->unity, v->fine);
+        /* Key rate scaling (MAME's SCSP): unless KRS is 15, every rate gets
+         * octave + 2 * KRS + FNS bit 9, so higher notes run their envelopes faster. */
+        unsigned krs = be16(l + 12) >> 10 & 15;
+        v->rate_base = (int8_t)(krs == 15 ? 0 : last_oct + 2 * (int)krs + (last_fns >> 9 & 1));
         voice_gain(s, v, vel);
         /* The driver copies bytes +16-17 to the slot's MDL/MDXSL/MDYSL register as they are
          * (SDDRVS.TSK 0x3846-0x3858), and STWINH from byte +14. */
@@ -309,30 +340,34 @@ static void envelope(struct snd_voice *v)
     unsigned adsr1 = be16(l + 10), adsr2 = be16(l + 12);
     unsigned ar = adsr1 & 31, d1r = adsr1 >> 6 & 31, d2r = adsr1 >> 11 & 31;
     unsigned rr = adsr2 & 31, dl = adsr2 >> 5 & 31;
+    /* effective rate: 0 stays 0 (never moves), else 2R plus key rate scaling */
+#define RATE(r) ((r) == 0 ? 0 : ((int)(r) * 2 + v->rate_base > 63 ? 63 : \
+                 (int)(r) * 2 + v->rate_base < 0 ? 0 : (int)(r) * 2 + v->rate_base))
 
     switch (v->env_stage) {
     case ENV_ATTACK:
         /* Linear in amplitude, from silence to full. */
-        v->attack += ar_step[ar * 2 > 63 ? 63 : ar * 2];
+        v->attack += ar_step[RATE(ar)];
         if (v->attack >= 65536 || ar >= 31) {
             v->env = 0;
             v->env_stage = ENV_DECAY1;
         }
         break;
     case ENV_DECAY1:
-        v->env += (int32_t)dr_step[d1r * 2 > 63 ? 63 : d1r * 2];
+        v->env += (int32_t)dr_step[RATE(d1r)];
         if (v->env >= (int32_t)(dl * 3 * 256)) {
             v->env = (int32_t)(dl * 3 * 256);
             v->env_stage = ENV_DECAY2;
         }
         break;
     case ENV_DECAY2:
-        v->env += (int32_t)dr_step[d2r * 2 > 63 ? 63 : d2r * 2];
+        v->env += (int32_t)dr_step[RATE(d2r)];
         break;
     default:
-        v->env += (int32_t)dr_step[rr * 2 > 63 ? 63 : rr * 2];
+        v->env += (int32_t)dr_step[RATE(rr)];
         break;
     }
+#undef RATE
     if (v->env >= ATT_FULL)
         v->on = false;
 }

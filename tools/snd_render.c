@@ -76,7 +76,7 @@ int main(int argc, char **argv)
         frames -= n;
     }
     fclose(out);
-    printf("%s: peak %d, clipped %.3f%%, %s\n", argv[6], peak, 100.0 * clipped / total,
-           s.ended ? "song ended" : "still playing");
+    printf("%s: peak %d, clipped %.3f%%, voices up to %u, %u stolen, %s\n", argv[6], peak,
+           100.0 * clipped / total, s.voices_peak, s.steals, s.ended ? "song ended" : "still playing");
     return 0;
 }

@@ -128,6 +128,17 @@ The LFO register gives a frequency (LFOF, 0.17–172 Hz), a waveform each for pi
 (saw, square, triangle, noise) and depths (PLFOS up to 494 cents, ALFOS up to 24 dB). Several
 held-note instruments use it for vibrato.
 
+## Voices
+
+The driver retriggers the slot already playing a note's channel and key instead of taking a
+new one (`0x36EC`–`0x371E`). Without that, fast arpeggios fill all 32 slots with fading notes
+and every new note cuts another off. With it, ALPS and FORE stay within 32 slots; denser songs
+still need to cut notes, and the driver's own choice of which (it walks a slot table round-robin
+from `0x36E0`) is not ported yet: the player cuts released notes first, quietest first.
+
+Envelope rates follow MAME's SCSP, including key rate scaling: unless KRS is 15, each rate gets
+octave + 2 × KRS + FNS bit 9 added, so higher notes run their envelopes faster.
+
 ## The port's player
 
 `port/common/snd.c` mixes up to 32 voices (the SCSP's slots) at 44.1 kHz, a sample at a time

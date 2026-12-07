@@ -38,6 +38,7 @@ struct snd_voice {
     uint64_t pos;           /* 32.32 sample position */
     uint32_t step;          /* 8.24 source samples per output sample, before bend and LFO */
     uint8_t unity;          /* the layer's unity key */
+    int8_t rate_base;       /* key rate scaling: added to every envelope rate */
     int8_t fine;            /* 1/256 semitone */
     int32_t env;            /* envelope attenuation, 1/256 dB (0 = full) */
     uint32_t attack;        /* attack ramp, linear 0-65536 */
@@ -85,6 +86,8 @@ struct snd_song {
     /* channels */
     uint8_t program[16], bank[16], volume[16], expression[16], pan[16];
     uint16_t mute;          /* channels left silent (bit per channel), for isolating parts */
+    uint32_t steals;        /* notes that had to cut off a sounding voice */
+    uint8_t voices_peak;    /* most voices sounding at once */
     int16_t bend[16];
     struct snd_voice voice[SND_VOICES];
 };
