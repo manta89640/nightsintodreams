@@ -179,6 +179,7 @@ bool music_play(const char *stem)
     hw.sends = true;
     fast.hw = &hw;
     fast.fm_half = true;
+    snd_fast_effect_half(&fast);
     memset(&stats, 0, sizeof stats);
     memset(longest, 0, sizeof longest);
     rendered = last_played = 0;

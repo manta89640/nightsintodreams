@@ -28,6 +28,8 @@ struct snd_fast_echo {
     int16_t feedback, wet, dry, gain;
     int32_t low[2], held;       /* low-pass state, and the input of the frame before */
     uint32_t at;                /* where the next frame is written */
+    int32_t first, out_held[2]; /* at half rate: the first frame of a pair, and the output held */
+    bool odd;
 };
 
 /* ...and a two-pole filter on another input: y = b . x + a . y, 1.14. */
@@ -36,6 +38,8 @@ struct snd_fast_tone {
     uint8_t input, out;
     int32_t b[3], a[2];
     int32_t x[2], y[2], held;
+    int32_t first, out_held;    /* at half rate, as the echo's */
+    bool odd;
 };
 
 /* An ordinary slot as its mixing loop takes it and leaves it. */
@@ -57,6 +61,7 @@ struct snd_fast {
     struct snd_hw *hw;          /* hardware voices (snd_hw.h) to hand ordinary voices to, or NULL */
     uint32_t frame;             /* output frames made so far: the hardware voices' clock */
     bool fm_half;               /* FM worked out every other SCSP sample, each held for two: half the cost */
+    bool effect_half;           /* the effect at half the output rate (snd_fast_effect_half) */
     const int16_t *words;       /* the *SND file as 16-bit words in the machine's byte order */
     uint32_t rate;
     uint32_t pitch_scale;       /* SCSP samples per output frame, 8.24 */
@@ -105,6 +110,10 @@ struct snd_fast_profile {
 };
 extern uint32_t (*snd_fast_clock)(void);
 extern struct snd_fast_profile snd_fast_profile;
+
+/* The effect (echo and tone filter) at half the output rate from now on: half
+ * its cost, and nothing above a quarter of the rate in what comes back from it. */
+void snd_fast_effect_half(struct snd_fast *f);
 
 /* With hardware voices, set f->hw after snd_fast_start: the voices it can hand
  * on are no longer in what it renders, but in hw's events. */

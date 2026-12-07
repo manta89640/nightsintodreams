@@ -1018,6 +1018,89 @@ static SND_FAST_CODE void run_echo(struct snd_fast *f, unsigned frames)
     e->held = next;
 }
 
+/* The echo at half the output rate (effect_half): its input the mean of two
+ * frames, its output held for two. */
+static SND_FAST_CODE void run_echo_half(struct snd_fast *f, unsigned frames)
+{
+    struct snd_fast_echo *e = &f->echo;
+    const struct snd_slot *back = f->song.slot;
+    const int32_t l0 = back[e->out[0]].effect[0] >> (14 - BUS_SHIFT), r0 = back[e->out[0]].effect[1] >> (14 - BUS_SHIFT);
+    const int32_t l1 = back[e->out[1]].effect[0] >> (14 - BUS_SHIFT), r1 = back[e->out[1]].effect[1] >> (14 - BUS_SHIFT);
+    const int32_t wet_l0 = e->wet * l0 >> 12, wet_l1 = e->wet * l1 >> 12, dry_l = e->dry * (l0 + l1) >> 12;
+    const int32_t wet_r0 = e->wet * r0 >> 12, wet_r1 = e->wet * r1 >> 12, dry_r = e->dry * (r0 + r1) >> 12;
+    const int32_t damp_a = e->damp_a, damp_b = e->damp_b, feedback = e->feedback, gain = e->gain;
+    const uint32_t mask = SND_FAST_DELAY - 1, tap0 = e->tap[0], tap1 = e->tap[1];
+    int16_t *const delay = f->delay;
+    uint32_t at = e->at;
+    int32_t low0 = e->low[0], low1 = e->low[1], next = e->held, left = e->out_held[0], right = e->out_held[1];
+    int32_t a1 = delay[(at + tap0 + 1) & mask], b1 = delay[(at + tap1 + 1) & mask];
+    bool odd = e->odd;
+    for (int32_t *out = block_bus[0], *const stop = block_bus[frames]; out != stop; out += SND_FAST_BUSES) {
+        int32_t input = clamp16(out[BUS_ECHO] >> BUS_SHIFT);
+        if (!odd) {
+            e->first = input;
+        } else {
+            int32_t in = next;
+            next = (e->first + input) >> 1;
+            int32_t a0 = delay[(at + tap0) & mask], b0 = delay[(at + tap1) & mask];
+            low0 = (damp_a * low0 + damp_b * (a0 + a1)) >> 12;
+            low1 = (damp_a * low1 + damp_b * (b0 + b1)) >> 12;
+            a1 = a0;
+            b1 = b0;
+            delay[at] = (int16_t)clamp16((gain * in + feedback * (low0 + low1)) >> 12);
+            at = (at - 1) & mask;
+            left = a0 * wet_l0 + b0 * wet_l1 + in * dry_l;
+            right = a0 * wet_r0 + b0 * wet_r1 + in * dry_r;
+        }
+        odd = !odd;
+        out[BUS_LEFT] += left;
+        out[BUS_RIGHT] += right;
+    }
+    e->at = at;
+    e->low[0] = low0;
+    e->low[1] = low1;
+    e->held = next;
+    e->out_held[0] = left;
+    e->out_held[1] = right;
+    e->odd = odd;
+}
+
+/* The tone filter at half the output rate, as the echo. */
+static SND_FAST_CODE void run_tone_half(struct snd_fast *f, unsigned frames)
+{
+    struct snd_fast_tone *q = &f->tone;
+    const struct snd_slot *back = &f->song.slot[q->out];
+    const int32_t l = back->effect[0] >> (14 - BUS_SHIFT), r = back->effect[1] >> (14 - BUS_SHIFT);
+    const int32_t b0 = q->b[0], b1 = q->b[1], b2 = q->b[2], a1 = q->a[0], a2 = q->a[1];
+    int32_t x1 = q->x[0], x2 = q->x[1], y1 = q->y[0], y2 = q->y[1], next = q->held, y = q->out_held;
+    bool odd = q->odd;
+    for (int32_t *out = block_bus[0], *const stop = block_bus[frames]; out != stop; out += SND_FAST_BUSES) {
+        int32_t input = out[BUS_TONE] >> (BUS_SHIFT - 4);
+        if (!odd) {
+            q->first = input;
+        } else {
+            int32_t x = next;
+            next = (q->first + input) >> 1;
+            y = (int32_t)(((int64_t)b0 * x + (int64_t)b1 * x1 + (int64_t)b2 * x2 + (int64_t)a1 * y1 +
+                           (int64_t)a2 * y2) >> 14);
+            x2 = x1;
+            x1 = x;
+            y2 = y1;
+            y1 = y;
+        }
+        odd = !odd;
+        out[BUS_LEFT] += (y >> 4) * l;
+        out[BUS_RIGHT] += (y >> 4) * r;
+    }
+    q->x[0] = x1;
+    q->x[1] = x2;
+    q->y[0] = y1;
+    q->y[1] = y2;
+    q->held = next;
+    q->out_held = y;
+    q->odd = odd;
+}
+
 static SND_FAST_CODE void run_tone(struct snd_fast *f, unsigned frames)
 {
     struct snd_fast_tone *q = &f->tone;
@@ -1045,6 +1128,12 @@ static SND_FAST_CODE void run_tone(struct snd_fast *f, unsigned frames)
 }
 
 /* ---- recognising the effect program ----------------------------------------- */
+
+/* The rate the effect runs at: the output rate, or half of it (effect_half). */
+static unsigned effect_rate(const struct snd_fast *f)
+{
+    return f->effect_half ? f->rate / 2 : f->rate;
+}
 
 static bool is_product(const struct snd_dsp_step *p)
 {
@@ -1151,13 +1240,13 @@ static void find_echo(struct snd_fast *f)
     e->out[1] = (uint8_t)out1;
     for (unsigned k = 0; k < 2; k++) {
         uint32_t samples = (d->madrs[p[k * 4].masa] - d->madrs[p[14].masa]) & d->ring_mask;
-        uint32_t frames = (uint32_t)(((uint64_t)samples * f->rate + SND_RATE / 2) / SND_RATE);
+        uint32_t frames = (uint32_t)(((uint64_t)samples * effect_rate(f) + SND_RATE / 2) / SND_RATE);
         e->tap[k] = (uint16_t)(frames < 1 ? 1 : frames > SND_FAST_DELAY - 2 ? SND_FAST_DELAY - 2 : frames);
     }
     /* the low-pass, (b + b z^-1) / (1 - a z^-1), turning at the same frequency */
-    if (f->rate != SND_RATE) {
+    if (effect_rate(f) != SND_RATE) {
         double pole = a / 4096.0, none = 0, through = 2 * b / 4096.0 / (1 - pole);
-        move_pole((double)SND_RATE / f->rate, &pole, &none);
+        move_pole((double)SND_RATE / effect_rate(f), &pole, &none);
         a = (int)floor(pole * 4096 + 0.5);
         b = (int)floor(through * (1 - pole) / 2 * 4096 + 0.5);
     }
@@ -1196,7 +1285,7 @@ static void find_tone(struct snd_fast *f)
         /* x and y terms of twice the sum, as the program has them */
         double b[3] = { d->coef[p[2].cra] / 2048.0, d->coef[p[1].cra] / 2048.0, d->coef[p[0].cra] / 2048.0 };
         double a[2] = { d->coef[p[3].cra] / 2048.0, d->coef[p[4].cra] / 2048.0 };
-        if (f->rate != SND_RATE) {
+        if (effect_rate(f) != SND_RATE) {
             /* its poles moved to turn at the same frequency, its level at 0 Hz kept */
             double through = (b[0] + b[1] + b[2]) / (1 - a[0] - a[1]), split = a[0] * a[0] + 4 * a[1];
             double re[2] = { a[0] / 2, a[0] / 2 }, im[2] = { 0, 0 };
@@ -1207,8 +1296,8 @@ static void find_tone(struct snd_fast *f)
                 im[0] = sqrt(-split) / 2;
                 im[1] = -im[0];
             }
-            move_pole((double)SND_RATE / f->rate, &re[0], &im[0]);
-            move_pole((double)SND_RATE / f->rate, &re[1], &im[1]);
+            move_pole((double)SND_RATE / effect_rate(f), &re[0], &im[0]);
+            move_pole((double)SND_RATE / effect_rate(f), &re[1], &im[1]);
             a[0] = re[0] + re[1];
             a[1] = -(re[0] * re[1] - im[0] * im[1]);
             double shape = b[0] + b[1] + b[2];
@@ -1425,9 +1514,9 @@ static unsigned segment(struct snd_fast *f, int16_t *out, unsigned samples, unsi
             add_careful(f, frames);
         spent(&mark, &pr->careful_out);
         if (f->echo.on && !s->no_effect)
-            run_echo(f, frames);
+            (f->effect_half ? run_echo_half : run_echo)(f, frames);
         if (f->tone.on && !s->no_effect)
-            run_tone(f, frames);
+            (f->effect_half ? run_tone_half : run_tone)(f, frames);
         spent(&mark, &pr->effect);
         for (unsigned i = 0; i < frames; i++) {
             out[i * 2] = (int16_t)clamp16(block_bus[i][BUS_LEFT] >> BUS_SHIFT);
@@ -1504,6 +1593,17 @@ static unsigned block(struct snd_fast *f, int16_t *out)
         return first + segment(f, out + first * 2, samples - ATTACK_SAMPLES, 0, 0);
     }
     return segment(f, out, samples, skip, fresh);
+}
+
+void snd_fast_effect_half(struct snd_fast *f)
+{
+    f->effect_half = true;
+    memset(&f->echo, 0, sizeof f->echo);
+    memset(&f->tone, 0, sizeof f->tone);
+    if (f->song.dsp.on) {
+        find_echo(f);
+        find_tone(f);
+    }
 }
 
 bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,

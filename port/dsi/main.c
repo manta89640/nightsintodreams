@@ -118,6 +118,7 @@ static bool sound_check(void)
                 hw.sends = true;
                 fast.hw = &hw;
                 fast.fm_half = true;
+                snd_fast_effect_half(&fast);
                 memset(&snd_fast_profile, 0, sizeof snd_fast_profile);
                 snd_fast_clock = cpuGetTiming;
             }

@@ -22,7 +22,8 @@
  *   effect   what the effect adds to the mix's level: exact, fast (dB)
  * With commands, the sound effects alone are measured too, as "effects".
  *
- * --fm-half: the fast renderer (and the hybrid) work FM out at half rate.
+ * --fm-half, --effect-half: the fast renderer (and the hybrid) work FM out at
+ * half rate, run the effect at half the output rate.
  * --hw N [--hw-nosend]: also the hybrid the DSi plays: the fast renderer at the DS mixer's rate
  * handing its ordinary voices to N hardware channels (snd_hw.h), whose events are
  * played here as the DS's channels play them (no interpolation, a channel's
@@ -69,6 +70,7 @@ static int16_t *words;
 static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
 static unsigned ncmd;
 static bool fm_half;           /* --fm-half */
+static bool effect_half;       /* --effect-half */
 
 /* The commands due by `sample`, which is the end of a sequencer period; from *next on. */
 static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
@@ -110,6 +112,8 @@ static int16_t *render_fast(unsigned frames, unsigned rate, unsigned mute, bool 
     fast.song.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
     fast.song.no_effect = dry;
     fast.fm_half = fm_half;
+    if (effect_half)
+        snd_fast_effect_half(&fast);
     while (done < frames) {
         commands(&fast.song, &next, fast.song.sample);
         done += block(&fast, out + done * 2);
@@ -193,6 +197,8 @@ static int16_t *render_hybrid(unsigned frames, unsigned mute, bool dry)
     hw.sends = hw_sends;
     fast.hw = &hw;
     fast.fm_half = fm_half;
+    if (effect_half)
+        snd_fast_effect_half(&fast);
     fast.song.mute = (uint16_t)mute;
     fast.song.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
     fast.song.no_effect = dry;
@@ -441,6 +447,10 @@ int main(int argc, char **argv)
     }
     playlist[n] = 0xFF;
     for (int i = 7; i < argc; i++) {
+        if (!strcmp(argv[i], "--effect-half")) {
+            effect_half = true;
+            continue;
+        }
         if (!strcmp(argv[i], "--fm-half")) {
             fm_half = true;
             continue;
