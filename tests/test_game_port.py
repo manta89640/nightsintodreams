@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Checks port/common/{obj,game,anim,player,camera}.c against the game's own
-SH-2 code, run in tools/sh2sys on 0NIGHTS and the extracted stage data:
+"""Checks port/common/{obj,game,anim,player,camera,ground,stage}.c against
+the game's own SH-2 code, run in tools/sh2sys on 0NIGHTS and the extracted
+stage data:
   1. the object system
   2. DEMO input (func_0602FD70), DEMO00..DEMO10
   3. the animation step (func_06029B94) on PLMOT.BIN
   4. path_eval and path_place_obj on all 6 normal stages
   5. math_atan2, math_angle_step_toward, flight velocity (func_06024612) and
-     the chase camera (func_06030344)
-  6. frame-by-frame replay of the 6 normal-stage DEMOs.
-     CAVEAT: this runs the game's routines (demo input, func_06024612,
-     path_place_obj, the animation step) from a made-up start, joined by
-     Python glue that copies player_flight_step. It checks the C glue against
-     that Python glue, not against the game's player update, which isn't run.
-     It is not a test of the game's frame.
+     the chase camera (func_06030344) on made-up inputs
+  6. floor, ceiling and surface type under random points (func_0601030C,
+     func_06010BA0) on all 6 normal stages
+  7. the 6 normal-stage DEMOs (DEMO00, 02, ..., 10): tools/sh2sys boots the
+     game, loads the stage as the attract mode does and plays the demo with
+     the game's own frame (game_mode_play, every object); the port sets the
+     stage up its own way (stage_demo_init) and runs its game_frame. The
+     player object, its work blocks (r12, r13), the camera object, GBR's
+     camera block and the two objects' places in the lists must match from the
+     start state on. The port does not have most of the stage's objects, so
+     each demo is only exact up to the first tick where one of them changes
+     the player or camera in a way not ported; EXACT_TICKS records how far
+     that is, and the test fails if a demo gets less far.
 """
 import argparse
 import os
@@ -80,6 +87,9 @@ ADDR_ASPECT_MODE = 0x060CB001
 ADDR_PRG_OVERLAY = 0x060B0000
 ADDR_PLMOT = 0x002A0000
 
+NORMAL_STAGE_PRG = {0: "PRG1P.BIN", 2: "PRG2P.BIN", 4: "PRG3P.BIN", 6: "PRG4P.BIN",
+                    8: "PRG5P.BIN", 10: "PRG6P.BIN"}
+
 NORMAL_STAGES = [
     (0,  "Alps",   "PRG1P.BIN", "DEMO00.BIN"),
     (2,  "Snow",   "PRG2P.BIN", "DEMO02.BIN"),
@@ -117,6 +127,7 @@ HARNESS_C = r"""
 #include "player.h"
 #include "camera.h"
 #include "mtx.h"
+#include "stage.h"
 #include "terrain.h"
 
 static uint8_t *slurp(const char *path, uint32_t *out_sz)
@@ -381,71 +392,106 @@ static void cmd_math(void)
     }
 }
 
-/* ---- Test 6: Frame-by-frame DEMO replay ---- */
-static void cmd_replay(const char *prg_path, const char *demo_path,
-                       const char *plmot_path, const char *nights_path,
-                       int stage, int ticks)
+/* ---- Test 6: DEMO replay of the game's frame ---- */
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)(v >> 16)); put16(p + 2, (uint16_t)v); }
+
+static void pack_body(const struct obj_body *b, uint8_t out[80])
 {
-    uint32_t prg_sz = 0, demo_sz = 0, plmot_sz = 0, nights_sz = 0;
-    uint8_t *prg = slurp(prg_path, &prg_sz);
-    uint8_t *demo = slurp(demo_path, &demo_sz);
-    uint8_t *plmot = slurp(plmot_path, &plmot_sz);
-    uint8_t *nights = slurp(nights_path, &nights_sz);
-    const uint8_t *dir = nights + (0x06029ED4u - 0x06004000u);
+    memset(out, 0, 80);
+    memcpy(out, b->work0, 14);
+    out[14] = b->anim_index;
+    out[15] = b->anim_timer;
+    put16(out + 16, (uint16_t)b->work16);
+    put16(out + 18, b->color);
+    put16(out + 20, (uint16_t)b->frame);
+    put16(out + 22, (uint16_t)b->rot_x);
+    put16(out + 24, (uint16_t)b->rot_y);
+    put16(out + 26, (uint16_t)b->rot_z);
+    put16(out + 28, b->gouraud);
+    out[30] = b->draw_flags;
+    out[31] = (uint8_t)b->course;
+    put32(out + 32, (uint32_t)b->vx);
+    put32(out + 36, (uint32_t)b->vy);
+    put32(out + 40, (uint32_t)b->vz);
+    put32(out + 44, b->gfx);
+    put32(out + 48, (uint32_t)b->x);
+    put32(out + 52, (uint32_t)b->y);
+    put32(out + 56, (uint32_t)b->z);
+    put32(out + 60, (uint32_t)b->course_pos);
+    put32(out + 64, (uint32_t)b->work64);
+    put32(out + 68, (uint32_t)b->work68);
+    put32(out + 72, (uint32_t)b->work72);
+    put32(out + 76, (uint32_t)b->work76);
+}
 
-    struct game_state gs;
-    game_init(&gs);
-    gs.stage = (uint8_t)stage;
-    game_demo_start(&gs, demo, demo_sz, 0xFFFFu);
+static void hex(const uint8_t *p, int n)
+{
+    putchar(' ');
+    for (int i = 0; i < n; i++) printf("%02x", p[i]);
+}
 
-    struct path_table pt;
-    pt.prg_buf = prg;
-    pt.prg_size = prg_sz;
-    pt.prg_base = PRG_OVERLAY_BASE;
-    pt.course_list_addr = path_stage_course_addr((uint8_t)stage);
-    pt.branch_flags = 0;
-
-    int failed = 0;
-    struct obj_node *pl = obj_alloc(&gs.objs, OBJ_LIST_STAGE, &failed);
-    struct obj_node *cam_o = obj_alloc(&gs.objs, OBJ_LIST_MANAGER, &failed);
-    (void)cam_o;
-
-    struct player_flight_state pf;
-    player_init_flight(&pf, pl, &pt, 0, 0x00400000, 0x00800000);
-
-    struct cam_state cs;
-    cam_init(&cs, (uint8_t)stage, 0);
-
-    struct anim_state as;
-    memset(&as, 0, sizeof(as));
-    as.motion_cur = -1;
-    as.motion_req = 9; /* NiGHTS flight */
-    int16_t rot_x = 0;
-
-    struct mtx_stack ms;
-    struct terrain_cam tc;
-
-    for (int t = 0; t < ticks; t++) {
-        game_demo_step(&gs);
-        player_flight_step(&pf, pl, &pt, &gs.pad1);
-        anim_step(&as, dir, plmot, plmot_sz, &rot_x, pl->b.rot_z, 0);
-        mtx_init(&ms);
-        cam_update_chase(&cs, pl, pl->b.y, &ms, &tc);
-
-        printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
-               t,
-               pl->b.x, pl->b.y, pl->b.z,
-               pl->b.vx, pl->b.vy,
-               (int)pl->b.rot_y, (int)pl->b.course, pl->b.course_pos,
-               cs.x, cs.y, cs.z, (int)cs.pitch, (int)cs.yaw,
-               (int)as.motion_cur, (int)as.frame,
-               gs.objs.count);
+static void print_state(const struct stage_play *sp, const char *tag)
+{
+    uint8_t pl[80], r12[64], r13[64], cam[80], gcam[52];
+    pack_body(&sp->pl_obj->b, pl);
+    player_pack(&sp->pl, r12, r13);
+    cam_pack(&sp->cam, cam, gcam);
+    printf("%s", tag);
+    hex(pl, 80); hex(r12, 64); hex(r13, 64); hex(cam, 80); hex(gcam, 52);
+    /* Where the camera and player objects are in the lists. */
+    printf(" ");
+    for (int l = 0; l < OBJ_LIST_COUNT; l++) {
+        int32_t i = sp->gs.objs.lists[l].head_idx;
+        int pos = 0;
+        while (i >= 0) {
+            const struct obj_node *n = &sp->gs.objs.pool[i];
+            if (n == sp->pl_obj || n == sp->cam_obj) {
+                printf("%d:%d:%d:%08x,", l, pos++, (int)i, (unsigned)n->handler_id);
+            }
+            i = n->next_idx;
+        }
     }
+    printf("\n");
+}
 
-    free(prg);
-    free(demo);
-    free(plmot);
-    free(nights);
+static void cmd_stage(char **a)
+{
+    struct stage_files f;
+    f.nights = slurp(a[0], &f.nights_size);
+    f.prg = slurp(a[1], &f.prg_size);
+    f.grd = slurp(a[2], &f.grd_size);
+    f.plmot = slurp(a[3], &f.plmot_size);
+    f.demo = slurp(a[4], &f.demo_size);
+    int stage = atoi(a[5]), loading = atoi(a[6]), ticks = atoi(a[7]);
+    static struct stage_play sp;
+    stage_demo_init(&sp, &f, (uint8_t)stage, loading);
+    print_state(&sp, "S");
+    for (int t = 0; t < ticks; t++) {
+        stage_demo_tick(&sp);
+        print_state(&sp, "T");
+    }
+}
+
+/* ---- Ground heights (func_0601030C) ---- */
+static void cmd_ground(const char *grd_path, int stage)
+{
+    struct ground g;
+    memset(&g, 0, sizeof(g));
+    uint8_t *grd = slurp(grd_path, &g.grd_size);
+    g.grd = grd;
+    g.stage = (uint8_t)stage;
+    char line[128];
+    while (fgets(line, sizeof(line), stdin)) {
+        long x, z;
+        if (sscanf(line, "%ld %ld", &x, &z) == 2) {
+            int32_t c, fl;
+            ground_height(&g, (int32_t)x, (int32_t)z, 0, &c, &fl);
+            printf("%d %d %u\n", (int)c, (int)fl,
+                   (unsigned)ground_surface(&g, (int32_t)x, (int32_t)z, 0));
+        }
+    }
+    free(grd);
 }
 
 int main(int argc, char **argv)
@@ -461,8 +507,10 @@ int main(int argc, char **argv)
         cmd_paths(argv[2], atoi(argv[3]));
     } else if (strcmp(argv[1], "math") == 0) {
         cmd_math();
-    } else if (strcmp(argv[1], "replay") == 0 && argc >= 8) {
-        cmd_replay(argv[2], argv[3], argv[4], argv[5], atoi(argv[6]), atoi(argv[7]));
+    } else if (strcmp(argv[1], "stage") == 0 && argc >= 10) {
+        cmd_stage(argv + 2);
+    } else if (strcmp(argv[1], "ground") == 0 && argc >= 4) {
+        cmd_ground(argv[2], atoi(argv[3]));
     } else {
         return 1;
     }
@@ -486,6 +534,8 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "mtx.c"),
         os.path.join(PORT_COMMON, "model.c"),
         os.path.join(PORT_COMMON, "sprite.c"),
+        os.path.join(PORT_COMMON, "ground.c"),
+        os.path.join(PORT_COMMON, "stage.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
            f"-I{PORT_COMMON}"] + c_files + ["-o", exe]
@@ -948,149 +998,146 @@ def test_math_vel_cam(exe, nights_bytes):
 
 
 # ---------------------------------------------------------------------------
-# Test 6: Frame-by-frame DEMO replay (DEMO00, 02, 04, 06, 08, 10)
+# Ground heights and surface (func_0601030C, func_06010BA0)
 # ---------------------------------------------------------------------------
-def test_demo_replay(exe, nights_bytes, ticks=300):
-    """See the caveat in the module docstring: the glue below copies
-    player_flight_step and is not the game's player update."""
-    plmot_path = os.path.join(PRS_DIR, "PLMOT.BIN")
-    nights_path = os.path.join(FILES_DIR, "0NIGHTS")
-    with open(plmot_path, "rb") as f:
-        plmot_bytes = f.read()
+def _ground_points(stage):
+    """The stage loaded by the game, and its points: random ones over the
+    map and just off it, and the corners of quads."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    from sh2sys.stage import StageSys
+    s = StageSys(stage)
+    for buf in (0, 0x200):
+        s.wr(0x060FBBFC + buf, 1, 0)   # no solid objects registered
+    obj = 0x060F4000
+    s.wr(obj + 52, 4, 0)
+    rng = random.Random(0x6E64 + stage)
+    pts = []
+    for _ in range(300):
+        pts.append((rng.randint(-0x01000000, 0x28000000), rng.randint(-0x01000000, 0x28000000)))
+    for _ in range(100):
+        pts.append((rng.randint(0, 0x1F) << 24 | rng.randint(0, 7) << 21,
+                    rng.randint(0, 0x1F) << 24 | rng.randint(0, 7) << 21))
+    out = []
+    for x, z in pts:
+        s.r[1] = obj
+        s.r[2] = x & 0xFFFFFFFF
+        s.r[3] = z & 0xFFFFFFFF
+        s.run(0x0601030C)
+        ceil, floor = _s32(s.r[4]), _s32(s.r[5])
+        s.r[1] = obj
+        s.r[2] = x & 0xFFFFFFFF
+        s.r[3] = z & 0xFFFFFFFF
+        s.run(0x06010BA0)
+        out.append(f"{ceil} {floor} {s.r[4] & 0xFFFFFFFF}")
+    return pts, out
 
-    results = []
-    for stage, name, prg_file, demo_file in NORMAL_STAGES:
-        prg_path = os.path.join(PRS_DIR, prg_file)
-        demo_path = os.path.join(PRS_DIR, demo_file)
-        with open(prg_path, "rb") as f:
-            prg_bytes = f.read()
-        with open(demo_path, "rb") as f:
-            demo_bytes = f.read()
 
-        c_lines = subprocess.check_output(
-            [exe, "replay", prg_path, demo_path, plmot_path, nights_path,
-             str(stage), str(ticks)],
-            text=True,
-        ).strip().splitlines()
+def test_ground(exe):
+    total = 0
+    for stage, name, _prg, _demo in NORMAL_STAGES:
+        pts, game = _ground_points(stage)
+        grd = os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage])
+        c_out = subprocess.check_output(
+            [exe, "ground", grd, str(stage)],
+            input="".join(f"{x} {z}\n" for x, z in pts), text=True).splitlines()
+        for (x, z), g, c in zip(pts, game, c_out):
+            assert g == c, f"ground {name} ({x:#x}, {z:#x}): game {g}, C {c}"
+            total += 1
+    return total
 
-        s = make_sys(nights_bytes)
-        s.load_bin(ADDR_PRG_OVERLAY, prg_bytes)
-        s.load_bin(ADDR_DEMO_BUF, demo_bytes)
-        s.load_bin(ADDR_PLMOT, plmot_bytes)
-        s.wr(ADDR_GBR + 20, 1, stage)
-        s.wr(ADDR_DEMO_MODE, 2, 1)
-        s.wr(ADDR_DEMO_PTR, 4, ADDR_DEMO_BUF)
-        s.wr(ADDR_BRANCH_FLAGS, 2, 0)
 
-        s.call(ADDR_OBJ_INIT)
-        s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * 2)
-        pl_addr = s.r[3] + 16
-        s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * 1)
-        _cam_addr = s.r[3] + 16
+# ---------------------------------------------------------------------------
+# Test 6: DEMO replay of the game's frame (DEMO00, 02, 04, 06, 08, 10)
+# ---------------------------------------------------------------------------
+# Byte ranges not compared: the work-block and pose pointers in the player
+# body, and the target pointer in the camera body (game addresses).
+POINTERS = {"pl": (8, 20), "cam": (16, 20)}
+FIELDS = ("pl", "r12", "r13", "cam", "gcam")
+GRD_STEMS = {0: "ALPS", 2: "SNOW", 4: "FORES", 6: "OCEAN", 8: "RUBBE", 10: "MAGNE"}
 
-        # Player work structs in scratch RAM
-        W12_ADDR = 0x060F4200
-        W13_ADDR = 0x060F4300
-        POSE_ADDR = 0x060F4400
-        for a in range(W12_ADDR, POSE_ADDR + 0x200, 4):
-            s.wr(a, 4, 0)
-        s.wr(pl_addr + 16, 4, POSE_ADDR)
-        s.wr(pl_addr + 31, 1, 0)           # course = 0
-        s.wr(pl_addr + 60, 4, 0x00400000)  # course_pos
-        s.wr(pl_addr + 52, 4, 0x00800000)  # y
-        s.call(ADDR_PATH_PLACE_OBJ, r1=pl_addr)
 
-        s.wr(W12_ADDR + 24, 2, 0xFFFF)  # motion_cur = -1
-        s.wr(W12_ADDR + 22, 2, 9)       # motion_req = flight
+def _game_lists(snap):
+    """The camera's and player's places in the game's object lists, as the C
+    harness prints them."""
+    out = []
+    for lid, items in enumerate(snap["lists"]):
+        pos = 0
+        for idx, handler in items:
+            if idx in (snap["pl_idx"], snap["cam_idx"]):
+                out.append("%d:%d:%d:%08x," % (lid, pos, idx, handler))
+                pos += 1
+    return "".join(out)
 
-        matched = 0
-        first_div = None
-        for t in range(ticks):
-            s.call(ADDR_DEMO_STEP)
-            pad_type = s.rd(ADDR_PAD_RAW + 2, 1)
-            held = s.rd(ADDR_GBR + 76, 2)
-            pressed = s.rd(ADDR_GBR + 78, 2)
-            sx = s.rd(ADDR_PAD_RAW + 12, 1)
-            sy = s.rd(ADDR_PAD_RAW + 13, 1)
 
-            # Same steps as player_flight_step
-            dx = 0
-            dy = 0
-            if pad_type == 7:
-                dx = sx - 0x80
-                dy = sy - 0x80
-            if -12 < dx < 12 and -12 < dy < 12:
-                in_flags = 0
-            else:
-                in_flags = 1
-                tgt = _s16(s.call(ADDR_MATH_ATAN2, r2=(dy << 16) & 0xFFFFFFFF, r3=(dx << 16) & 0xFFFFFFFF))
-                cur = _s16(s.rd(pl_addr + 26, 2))
-                s.call(ADDR_ANGLE_STEP, r8=cur & 0xFFFF, r9=tgt & 0xFFFF, r10=0x0600)
-                cur = _s16(s.r[8])
-                s.wr(pl_addr + 26, 2, cur & 0xFFFF)
-                s.wr(pl_addr + 4, 2, cur & 0xFFFF)
-                s.wr(W13_ADDR + 10, 2, cur & 0xFFFF)
-                th = _s32(s.rd(W13_ADDR + 40, 4))
-                if th < 0x00030000:
-                    s.wr(W13_ADDR + 40, 4, (th + 0x0400) & 0xFFFFFFFF)
-            if (held & 0x0070) != 0 and s.rd(W13_ADDR + 0, 1) == 0:
-                s.wr(W13_ADDR + 0, 1, 8)
-            s.wr(W12_ADDR + 14, 2, in_flags & 0xFFFF)
+def _masked(name, data):
+    if name in POINTERS:
+        a, b = POINTERS[name]
+        data = data[:a] + bytes(b - a) + data[b:]
+    return data
 
-            s.call(ADDR_PLAYER_VEL, r1=pl_addr, r12=W12_ADDR, r13=W13_ADDR)
 
-            vx = _s32(s.rd(pl_addr + 32, 4))
-            vy = _s32(s.rd(pl_addr + 36, 4))
-            cpos = _s32(s.rd(pl_addr + 60, 4)) + vx
-            py = _s32(s.rd(pl_addr + 52, 4)) + vy
-            if py < 0x00100000:
-                py = 0x00100000
-            if py > 0x04000000:
-                py = 0x04000000
-            s.wr(pl_addr + 60, 4, cpos & 0xFFFFFFFF)
-            s.wr(pl_addr + 52, 4, py & 0xFFFFFFFF)
-            s.call(ADDR_PATH_PLACE_OBJ, r1=pl_addr)
+def _first_diff(game, c_parts):
+    """The first differing field as (name, offset, game bytes, C bytes), or
+    None."""
+    for k, name in enumerate(FIELDS):
+        g = _masked(name, game[name])
+        c = _masked(name, bytes.fromhex(c_parts[k]))
+        if g != c:
+            off = next(i for i in range(len(g)) if g[i] != c[i])
+            off &= ~1
+            return name, off, g[off:off + 4].hex(), c[off:off + 4].hex()
+    if _game_lists(game) != c_parts[len(FIELDS)]:
+        return "lists", 0, _game_lists(game), c_parts[len(FIELDS)]
+    return None
 
-            s.call(ADDR_ANIM_STEP, r1=pl_addr, r12=W12_ADDR)
 
-            c_parts = [int(v) for v in c_lines[t].split()]
-            game_pl = [
-                t,
-                _s32(s.rd(pl_addr + 48, 4)),
-                _s32(s.rd(pl_addr + 52, 4)),
-                _s32(s.rd(pl_addr + 56, 4)),
-                _s32(s.rd(pl_addr + 32, 4)),
-                _s32(s.rd(pl_addr + 36, 4)),
-                _s16(s.rd(pl_addr + 24, 2)),
-                _s8(s.rd(pl_addr + 31, 1)),
-                _s32(s.rd(pl_addr + 60, 4)),
-            ]
-            game_anim = [
-                _s16(s.rd(W12_ADDR + 24, 2)),
-                _s16(s.rd(W12_ADDR + 26, 2)),
-                s.rd(ADDR_OBJ_COUNT, 4),
-            ]
-            c_pl = c_parts[0:9]
-            c_anim = c_parts[14:17]
-            if c_pl == game_pl and c_anim == game_anim:
-                matched += 1
-            else:
-                first_div = (t, c_pl, game_pl, c_anim, game_anim)
-                break
+def replay_one(exe, stage, ticks):
+    """Runs the demo in the game (tools/sh2sys, cached) and in the port from
+    the same start. Returns (ticks matched, ticks compared, first divergence
+    or None); the start state counts as tick -1."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    from sh2sys import demo_trace
+    start, recs = demo_trace.record(stage, ticks)
+    files = [os.path.join(FILES_DIR, "0NIGHTS"),
+             os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
+             os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
+             os.path.join(PRS_DIR, "PLMOT.BIN"),
+             os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN")]
+    out = subprocess.check_output(
+        [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
+        text=True).splitlines()
+    matched = 0
+    for t, (game, line) in enumerate(zip([start] + recs, out)):
+        diff = _first_diff(game, line.split()[1:])
+        if diff:
+            return matched, len(recs), (t - 1,) + diff
+        if t > 0:
+            matched += 1
+    return matched, len(recs), None
 
-        results.append((demo_file, name, matched, ticks, first_div))
-        assert first_div is None, (
-            f"DEMO replay {demo_file} ({name}) diverged at tick {first_div[0]}:\n"
-            f"  C  pl={first_div[1]} anim={first_div[3]}\n"
-            f"  SH2 pl={first_div[2]} anim={first_div[4]}"
-        )
-    return results
+
+# Ticks each demo is exact for, and why the next isn't:
+#  - tick 362: the opening's cutscene (func_060329D6) points the camera at a
+#    Nightmaren object (handler func_060344F0) from a fixed point; neither is
+#    ported.
+#  - DEMO08, tick 3: Rubber's floor gives under the child (a stage object
+#    moves the GRD heights in RAM); not ported.
+EXACT_TICKS = {0: 362, 2: 362, 4: 362, 6: 362, 8: 3, 10: 362}
+
+
+def test_demo_replay(exe, ticks, jobs):
+    from concurrent.futures import ProcessPoolExecutor
+    stages = [st for st, _name, _prg, _demo in NORMAL_STAGES]
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futs = [pool.submit(replay_one, exe, st, ticks) for st in stages]
+        return [(st, f.result()) for st, f in zip(stages, futs)]
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--replay-ticks", type=int, default=300,
-                    help="60Hz ticks per DEMO to replay (default 300 = 5s)")
+    ap.add_argument("--replay-ticks", type=int, default=3600,
+                    help="60 Hz ticks per DEMO to replay (default 3600, the whole demo)")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -1115,9 +1162,18 @@ def main():
         n_math = test_math_vel_cam(exe, nights_bytes)
         print(f"  [PASS] math/vel/cam (atan2, angle_step, func_06024612, cam): {n_math} checks exact")
 
-        replay_res = test_demo_replay(exe, nights_bytes, ticks=args.replay_ticks)
-        for demo_file, name, matched, total, _ in replay_res:
-            print(f"  [PASS] {demo_file} ({name}): {matched}/{total} ticks (leaf routines + stand-in glue, not the game frame)")
+        n_ground = test_ground(exe)
+        print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
+
+        for stage, (matched, total, div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
+            name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]
+            line = f"  DEMO{stage:02d} ({name}): start state and {matched}/{total} ticks exact"
+            if div:
+                t, field, off, g, c = div
+                line += f"; first divergence at tick {t}: {field}+{off}: game {g}, C {c}"
+            want = min(EXACT_TICKS[stage], total)
+            assert matched >= want, f"DEMO{stage:02d} regressed: {matched} < {want} ticks exact\n{line}"
+            print(("  [PASS]" if matched >= want else "  [FAIL]") + line[1:])
 
     dt = time.monotonic() - t0
     print(f"ALL GAME PORT TESTS PASSED ({dt:.2f}s)")
