@@ -117,7 +117,7 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 
 | Demo | Exact ticks | Draw exact | First divergence |
 |---|---:|---:|---|
-| DEMO00 (Alps) | 2519 | 2520 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
+| DEMO00 (Alps) | 3600 | 3600 | (exact to the end) |
 | DEMO02 (Snow) | 3600 | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | 1853 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 3600 | 3600 | (exact to the end) |
@@ -147,7 +147,10 @@ Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`
 (`PRG2P 0x060BD0A0`), and Rubber's spring cushion (`PRG5P 0x060BD1E4`/`0x060BD200`), cannon prop
 (`PRG5P 0x060BDFA0`/`0x060BDFE8`), and scaled solid platforms (`0x06043E0C`/`func_06043E24`), and
 Magnet's body-turn manager (`PRG6P 0x060BC4E4`) and magnet objects (`PRG6P 0x060BBBB0`/`0x060BBBB6`
--> `0x060BBC14`). Not ported: most other stage objects (rings, enemies, currents, course
+-> `0x060BBC14`), the Palace end-of-mare transition (`func_0603D9E8 .L0603DE18`, `func_06026728`,
+`func_06022152`, `func_0603E638/E66C/E688`, `func_0603E74E`, `func_0603E964`), wind currents
+(`0x0603EDA0`/`func_0603EDCC`, `func_0601762C`), and Spring Valley's waterfall (`PRG1P 0x060BAC72`,
+`0x060BA9F0`, `0x060BAB20`). Not ported: most other stage objects (rings, enemies, currents, course
 triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
