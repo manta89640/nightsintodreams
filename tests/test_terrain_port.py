@@ -107,8 +107,8 @@ int main(int argc, char **argv)
 
     static struct terrain_out out;
     for (uint32_t i = 0; i < n_cases; i++) {
-        int32_t buf[12];
-        if (fread(buf, 4, 12, fin) != 12) return 6;
+        int32_t buf[16];
+        if (fread(buf, 4, 16, fin) != 16) return 6;
         struct terrain_cam cam;
         memset(&cam, 0, sizeof cam);
         cam.x = buf[0]; cam.y = buf[1]; cam.z = buf[2];
@@ -117,6 +117,10 @@ int main(int argc, char **argv)
         cam.focal = (int16_t)buf[7];
         cam.far_clip = buf[8];
         cam.player_x = buf[9]; cam.player_y = buf[10]; cam.player_z = buf[11];
+        cam.rubber_x = (int16_t)buf[12];
+        cam.rubber_amp = (int16_t)buf[13];
+        cam.rubber_z = (int16_t)buf[14];
+        cam.rubber_grid = (uint16_t)buf[15];
 
         terrain_render(&st, &land, &cam, &out);
 
@@ -156,7 +160,7 @@ def sincos_2_14(sin_tbl, angle_12bit):
 
 
 def run_sh2_case(emu, cam_tuple):
-    (cx, cy, cz, sy, cyw, sp, cp, focal, far_clip, px, py, pz) = cam_tuple
+    (cx, cy, cz, sy, cyw, sp, cp, focal, far_clip, px, py, pz, rx, ramp, rz, rgrid) = cam_tuple
     # Clear list-1 z-sort buckets (0x060E9000, 512 * 8 = 0x1000 bytes)
     emu.hwram[0xE9000:0xEA000] = bytes(0x1000)
     # Set VDP1 pointers & counters
@@ -166,6 +170,11 @@ def run_sh2_case(emu, cam_tuple):
     emu.wr(0x060FFC00 + 0x060, 4, LIST1_BASE)  # vdp1_wp1
     emu.wr(0x060FFC00 + 0x04A, 2, VDP1_LEFT1_INIT)  # GBR_VDP1_LEFT1
     emu.wr(0x060FFC00 + 0x310, 4, far_clip)  # GBR_FAR_CLIP_OBJ
+    # Rubber bounce impulse inputs (D_060DB326..D_060DB32B, D_060DB55C)
+    emu.wr(0x060DB326, 2, rx & 0xFFFF)
+    emu.wr(0x060DB328, 2, ramp & 0xFFFF)
+    emu.wr(0x060DB32A, 2, rz & 0xFFFF)
+    emu.wr(0x060DB55C, 2, rgrid & 0xFFFF)
     # Player object at 0x060F4000
     pobj = 0x060F4000
     emu.wr(0x060F3064, 4, pobj)
@@ -254,14 +263,14 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
     sy, cyw = sincos_2_14(sin_tbl, 0)
     sp, cp = sincos_2_14(sin_tbl, 160)
     cases.append(((map_w // 2) << 16, (avg_y + 160) << 16, (map_h // 4) << 16,
-                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0))
+                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
     # 1b. Wide/high downward view to hit the 757-quad cap on dense stages
     sp_dn, cp_dn = sincos_2_14(sin_tbl, -320)
     cases.append(((map_w // 2) << 16, (avg_y + 420) << 16, (map_h // 3) << 16,
-                  sy, cyw, sp_dn, cp_dn, FOCAL, 0x05000000, 0x0E000000, 0x0C000000, 0))
+                  sy, cyw, sp_dn, cp_dn, FOCAL, 0x05000000, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
     # 2. Exact patch boundary (x % patch_u == 0, z % patch_u == 0)
     cases.append(((cols // 2 * patch_u) << 16, (avg_y + 120) << 16, (rows // 2 * patch_u) << 16,
-                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0))
+                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
     # 3. Map corners and edges
     for (ex, ez, yaw) in [
         (0, 0, 512), (map_w, 0, 1536), (0, map_h, 3584), (map_w, map_h, 2560),
@@ -270,20 +279,35 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
         sy, cyw = sincos_2_14(sin_tbl, yaw)
         sp, cp = sincos_2_14(sin_tbl, 96)
         cases.append((ex << 16, (avg_y + 200) << 16, ez << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0))
-    # 4. Stage-specific hook triggers (Snow player_y <= 0x0B800000, Forest player_x/z trigger)
+                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
+    # 4. Stage-specific hook triggers
     if stage == 2:
         sy, cyw = sincos_2_14(sin_tbl, 400)
         sp, cp = sincos_2_14(sin_tbl, 120)
         cases.append(((map_w // 2) << 16, (avg_y + 120) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x08000000, 0))
+                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x08000000, 0, 0, 0, 0, 0))
         cases.append(((map_w // 2) << 16, (avg_y + 120) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x0B800000, 0))
+                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x0B800000, 0, 0, 0, 0, 0))
     elif stage == 4:
         sy, cyw = sincos_2_14(sin_tbl, 0)
         sp, cp = sincos_2_14(sin_tbl, 120)
         cases.append(((map_w // 2) << 16, (avg_y + 150) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0A000000, 0, 0x06000000))
+                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0A000000, 0, 0x06000000, 0, 0, 0, 0))
+    elif stage == 8:
+        # Multi-frame Rubber bounce impulse sequence over dense ground patches
+        sy, cyw = sincos_2_14(sin_tbl, 0)
+        sp, cp = sincos_2_14(sin_tbl, -200)
+        bx0, bz0 = map_w // 2, map_h // 2
+        for (rx, ramp, rz) in [
+            (bx0, 160, bz0),
+            (bx0 + 17, 240, bz0 + 13),
+            (bx0 + 17, -180, bz0 + 13),
+            (bx0 + 64, 120, bz0 + 48),
+            (bx0 + 64, 0, bz0 + 48),
+        ]:
+            cases.append((bx0 << 16, (avg_y + 240) << 16, (bz0 - 300) << 16,
+                          sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0,
+                          rx, ramp, rz, 0))
 
     # Random cameras across and around the map
     for _ in range(n_random):
@@ -295,7 +319,7 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
         sy, cyw = sincos_2_14(sin_tbl, yaw)
         sp, cp = sincos_2_14(sin_tbl, pitch)
         py = rng.choice([0x08000000, 0x0C000000]) if stage == 2 else 0x0C000000
-        cases.append((cx, cy, cz, sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, py, 0))
+        cases.append((cx, cy, cz, sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, py, 0, 0, 0, 0, 0))
     return cases
 
 
@@ -310,7 +334,7 @@ def run_stage_worker(worker_args):
     with open(in_path, "wb") as f:
         f.write(struct.pack("<I", len(cases)))
         for c in cases:
-            f.write(struct.pack("<12i", *[
+            f.write(struct.pack("<16i", *[
                 x - (1 << 32) if x >= (1 << 31) else x for x in c
             ]))
     grd_path = os.path.join(PRS_DIR, "GRD%s.BIN" % stem)

@@ -32,6 +32,10 @@ struct terrain_cam {
     int32_t player_x;        /* player_obj+48 (16.16, used by Forest hook) */
     int32_t player_y;        /* player_obj+52 (16.16, used by Snow hook) */
     int32_t player_z;        /* player_obj+56 (16.16, used by Forest hook) */
+    int16_t rubber_x;        /* D_060DB326: Rubber bounce impulse X (world units) */
+    int16_t rubber_amp;      /* D_060DB328: Rubber bounce impulse amplitude */
+    int16_t rubber_z;        /* D_060DB32A: Rubber bounce impulse Z (world units) */
+    uint16_t rubber_grid;    /* D_060DB55C: 0 = grid0, non-zero = grid1 */
 };
 
 /* One 32-byte VDP1 command emitted onto list 1, plus its Gouraud table and sort key. */
@@ -77,8 +81,13 @@ struct terrain_state {
     int16_t forest_step1;
     int16_t forest_step2;
     int16_t forest_reset;
-    uint32_t rubber_state[3];
+    int16_t rubber_prev_x;
+    int16_t rubber_prev_amp;
+    int16_t rubber_prev_z;
     uint16_t rubber_flag;
+    uint32_t rubber_patch_ptrs[10]; /* D_060DB32C: up to 9 patches + 0 terminator */
+    uint32_t rubber_patch_ym[10];   /* saved y_min/y_max pair for each patch */
+    uint32_t rubber_snap[121];      /* D_060DB378: 11x11 pristine (col, h) snapshot */
     uint8_t cam_flags_hi;
     uint8_t forest_pause;    /* D_060FFC3F */
     uint32_t hook_ptrs[8];   /* copied from GRD hdr[3] */
