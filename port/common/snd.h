@@ -88,11 +88,17 @@ struct snd_note_off {
     int32_t left;               /* 24.8 ticks */
 };
 
+/* A step of the effect DSP's program, taken apart. */
+struct snd_dsp_step {
+    uint32_t flags;
+    uint8_t tra, twa, ira, iwa, cra, ewa, masa, shft;
+};
+
 /* The effect DSP: its program, registers and delay memory. */
 struct snd_dsp {
     bool on;
     uint8_t steps;              /* program steps to run */
-    uint64_t mpro[128];
+    struct snd_dsp_step step[128];
     int16_t coef[64];
     uint16_t madrs[32];
     int32_t temp[128], mems[32], mixs[16];
@@ -124,6 +130,10 @@ struct snd_song {
         uint32_t gate;
     } pending;
     struct snd_note_off off[32];
+    struct {                    /* events of this sequencer step, for the driver to act on after it */
+        uint8_t status, ch, a, b;
+    } queued[64];
+    unsigned queue_len;
     unsigned held;              /* notes waiting for their note off */
     bool ended;
     uint16_t timer_seq, timer_pitch;    /* samples until the driver's two timers fire */

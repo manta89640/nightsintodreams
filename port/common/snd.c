@@ -300,32 +300,25 @@ static int wave(const struct snd_banks *b, const struct snd_slot *t, int32_t i)
 
 #define EXB_REGS 0x40       /* the .EXB's image of SCSP registers 0x700-0xBFF: COEF, MADRS, MPRO */
 
-/* MPRO step fields */
-#define F_TRA(m)   ((unsigned)((m) >> 56) & 127)
-#define F_TWT(m)   ((m) >> 55 & 1)
-#define F_TWA(m)   ((unsigned)((m) >> 48) & 127)
-#define F_XSEL(m)  ((m) >> 47 & 1)
-#define F_YSEL(m)  ((unsigned)((m) >> 45) & 3)
-#define F_IRA(m)   ((unsigned)((m) >> 38) & 63)
-#define F_IWT(m)   ((m) >> 37 & 1)
-#define F_IWA(m)   ((unsigned)((m) >> 32) & 31)
-#define F_TABLE(m) ((m) >> 31 & 1)
-#define F_MWT(m)   ((m) >> 30 & 1)
-#define F_MRT(m)   ((m) >> 29 & 1)
-#define F_EWT(m)   ((m) >> 28 & 1)
-#define F_EWA(m)   ((unsigned)((m) >> 24) & 15)
-#define F_ADRL(m)  ((m) >> 23 & 1)
-#define F_FRCL(m)  ((m) >> 22 & 1)
-#define F_SHFT(m)  ((unsigned)((m) >> 20) & 3)
-#define F_YRL(m)   ((m) >> 19 & 1)
-#define F_NEGB(m)  ((m) >> 18 & 1)
-#define F_ZERO(m)  ((m) >> 17 & 1)
-#define F_BSEL(m)  ((m) >> 16 & 1)
-#define F_CRA(m)   ((unsigned)((m) >> 9) & 63)
-#define F_NOFL(m)  ((m) >> 8 & 1)
-#define F_MASA(m)  ((unsigned)((m) >> 2) & 31)
-#define F_ADRGB(m) ((m) >> 1 & 1)
-#define F_NXADR(m) ((m) & 1)
+/* One-bit fields of an MPRO step. Those of its low word keep their places in
+ * snd_dsp_step.flags; those of the high word go where MASA was. */
+#define F_NXADR 0x00000001u
+#define F_ADRGB 0x00000002u
+#define F_IWT   0x00000004u
+#define F_XSEL  0x00000008u
+#define F_TWT   0x00000010u
+#define F_YSEL  0x00000060u
+#define F_NOFL  0x00000100u
+#define F_BSEL  0x00010000u
+#define F_ZERO  0x00020000u
+#define F_NEGB  0x00040000u
+#define F_YRL   0x00080000u
+#define F_FRCL  0x00400000u
+#define F_ADRL  0x00800000u
+#define F_EWT   0x10000000u
+#define F_MRT   0x20000000u
+#define F_MWT   0x40000000u
+#define F_TABLE 0x80000000u
 
 static int32_t sext(int32_t v, unsigned bits)
 {
@@ -373,8 +366,21 @@ static void dsp_load(struct snd_song *s)
         d->madrs[i] = be16(r + 0x80 + i * 2);
     unsigned last = 0;
     for (unsigned i = 0; i < 128; i++) {
-        d->mpro[i] = (uint64_t)be32(r + 0x100 + i * 8) << 32 | be32(r + 0x104 + i * 8);
-        if (d->mpro[i])
+        uint32_t hi = be32(r + 0x100 + i * 8), lo = be32(r + 0x104 + i * 8);
+        struct snd_dsp_step *p = &d->step[i];
+        p->flags = (lo & (F_NXADR | F_ADRGB | F_NOFL | F_BSEL | F_ZERO | F_NEGB | F_YRL | F_FRCL | F_ADRL | F_EWT |
+                          F_MRT | F_MWT | F_TABLE)) |
+                   (hi >> 5 & 1 ? F_IWT : 0) | (hi >> 15 & 1 ? F_XSEL : 0) | (hi >> 23 & 1 ? F_TWT : 0) |
+                   (hi >> 13 & 3) << 5;
+        p->tra = hi >> 24 & 127;
+        p->twa = hi >> 16 & 127;
+        p->ira = hi >> 6 & 63;
+        p->iwa = hi & 31;
+        p->cra = lo >> 9 & 63;
+        p->ewa = lo >> 24 & 15;
+        p->masa = lo >> 2 & 31;
+        p->shft = lo >> 20 & 3;
+        if (hi | lo)
             last = i + 1;
     }
     /* Empty steps after the program still run on the SCSP, but all leave the
@@ -392,8 +398,9 @@ static uint16_t *dsp_cell(struct snd_dsp *d)
 static void dsp_run(struct snd_dsp *d)
 {
     for (unsigned n = 0; n < d->steps; n++) {
-        uint64_t m = d->mpro[n];
-        unsigned ira = F_IRA(m), shft = F_SHFT(m);
+        const struct snd_dsp_step *p = &d->step[n];
+        uint32_t m = p->flags;
+        unsigned ira = p->ira, shft = p->shft;
 
         if (ira < 0x20)
             d->inputs = d->mems[ira];
@@ -403,13 +410,13 @@ static void dsp_run(struct snd_dsp *d)
             d->inputs = 0;                          /* external (CD) input */
 
         int32_t y;
-        switch (F_YSEL(m)) {
+        switch ((m & F_YSEL) >> 5) {
         case 0:  y = sext(d->frc, 13); break;
-        case 1:  y = d->coef[F_CRA(m)]; break;
+        case 1:  y = d->coef[p->cra]; break;
         case 2:  y = sext(d->y >> 11, 13); break;
         default: y = d->y >> 4 & 0x0FFF; break;
         }
-        if (F_YRL(m))
+        if (m & F_YRL)
             d->y = d->inputs;
 
         /* the shifter: x1 or x2, saturating to 24 bits or wrapping */
@@ -419,24 +426,24 @@ static void dsp_run(struct snd_dsp *d)
         else
             out = sext(out, 24);
 
-        if (F_FRCL(m))
+        if (m & F_FRCL)
             d->frc = (uint16_t)(shft == 3 ? out & 0xFFF : (out >> 11) & 0x1FFF);
 
-        int32_t temp = d->temp[(F_TRA(m) + d->mdec) & 127];
-        int32_t x = F_XSEL(m) ? d->inputs : temp;
-        int32_t add = F_BSEL(m) ? d->sft : temp;
-        if (F_NEGB(m))
+        int32_t temp = d->temp[(p->tra + d->mdec) & 127];
+        int32_t x = m & F_XSEL ? d->inputs : temp;
+        int32_t add = m & F_BSEL ? d->sft : temp;
+        if (m & F_NEGB)
             add = -add;
-        if (F_ZERO(m))
+        if (m & F_ZERO)
             add = 0;
         d->sft = sext((int32_t)(((int64_t)y * x) >> 12) + add, 26);
 
-        if (F_EWT(m))
-            d->efreg[F_EWA(m)] = (int16_t)(out >> 8);
-        if (F_TWT(m))
-            d->temp[(F_TWA(m) + d->mdec) & 127] = out;
-        if (F_IWT(m))
-            d->mems[F_IWA(m)] = d->read_value;
+        if (m & F_EWT)
+            d->efreg[p->ewa] = (int16_t)(out >> 8);
+        if (m & F_TWT)
+            d->temp[(p->twa + d->mdec) & 127] = out;
+        if (m & F_IWT)
+            d->mems[p->iwa] = d->read_value;
 
         /* memory accesses land a step after they are asked for */
         uint16_t *cell = dsp_cell(d);
@@ -449,19 +456,19 @@ static void dsp_run(struct snd_dsp *d)
                 *cell = d->write_value;
             d->write_pending = false;
         }
-        unsigned addr = d->madrs[F_MASA(m)] + F_NXADR(m);
-        if (F_ADRGB(m))
+        unsigned addr = d->madrs[p->masa] + (m & F_NXADR);
+        if (m & F_ADRGB)
             addr += (unsigned)sext(d->adrs, 12);
-        if (!F_TABLE(m))
+        if (!(m & F_TABLE))
             addr = (addr + d->mdec) & d->ring_mask;
         d->rw_addr = addr & 0xFFFF;
-        if (F_MRT(m))
-            d->read_pending = (uint8_t)(1 + F_NOFL(m));
-        if (F_MWT(m)) {
+        if (m & F_MRT)
+            d->read_pending = m & F_NOFL ? 2 : 1;
+        if (m & F_MWT) {
             d->write_pending = true;
-            d->write_value = (uint16_t)(F_NOFL(m) ? out >> 8 : (int32_t)dsp_pack(out));
+            d->write_value = (uint16_t)(m & F_NOFL ? out >> 8 : (int32_t)dsp_pack(out));
         }
-        if (F_ADRL(m))
+        if (m & F_ADRL)
             d->adrs = (uint16_t)(shft == 3 ? (out >> 12) & 0xFFF : (d->inputs >> 16) & 0xFFF);
     }
     d->mdec = (d->mdec ? d->mdec : d->ring_mask + 1) - 1;
@@ -1107,36 +1114,59 @@ static uint32_t fetch(struct snd_song *s)
     return delta;
 }
 
+/* The driver's main loop taking the events the sequencer queued (0x2DAE). */
+static void act(struct snd_song *s)
+{
+    for (unsigned i = 0; i < s->queue_len; i++) {
+        unsigned ch = s->queued[i].ch, a = s->queued[i].a, b = s->queued[i].b;
+        switch (s->queued[i].status) {
+        case 0x80: note_off(s, ch, a); break;
+        case 0x90: note_on(s, ch, a, b); break;
+        case 0xB0: controller(s, ch, a, b & 0x7F); break;
+        case 0xC0: set_program(&s->chan[ch], a); break;
+        case 0xE0: set_bend(&s->chan[ch], a & 0x7F); break;
+        default: break;
+        }
+    }
+    s->queue_len = 0;
+}
+
+static void queue_event(struct snd_song *s, unsigned status, unsigned ch, unsigned a, unsigned b)
+{
+    if (s->queue_len == sizeof s->queued / sizeof s->queued[0])
+        act(s);
+    s->queued[s->queue_len].status = (uint8_t)status;
+    s->queued[s->queue_len].ch = (uint8_t)ch;
+    s->queued[s->queue_len].a = (uint8_t)a;
+    s->queued[s->queue_len++].b = (uint8_t)b;
+}
+
 static void dispatch(struct snd_song *s)
 {
-    unsigned ch = s->pending.ch, a = s->pending.a, b = s->pending.b;
     if (!s->pending.on)
         return;
     s->pending.on = false;
-    switch (s->pending.status) {
-    case 0x90:
-        note_on(s, ch, a, b);
-        /* the note off waits out the gate from the note's own time, not this period's */
-        for (unsigned i = 0; i < 32; i++) {
-            struct snd_note_off *o = &s->off[i];
-            if (o->on)
-                continue;
-            o->on = true;
-            o->ch = (uint8_t)ch;
-            o->key = (uint8_t)a;
-            o->left = (int32_t)(s->pending.gate << 8) + s->wait;
-            s->held++;
-            break;
-        }
+    queue_event(s, s->pending.status, s->pending.ch, s->pending.a, s->pending.b);
+    if (s->pending.status != 0x90)
+        return;
+    /* the note off waits out the gate from the note's own time, not this period's */
+    for (unsigned i = 0; i < 32; i++) {
+        struct snd_note_off *o = &s->off[i];
+        if (o->on)
+            continue;
+        o->on = true;
+        o->ch = s->pending.ch;
+        o->key = s->pending.a;
+        o->left = (int32_t)(s->pending.gate << 8) + s->wait;
+        s->held++;
         break;
-    case 0xB0: controller(s, ch, a, b & 0x7F); break;
-    case 0xC0: set_program(&s->chan[ch], a); break;
-    case 0xE0: set_bend(&s->chan[ch], a & 0x7F); break;
-    default: break;
     }
 }
 
-/* The driver's timer B interrupt: note offs that are due, then the track. */
+/* The driver's timer B interrupt: note offs that are due, then the track. It only
+ * queues the events; the main loop acts on them once it returns. A loop mark is
+ * dealt with as it is read, though, one event ahead: the pans it forgets include
+ * none of this step's, so a pan set just before the mark outlives it. */
 static void sequencer(struct snd_song *s)
 {
     for (unsigned i = 0; i < 32; i++) {
@@ -1148,15 +1178,16 @@ static void sequencer(struct snd_song *s)
             continue;
         o->on = false;
         s->held--;
-        note_off(s, o->ch, o->key);
+        queue_event(s, 0x80, o->ch, o->key, 0);
     }
-    if (s->ended)
-        return;
-    s->wait -= (int32_t)s->rate;
-    while (s->wait <= 0 && !s->ended) {
-        dispatch(s);
-        s->wait += (int32_t)(fetch(s) << 8);
+    if (!s->ended) {
+        s->wait -= (int32_t)s->rate;
+        while (s->wait <= 0 && !s->ended) {
+            dispatch(s);
+            s->wait += (int32_t)(fetch(s) << 8);
+        }
     }
+    act(s);
 }
 
 bool snd_song_start(struct snd_song *s, const struct snd_banks *banks, const struct snd_part *parts,
