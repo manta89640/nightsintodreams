@@ -20,7 +20,7 @@ CFLAGS  := -std=gnu11 -g -O2 -Wall -Wextra -ffunction-sections -fdata-sections $
            -DARM9 $(_EXTRADEFS) -I$(ROOT)/port -I$(LIBNDS)/include
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
-LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9
+LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm
 
 # The game files packed into the ROM (prepared by the top-level `make dsi`).
 NITRO_DIR ?= $(OUT)/nitro

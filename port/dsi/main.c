@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "platform/platform.h"
+#include "common/snd_stage.h"
 #include "landtex.h"
 #include "view.h"
 
@@ -57,6 +58,36 @@ static bool load_main_program(void)
     return true;
 }
 
+/* How long the exact sound player (port/common/snd.c) takes for a second of
+ * music, before any DSi-specific backend exists. */
+static bool sound_check(void)
+{
+    static struct snd_stage stage;
+    static struct snd_song song;
+    static int16_t buf[2 * 1024];
+    if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &song)) {
+        plat_log("Sound: can't load ALPS\n");
+        return false;
+    }
+    uint64_t t0 = plat_time_us();
+    for (unsigned done = 0; done < SND_RATE; done += 1024) {
+        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
+        snd_render(&song, buf, n);
+    }
+    uint64_t us = plat_time_us() - t0;
+    song.no_effect = true;
+    t0 = plat_time_us();
+    for (unsigned done = 0; done < SND_RATE; done += 1024) {
+        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
+        snd_render(&song, buf, n);
+    }
+    uint64_t dry = plat_time_us() - t0;
+    plat_log("\nSound: 1 s of ALPS takes %lu ms\n(%lu ms without the DSP)\n",
+             (unsigned long)(us / 1000), (unsigned long)(dry / 1000));
+    snd_stage_free(&stage);
+    return true;
+}
+
 /* Frames for a new scene to reach the screen before it is captured. */
 #define SETTLE_FRAMES 3
 
@@ -90,7 +121,7 @@ static bool self_check(void)
     }
     landtex_load(0);
     landview_enter();
-    return true;
+    return sound_check();
 }
 
 int main(void)
