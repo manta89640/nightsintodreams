@@ -7,6 +7,8 @@
 #define TEX_BYTES (TEX_SIZE * TEX_SIZE / 2)
 
 static const char *const names[LANDTEX_STAGES] = { "FORES", "ALPS", "MAGNE", "OCEAN", "RUBBE", "SNOW" };
+/* GBR_STAGE of each, as landscape_init uses them: 3P, 1P, 6P, 4P, 5P, 2P */
+static const unsigned game_stage[LANDTEX_STAGES] = { 4, 0, 10, 6, 8, 2 };
 static struct land land;
 static unsigned current;
 static bool transparent0;          /* GTXMAGNE draws with SPD=0: pixel 0 shows through */
@@ -62,6 +64,7 @@ bool landtex_load(unsigned stage)
 unsigned landtex_stage(void) { return current; }
 const char *landtex_name(unsigned stage) { return names[stage % LANDTEX_STAGES]; }
 const struct land *landtex_land(void) { return &land; }
+unsigned landtex_vdp2_stage(unsigned stage) { return game_stage[stage % LANDTEX_STAGES]; }
 
 bool landtex_bind(unsigned entry, unsigned fog)
 {

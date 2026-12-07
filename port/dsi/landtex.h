@@ -12,6 +12,7 @@ bool landtex_load(unsigned stage);        /* also uploads tiles and CLUTs to VRA
 unsigned landtex_stage(void);
 const char *landtex_name(unsigned stage);
 const struct land *landtex_land(void);
+unsigned landtex_vdp2_stage(unsigned stage);   /* the game's stage number, for VDP2 */
 
 /* Selects tile-table entry's texture and CLUT at a fog level for the next
  * polygons. Returns false for an entry that isn't valid. */

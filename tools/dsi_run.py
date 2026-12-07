@@ -16,7 +16,8 @@ BIOS, firmware and NAND file names, which DSi mode needs, and copies those files
 from --bios-dir (default: where the config says) into portable/bios/, so melonDS
 never writes to the originals. macOS keeps a new app out of ~/Downloads, so dumps
 kept there need copying somewhere else first. The emulated SD card is
-build/dsi/sd/, holding clones of extracted/<region>/files/ under nights/.
+build/dsi/sd/, holding clones of extracted/<region>/files/ under nights/, and under
+nights/port/ the data tools/vdp2_snapshot.py derives from them.
 
 The GDB client is tools/gdb_poke.py from a ds-bug-lab checkout next to this repo
 (or the one named by DS_BUG_LAB).
@@ -143,6 +144,12 @@ def ensure_sd(region: str) -> None:
             continue
         if subprocess.run(["cp", "-c", str(f), str(g)], capture_output=True).returncode != 0:
             shutil.copy2(f, g)
+    # Data the port derives from those files, until the ported game code builds it itself.
+    port = dst / "port"
+    tools = [ROOT / "tools" / "vdp2_snapshot.py", ROOT / "tools" / "vdp2_dump.py"]
+    newest = max(t.stat().st_mtime for t in tools)
+    if not (port / "VDP2_13.BIN").exists() or (port / "VDP2_13.BIN").stat().st_mtime < newest:
+        subprocess.run([sys.executable, str(tools[0]), str(port)], check=True)
 
 
 def setup_bios(paths: dict, bios_dir: str | None) -> dict:

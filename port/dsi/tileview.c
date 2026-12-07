@@ -7,6 +7,7 @@
 
 #include "landtex.h"
 #include "platform/platform.h"
+#include "sky.h"
 #include "view.h"
 
 #define COLS     10
@@ -34,6 +35,8 @@ static void show_status(void)
 void tileview_enter(void)
 {
     page = fog = 0;
+    sky_show(false);
+    glClearColor(3, 3, 5, 31);
     view_screen_space();
     show_status();
 }

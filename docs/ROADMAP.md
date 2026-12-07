@@ -90,7 +90,15 @@ Next:
 - [ ] Port the game's camera and terrain culling exactly (`func_0600F2F0`), so counts and fog
       match frame for frame; the viewer's camera and cull are stand-ins
 - [x] How much VDP2 VRAM each stage uses and what fits the DS 2D engines ([vdp2.md](vdp2.md))
-- [ ] Sky and backgrounds on the DSi: NBG0/NBG1 as DS 2D layers, HUD layers, RBG0 as 3D
+- [x] Sky layer (NBG0) behind the landscape: `port/common/vdp2.c` decodes a VDP2 layer (cell
+      size, colour depth, 1- and 2-word pattern names, flips, CRAM palettes) into an RGB555 image;
+      `port/dsi/sky.c` shows the Saturn's 352×224 window of it, resampled to 256×192, as a
+      direct-colour bitmap background (64 KB of a 128 KB bank). Tiled DS backgrounds can't hold
+      these layers: an 8-bpp 512×1024 layer has far more than the 1024 tiles one can address.
+      The VDP2 state comes from `tools/vdp2_snapshot.py` until the game code builds it; the sky
+      scroll is a stand-in for the game's.
+- [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
+      code at run time, so black for now), the HUD layers, RBG0 as 3D
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter

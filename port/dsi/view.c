@@ -1,16 +1,18 @@
 #include <nds.h>
 
+#include "sky.h"
 #include "view.h"
 
 void view_init(void)
 {
-    videoSetMode(MODE_0_3D);
+    videoSetMode(MODE_5_3D);
     glInit();
     glEnable(GL_TEXTURE_2D);
     glClearColor(3, 3, 5, 31);
     glClearPolyID(63);
     glClearDepth(GL_MAX_DEPTH);
     glViewport(0, 0, 255, 191);
+    sky_init();
 }
 
 /* One raw vertex unit per pixel, as libnds's gl2d does: scaled any coarser,

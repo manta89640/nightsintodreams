@@ -15,6 +15,7 @@
 
 #include "landtex.h"
 #include "platform/platform.h"
+#include "sky.h"
 #include "view.h"
 
 #define QUAD_CAP     757    /* GBR_VDP1_LEFT1 starts at 758 (docs/landscape.md) */
@@ -92,9 +93,27 @@ static void place_camera(void)
     pitch = degreesToAngle(20);     /* positive looks down */
 }
 
-void landview_enter(void)
+/* Stand-in for the game's sky scroll until its camera code is ported: a full
+ * turn pans the layer's width, and pitch moves it 4 lines a degree. */
+static void draw_sky(void)
+{
+    int full = DEGREES_IN_CIRCLE;
+    int x = (int)(((int64_t)(yaw % full + full) % full) * 512 / full);
+    int y = 400 - pitch * 360 / DEGREES_IN_CIRCLE * 4;
+    sky_draw(x, y);
+}
+
+static void enter_stage(void)
 {
     place_camera();
+    bool sky = sky_load(landtex_vdp2_stage(landtex_stage()));
+    sky_show(sky);
+    glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent where no terrain, over the sky */
+}
+
+void landview_enter(void)
+{
+    enter_stage();
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     gluPerspectivef32(degreesToAngle(FOV_DEGREES), floattof32(256.0f / 192.0f), NEAR, FAR + 512);
@@ -292,7 +311,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
     if (pressed & PAD_Z) {
         landtex_load(landtex_stage() + 1);
-        place_camera();
+        enter_stage();
     }
     if (held & PAD_LEFT)  yaw -= degreesToAngle(2);
     if (held & PAD_RIGHT) yaw += degreesToAngle(2);
@@ -307,6 +326,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     if (held & PAD_R) cam_y += 32;
 
     load_view();
+    draw_sky();
     struct landview_stats s = { 0 };
     s.patches = cull();
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);

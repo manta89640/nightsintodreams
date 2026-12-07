@@ -146,7 +146,8 @@ upload: report
 		"$(BYTEMATCH)?version=$(REGION)&commit=$$(git rev-parse HEAD)&commit_message=$$(git log -1 --format=%s | tr -d "\n" | jq -sRr @uri)"
 
 # DSi port (port/dsi/), built with devkitPro nds-dev. The ROM contains no game data:
-# `make dsi-sd DSI_SD=<SD card root>` copies your extracted files to <root>/nights/.
+# `make dsi-sd DSI_SD=<SD card root>` copies your extracted files to <root>/nights/, plus the
+# data the port derives from them (nights/port/).
 DEVKITPRO ?= /opt/devkitpro
 
 dsi:
@@ -161,6 +162,7 @@ dsi-sd: $(EXTRACT)/manifest.txt
 	@test -n "$(DSI_SD)" || (echo "set DSI_SD to the SD card root (or melonDS's DSi SD folder)"; exit 1)
 	mkdir -p "$(DSI_SD)/nights"
 	rsync -a --exclude EXTRA $(EXTRACT)/files/ "$(DSI_SD)/nights/"
+	$(PYTHON) tools/vdp2_snapshot.py "$(DSI_SD)/nights/port"
 
 clean:
 	rm -rf build
