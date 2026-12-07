@@ -45,12 +45,17 @@ struct snd_voice {
     uint8_t env_stage;      /* attack, decay 1, decay 2, release */
     int32_t level;          /* slot output level: total level and velocity, 1.15 */
     int32_t gain_l, gain_r; /* direct send: send level, pan, channel volume; 1.15 */
-    /* FM: the SCSP adds another slot's recent output to the sample read position */
-    uint8_t mdl;            /* modulation level; under 5 means none */
-    struct snd_voice *fm_src;   /* the layer before, for a carrier; NULL: own output */
-    uint32_t serial, fm_src_serial;
-    int32_t out, out_prev;  /* this sample's slot output, and the one before */
-    int32_t out_prev2;
+    /* FM: the slot adds two entries of the SCSP's stack of recent slot outputs
+     * to its sample read position (docs/sound.md) */
+    uint8_t mdl;            /* modulation level, 0 = none */
+    uint8_t mdxsl, mdysl;   /* stack positions, relative to this slot's own */
+    bool stack_write;       /* STWINH clear: the slot's output goes on the stack */
+    /* LFO, from the layer's copy of slot register 0x12 */
+    uint16_t lfo;           /* LFORE, LFOF, PLFOWS, PLFOS, ALFOWS, ALFOS */
+    uint32_t lfo_phase, lfo_inc;
+    int32_t lfo_cents;      /* current pitch offset */
+    int32_t lfo_att;        /* current amplitude attenuation, 1/256 dB */
+    uint32_t noise;
     uint32_t gate;          /* ticks left until key off */
 };
 
@@ -71,8 +76,9 @@ struct snd_song {
     uint32_t gate_extra;
     uint32_t wait;          /* ticks until the next event */
     const uint8_t *pending; /* event waiting out its delta */
-    uint32_t serial;        /* voices started */
     uint32_t samples;       /* output samples rendered, for envelope timing */
+    int32_t stack[64];      /* the last 64 slot outputs: two samples of 32 slots */
+    unsigned stack_pos;
     uint32_t tick;
     uint64_t tick_frac;     /* 16.16 output samples into the current tick */
     bool ended;

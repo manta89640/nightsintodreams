@@ -33,6 +33,16 @@ static const float dr_ms[64] = {
 #define ATT_FULL  (96 * 256)        /* envelope attenuation is in 1/256 dB */
 #define ENV_BLOCK 16                /* samples between envelope updates */
 
+/* SCSP LFO (MAME): frequency by LFOF in Hz, pitch depth by PLFOS in cents,
+ * amplitude depth by ALFOS in dB */
+static const float lfo_hz[32] = {
+    0.17f, 0.19f, 0.23f, 0.27f, 0.34f, 0.39f, 0.45f, 0.55f, 0.68f, 0.78f, 0.92f, 1.10f, 1.39f, 1.60f, 1.87f, 2.27f,
+    2.87f, 3.31f, 3.92f, 4.79f, 6.15f, 7.18f, 8.60f, 10.8f, 14.4f, 17.2f, 21.5f, 28.7f, 43.1f, 57.4f, 86.1f, 172.3f,
+};
+static const float plfo_cents[8] = { 0, 7.0f, 13.5f, 27, 55, 112, 230, 494 };
+static const float alfo_db[8] = { 0, 0.4f, 0.8f, 1.5f, 3, 6, 12, 24 };
+static uint32_t lfo_inc_tab[32];          /* phase step per ENV_BLOCK, 0.32 */
+
 static uint32_t ar_step[64], dr_step[64];   /* per ENV_BLOCK, in 1/256 dB (attack: 1/65536 of full) */
 static uint16_t att_gain[ATT_FULL / 16 + 1];/* 1.15 gain per 1/16 dB */
 static uint32_t cents_ratio[1200];          /* 2^(c/1200) as 2.30 */
@@ -51,6 +61,8 @@ static void init_tables(void)
         att_gain[i] = (uint16_t)(32767.0 * pow(10.0, -(i / 16.0) / 20.0));
     for (int c = 0; c < 1200; c++)
         cents_ratio[c] = (uint32_t)(pow(2.0, c / 1200.0) * (1u << 30));
+    for (int i = 0; i < 32; i++)
+        lfo_inc_tab[i] = (uint32_t)(4294967296.0 * lfo_hz[i] * ENV_BLOCK / SND_RATE);
     tables_ready = true;
 }
 
@@ -209,8 +221,6 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         return;
     const uint8_t *bank = s->banks->bank[s->bank[ch]];
     size_t bank_size = s->banks->size[s->bank[ch]];
-    struct snd_voice *prev = NULL;
-
     for (unsigned i = 0; i < layers; i++) {
         const uint8_t *l = voice + 4 + i * LAYER_BYTES;
         if (l[0] == 0xFF || key < l[0] || key > l[1])
@@ -242,15 +252,48 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         v->fine = (int8_t)l[26];
         v->step = driver_step(key, v->unity, v->fine);
         voice_gain(s, v, vel);
-        v->serial = ++s->serial;
-        v->mdl = l[16] >> 4;
-        /* A layer flagged 0x20 is modulated by the layer before it (the driver
-         * points its MDXSL/MDYSL at that slot); other FM layers feed back on themselves. */
-        if (v->mdl >= 5 && (l[2] & 0x20) && prev) {
-            v->fm_src = prev;
-            v->fm_src_serial = prev->serial;
-        }
-        prev = v;
+        /* The driver copies bytes +16-17 to the slot's MDL/MDXSL/MDYSL register as they are
+         * (SDDRVS.TSK 0x3846-0x3858), and STWINH from byte +14. */
+        unsigned mod = be16(l + 16);
+        v->mdl = mod >> 12;
+        v->mdxsl = mod >> 6 & 63;
+        v->mdysl = mod & 63;
+        v->stack_write = !(l[14] & 0x02);
+        v->lfo = be16(l + 20);
+        v->lfo_inc = lfo_inc_tab[v->lfo >> 10 & 31];
+        v->noise = 0x12345;
+    }
+}
+
+/* Advances a slot's LFO by one ENV_BLOCK: -32768..32767 by waveform. */
+static int32_t lfo_wave(struct snd_voice *v, unsigned ws)
+{
+    uint32_t ph = v->lfo_phase;
+    switch (ws) {
+    case 0: return (int32_t)(ph >> 16) - 32768;                         /* saw */
+    case 1: return ph & 0x80000000u ? -32767 : 32767;                   /* square */
+    case 2: {                                                           /* triangle */
+        int32_t t = (int32_t)(ph >> 15);                                /* 0..131071 */
+        return t < 65536 ? t - 32768 : 98303 - t;
+    }
+    default:                                                            /* noise */
+        v->noise = v->noise * 1103515245u + 12345u;
+        return (int32_t)(v->noise >> 16) - 32768;
+    }
+}
+
+static void lfo_step(struct snd_voice *v)
+{
+    unsigned plfos = v->lfo >> 5 & 7, alfos = v->lfo & 7;
+    if (!plfos && !alfos)
+        return;
+    v->lfo_phase += v->lfo_inc;
+    if (plfos)
+        v->lfo_cents = (int32_t)(lfo_wave(v, v->lfo >> 8 & 3) * plfo_cents[plfos] / 32768);
+    if (alfos) {
+        /* amplitude: attenuation from 0 to the depth, following the wave */
+        int32_t w = lfo_wave(v, v->lfo >> 3 & 3) + 32768;               /* 0..65535 */
+        v->lfo_att = (int32_t)(w * alfo_db[alfos] * 256 / 65536);
     }
 }
 
@@ -315,16 +358,14 @@ static bool wrap(const struct snd_voice *v, int64_t *i)
     return true;
 }
 
-/* One sample of a slot: its output before the direct send, as FM sees it. */
-static int32_t slot_sample(struct snd_voice *v, uint32_t step)
+/* One sample of a slot: its output before the direct send, as the stack holds it.
+ * mod is the FM input from the stack. */
+static int32_t slot_sample(struct snd_voice *v, uint32_t step, int32_t mod_in)
 {
     int32_t mod = 0;
-    if (v->mdl >= 5) {
+    if (v->mdl) {
         /* MAME's SCSP: ((x + y) / 2) << 10 >> (26 - MDL) samples, doubled for 16-bit */
-        int32_t src = v->out_prev2;
-        if (v->fm_src)
-            src = v->fm_src->serial == v->fm_src_serial && v->fm_src->on ? v->fm_src->out : 0;
-        mod = (src << 10) >> (26 - v->mdl);
+        mod = (mod_in << 10) >> (26 - v->mdl);
         if (!v->pcm8)
             mod <<= 1;
     }
@@ -342,6 +383,8 @@ static int32_t slot_sample(struct snd_voice *v, uint32_t step)
     int32_t smp = a + (((b - a) * frac) >> 15);
 
     int32_t g = v->env_stage == ENV_ATTACK ? (int32_t)(v->attack >> 1) : gain_of(v->env);
+    if (v->lfo_att)
+        g = g * gain_of(v->lfo_att) >> 15;
     smp = (smp * g >> 15) * v->level >> 15;
     v->pos += step;
     return smp;
@@ -349,14 +392,19 @@ static int32_t slot_sample(struct snd_voice *v, uint32_t step)
 
 static uint32_t voice_step(const struct snd_song *s, const struct snd_voice *v)
 {
-    if (!s->bend[v->ch])
-        return v->step;
-    int bend = s->bend[v->ch] * (int)v->bend_range * 256 / 8192;     /* 8.8 semitones */
-    return driver_step(v->key, v->unity, bend + v->fine);
+    uint32_t step = v->step;
+    if (s->bend[v->ch]) {
+        int bend = s->bend[v->ch] * (int)v->bend_range * 256 / 8192;   /* 8.8 semitones */
+        step = driver_step(v->key, v->unity, bend + v->fine);
+    }
+    if (v->lfo_cents)               /* the LFO acts on the slot's pitch directly */
+        step = (uint32_t)((uint64_t)step * pitch_step(v->lfo_cents) >> 32);
+    return step;
 }
 
-/* All voices, a sample at a time: carriers read their modulator's output for the
- * same sample, as the SCSP's slots do in order. */
+/* All 32 slots in order, a sample at a time, like the SCSP: each slot can read
+ * the stack of the last 64 slot outputs (its own entry from two samples back is
+ * at offset 0, the slot before it this sample at 63), then pushes its own. */
 static void mix(struct snd_song *s, int32_t *acc, unsigned frames)
 {
     uint32_t step[SND_VOICES];
@@ -365,22 +413,25 @@ static void mix(struct snd_song *s, int32_t *acc, unsigned frames)
 
     for (unsigned f = 0; f < frames; f++, s->samples++) {
         int32_t l = 0, r = 0;
-        for (int pass = 0; pass < 2; pass++)
-            for (int i = 0; i < SND_VOICES; i++) {
-                struct snd_voice *v = &s->voice[i];
-                if (!v->on || (v->fm_src != NULL) != pass)
-                    continue;
-                if ((s->samples & (ENV_BLOCK - 1)) == 0)
-                    envelope(v);
-                if (!v->on)
-                    continue;
-                int32_t out = slot_sample(v, step[i]);
-                v->out_prev2 = v->out_prev;
-                v->out_prev = out;
-                v->out = out;
-                l += out * v->gain_l >> 15;
-                r += out * v->gain_r >> 15;
+        for (int i = 0; i < SND_VOICES; i++) {
+            struct snd_voice *v = &s->voice[i];
+            unsigned pos = s->stack_pos;
+            s->stack_pos = (pos + 1) & 63;
+            if (v->on && (s->samples & (ENV_BLOCK - 1)) == 0) {
+                envelope(v);
+                lfo_step(v);
+                step[i] = voice_step(s, v);
             }
+            if (!v->on) {
+                s->stack[pos] = 0;
+                continue;
+            }
+            int32_t mod = (s->stack[(pos + v->mdxsl) & 63] + s->stack[(pos + v->mdysl) & 63]) / 2;
+            int32_t out = slot_sample(v, step[i], mod);
+            s->stack[pos] = v->stack_write ? out : 0;
+            l += out * v->gain_l >> 15;
+            r += out * v->gain_r >> 15;
+        }
         acc[f * 2] = l;
         acc[f * 2 + 1] = r;
     }

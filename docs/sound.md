@@ -110,24 +110,32 @@ From `SDDRVS.TSK` `0x1486`–`0x14EE`, run for each slot:
 
 So the port reads both tables from the user's `SDDRVS.TSK` (`snd_driver`).
 
-## FM
+## FM and the LFO
 
-Many voices use the SCSP's FM: a slot adds another slot's recent output to its sample read
-position, scaled by its modulation level (layer byte +16, high nibble; 5 and up). In a two-layer
-voice the first layer is the modulator, with no direct output (send level 0), and the second,
-flagged `0x20` in byte +2, is the carrier; presumably the driver points the carrier's MDXSL/MDYSL
-at the modulator's slot. An FM layer without the flag feeds back on itself (MDXSL = MDYSL = 0
-reads the slot's own output from two samples back). The depth follows MAME's SCSP:
-`(x << 10) >> (26 − MDL)` samples, doubled for 16-bit samples. ALPS leans on it most.
+The driver copies layer bytes +16–17 into the slot's MDL/MDXSL/MDYSL register as they are
+(`SDDRVS.TSK` `0x3846`–`0x3858`), byte +14 into STWINH/SDIR, and bytes +20–21 into the LFO
+register (`0x386E`–`0x387C`). Byte +2 bit 5 isn't FM: it makes the driver derive the total level
+from the velocity table (`0x38BC`, `0x38EC`).
+
+The SCSP keeps a stack of the last 64 slot outputs (two samples of 32 slots). A slot with a
+modulation level adds the average of two stack entries, picked by MDXSL and MDYSL relative to its
+own position, to its sample read position: `(x << 10) >> (26 − MDL)` samples, doubled for
+16-bit samples (MAME's SCSP). Offset 0 is the slot's own output from two samples back, and
+that is what the music's FM voices use: self-feedback, turning simple waveforms into square-
+and saw-like tones. The muted first layers of those voices don't feed the others.
+
+The LFO register gives a frequency (LFOF, 0.17–172 Hz), a waveform each for pitch and amplitude
+(saw, square, triangle, noise) and depths (PLFOS up to 494 cents, ALFOS up to 24 dB). Several
+held-note instruments use it for vibrato.
 
 ## The port's player
 
 `port/common/snd.c` mixes up to 32 voices (the SCSP's slots) at 44.1 kHz, a sample at a time
 with modulators before their carriers: 8- and 16-bit PCM with loops and linear interpolation,
-the driver's pitch computation, FM, an AR/D1R/
+the driver's pitch computation, FM through the slot stack, the LFO, an AR/D1R/
 D2R/RR envelope with MAME's SCSP rate tables, total level, direct send level and pan, and channel
-volume, expression and pan. Not modelled yet: velocity tables, pitch envelopes and LFOs, key rate
-scaling, reverse and ping-pong loops, mixer tables and the DSP (reverb). The envelope and level
+volume, expression and pan. Not modelled yet: velocity tables, pitch envelopes, the driver's own pitch
+LFO tables, key rate scaling, reverse and ping-pong loops, mixer tables and the DSP (reverb). The envelope and level
 curves are approximations, to be checked by ear and against MAME.
 
 `python3 tools/snd_render.py FORE 0 --seconds 60` renders a song to `build/sound/FORE_00.wav`
