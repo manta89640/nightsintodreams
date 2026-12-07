@@ -86,15 +86,37 @@ While `GBR_PAUSED != 0`, `game_frame` skips input replay, timers, and lists 0..4
     - `r6[8..9]`: `GBR_PAD1_HELD = (r6[8] << 8) | (r6[9] & 0x7F)`; `GBR_PAD1_TRIG = held & ~prev_held`.
     - `r6[10..13]`: analog bytes copied to `D_060D9050[12..15]` (stick X, stick Y, R trigger, L trigger; `0x80` = centered).
 
+## 5. An Attract-Mode Demo, Start to Finish
+
+What the game does for a normal-stage demo (traced in `tools/sh2sys/stage.py`):
+
+1. The title's demo timer (`func_060458E0`) sets `D_060D9074 = 1`, `GBR_DEMO_MODE = 1` and `GBR_NEXT_STAGE`; an FMV plays, then game mode 13 runs the stage loader `func_0602E51E`.
+2. The loader allocates the camera (handler `func_0602FF50`, then `func_06030344`) on `obj_list_core` and the player (`func_06021E2A`, then `func_060225E0`) on `obj_list_manager`, and runs the lists once. For a normal stage the player starts as the child (player mode 4, `func_060227D8`), input and movement locked.
+3. `lbl_0602E6E4` moves both to `obj_list_load_scene`, loads the stage (`func_0602B5CC`: the DEMO file, PRG overlay, models, landscape), puts the child at the stage's start point (`0x0602C0F0`, table `D_0602C070`) and sets the time limit. Each VBlank-OUT during the load runs one frame of that list (`func_06004F24`), so the camera and child move for as many frames as the CD takes (20 in the emulator, where loads are instant).
+4. Back on `obj_list_core`, game mode 1 plays. A manager (`func_060324F8`, then `func_06032874`) runs the dream's opening: for 128 ticks the child drops in while the camera pulls in, then input opens; 32 ticks later four Ideya come out (`func_06033246`), circle in, knock the child back one after another (ticks 226, 236, 246, 256) and fly off; the camera then watches a Nightmaren object (`func_060344F0`) from a fixed point (`func_060329D6`, camera mode 1, `func_060310C4`) for about 240 ticks. The child then walks to the Ideya Palace and turns into NiGHTS (player mode 0) between ticks 805 and 913, depending on the demo, and flies for the rest of the 3600 ticks.
+
 ## What is and isn't verified
 
 `tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
 the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
 (`path_eval`, `path_place_obj`), `math_atan2` and angle stepping, flight velocity
-(`func_06024612`) and the normal-stage chase camera (`func_06030344`).
+(`func_06024612`), the chase camera (`func_06030344`) on made-up inputs, and the floor, ceiling
+and surface type under a point (`func_0601030C`, `func_06010BA0`).
 
-`player_flight_step` is not verified. It joins those routines with steering, dash, course
-advance and a height clamp written for the port, and the test's frame-by-frame replay joins the
-SH-2 routines with the same glue in Python, from a made-up start. The game's own player update
-(which decides all of that) hasn't been found or ported yet, so the replay is not a test of the
-game's frame.
+It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
+with its own frame and all its objects; the port sets the stage up its own way
+(`stage_demo_init`) and runs its frame. The player object, its work blocks, the camera object,
+GBR's camera block and the two objects' places in the lists match from the start state on:
+
+| Demo | Exact ticks | First divergence |
+|---|---:|---|
+| DEMO00, 02, 04, 06, 10 | 362 | the camera turns to the Nightmaren object, which isn't ported |
+| DEMO08 (Rubber) | 3 | Rubber's floor gives under the child: a stage object moves the landscape heights in RAM |
+
+So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
+(`func_06022F48` and what it calls), its face animation, the camera following the child
+(`func_06030894`), and the opening up to the Ideya flying off. Not ported: the cutscene after
+that, the Ideya Palace and dualizing, NiGHTS' flight (`func_06022774`; the old draft was removed),
+the stage's other objects (rings, the Ideya Capture's solid box, enemies), the camera's height
+curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
+VBlank's drawing, which only the emulator runs.
