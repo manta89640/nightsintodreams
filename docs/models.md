@@ -13,7 +13,7 @@ Texture descriptors (`model_texture_table` and `sprite_texture_table`) and VDP1 
 | File | Load Address | Models | Notes |
 |---|---|---:|---|
 | `0NIGHTS` | `0x06004000` | 98 | Resident models (`0x060518AC`–`0x06062C90`): NiGHTS / morph forms (`0x06055BCC`, `0x0605766C`, `0x0605910C`, `0x0605ABAC`), rings, Ideya, UI/common props |
-| `PCOMH` | `0x06080000` | 75 | Normal-stage common models: Nightopian (`0x0608B194`), Ideya Capture (`0x06083DA0`), Ideya Palace, common enemies/pickups |
+| `PCOMH` | `0x06080000` | 75 | Normal-stage common models: Nightopian Egg (`0x0608B194`), Ideya Capture (`0x0608C718`), Ideya Palace (`0x06083DA0`), star rings, common enemies/pickups |
 | `MCOMH` | `0x06080000` | 9 | Boss-stage common models |
 | `RD1PH`–`RD7PH` | `0x06098000` | 14–61 each | Per-dream normal-stage models (`RD1PH`: 14, `RD2PH`: 19, `RD3PH`: 25, `RD4PH`: 49, `RD5PH`: 46, `RD6PH`: 61, `RD7PH`: 39) |
 | `RD1MH`–`RD7MH` | `0x06086000` | 32–90 each | Per-dream boss-stage models (`RD1MH`: 71, `RD2MH`: 90, `RD3MH`: 35, `RD4MH`: 40, `RD5MH`: 40, `RD6MH`: 32, `RD7MH`: 41) |
