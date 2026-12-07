@@ -117,7 +117,7 @@ GBR's camera block and the two objects' places in the lists match from the start
 | DEMO02 (Snow) | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 3600 | (exact to the end) |
-| DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
+| DEMO08 (Rubber) | 3060 | The child is bounced up (`pl+36`, vy `0xfff40000`) |
 | DEMO10 (Magnet) | 1709 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back

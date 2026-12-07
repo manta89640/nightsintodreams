@@ -176,13 +176,15 @@ static void rubber_floor_handler(struct obj_sys *sys, struct obj_node *obj, void
         }
         break;
     case 1: /* 0x060BF424: leave wait */
-        sp->rubber.timer--;
-        if (sp->rubber.timer == 0) {
+        if (sp->rubber.timer - 1 == 0) {
+            /* The game stores the count only when it is not 0, so it
+             * stays 1. */
             sp->rubber.state = 2;
             amp = sp->rubber.val;
             rubber_spawn_ripple(sp, 0x8000u, (int16_t)amp);
             break;
         }
+        sp->rubber.timer--;
         /* fall through - air decay, 0x060BF446 */
     case 2: /* 0x060BF446: air decay */
         if (!is_child) {
