@@ -462,9 +462,10 @@ differently; that has not been measured.
 
 Sound effects add what their voices cost, and many are FM, which goes at the SCSP's rate. With
 the test's script, an effect every 150 ms on all seven numbers (far more than a stage plays:
-its demo has one or two a second), the mean is 554 to 665 ms a second at 32728 Hz and the
-busiest second 810 to 1044 ms: 4 to 6 FM slots more on average. That much the DSi can't play
-at that rate.
+its demo has one or two a second), the mean is 514 to 626 ms a second at 32728 Hz and the
+busiest second 783 to 983 ms: 4 to 6 FM slots more on average (attacks, which the effects
+have many of, are stepped in a loop of their own: `attack_run`). The DSi plays [the
+hybrid](#hardware-voices-the-dsis-hybrid) instead.
 
 The renderer's output on the DSi is the host's: the boot check prints a sum of the samples of
 each song's first 8 s, with and without the effects, and `tools/snd_render.py <stage> --fast
@@ -472,9 +473,10 @@ each song's first 8 s, with and without the effects, and `tools/snd_render.py <s
 
 ### On the DSi
 
-`port/dsi/music.c` plays it through two of the DS's 16 sound channels, hard left and hard
-right, each looping over a buffer of 16384 frames at the mixer's own rate, 32728 Hz, at which
-a channel is played sample for sample. Once a frame `music_frame` renders ahead of the
+`port/dsi/music.c` plays the renderer's output through two of the DS's 16 sound channels, hard
+left and hard right, at half level, each looping over a buffer of 16384 frames at the mixer's
+own rate, 32728 Hz, at which a channel is played sample for sample, and the ordinary voices on
+the other 14 ([the hybrid](#hardware-voices-the-dsis-hybrid)). Once a frame `music_frame` renders ahead of the
 channels: twice the longest of the last four frames, from a thirtieth to an eighth of a second.
 The hardware doesn't say where they are, but they run off the clock the system tick does, 16
 ticks to a frame, so it counts. A frame longer than what is rendered ahead is heard as a skip;
@@ -483,7 +485,93 @@ stage.
 
 While a song plays, `sfx_play` and `sfx_stop` go to the same renderer (`snd_effect_start`), so
 an effect is heard once what is rendered ahead has played: 33 ms in the boot check's frames,
-more in slower ones. The Saturn's is about a frame.
+more in slower ones (its hardware voices' events are timed to the same frames). The Saturn's
+is about a frame.
+
+## Hardware voices: the DSi's hybrid
+
+The fast renderer can hand its ordinary voices (a sample read forward, no FM, nothing listening
+to it) to a console's own sound channels (`port/common/snd_hw.c`, `snd_fast.hw`). It keeps the
+driver, the envelopes, FM and the effect, and what it can't hand on it still mixes; for each
+voice it hands on it writes events timed in its own output frames: start a channel on a sample
+at a volume, pan and rate; set the volume and pan; set the rate; stop. The DS's channels play a
+sample from a 4-byte-aligned address, its loop from a word, at a rate set by a timer of its
+sound clock, with an 11-bit volume and a 7-bit pan, and no interpolation.
+
+- **Samples**: every layer of the stage's tone banks is converted when the stage loads (70 to
+  79 samples, 340 to 470 KB): silence before it so that its loop starts on a word, and its loop
+  repeated (up to four times) until it is a whole number of words long. 16-bit samples become
+  little-endian, 8-bit ones are already signed. A slot whose registers name no converted sample
+  (the pan bug writes some) stays in the renderer's mix.
+- **Level**: volume = (left + right) of the voice's level, pan = right / (left + right). The DS's
+  pan puts a centred sound at half level on each side, so everything is played at half: the
+  renderer's own output too (its two channels at volume 1024 of 2048). Set once a block (2 ms)
+  from the level at its middle, when it changes. Rate: once a block when the pitch changes.
+- **Channels**: a note starting takes a free channel; else the one of the quietest voice that
+  has been let go; else the one of the voice that has sounded longest, as the driver takes
+  slots. The voice taken from goes on in the renderer's mix from where it was, or stops if it
+  has been let go and is 30 dB down. Over 20 s of each song, of the notes that got a channel:
+  ALPS 583 of 1047 took one from another voice, FORE 78 of 520, MAG 460 of 755, RUBB 246 of
+  658, SEA 352 of 774, SNOW 228 of 685; the renderer still mixes 0.1 (FORE) to 4.2 (ALPS)
+  ordinary voices a block. With the test's effects, 306-584 of 909-1426.
+- **The effect**: a channel's sound can't be had back, so a hardware voice's send to the effect
+  DSP is still the renderer's to make. It makes it cheaply: every eighth frame, the sample
+  nearest, a straight line between, nothing for a send 42 dB down. Without the sends the
+  effect of MAG, RUBB, SEA and SNOW all but goes (MAG adds 0.05 dB instead of 0.60); with them
+  it adds 0.05-0.25 dB less than the exact player's, its first echo of those voices duller.
+- **FM** is worked out every other SCSP sample, each held for two (`snd_fast.fm_half`), and
+  **the effect** runs at half the output rate (`snd_fast_effect_half`): on the fast renderer
+  alone, FM at half rate takes ALPS's FM percussion 0.3 dB down and 0.75 dB more down from 4 to
+  12 kHz; the effect at half rate leaves the level within 0.1 dB at the median and the
+  4-12 kHz band 0.2-0.6 dB down (RUBB 2.0).
+
+On the DSi a thread of the ARM9 looks at the events a thousand times a second and sends each
+whose frame the two stream channels have reached to calico's sound driver on the ARM7
+(`soundPreparePcm`, `soundChSetVolume`, `soundChSetPan`, `soundChSetTimer`, `soundStop`).
+calico's ARM7 queues each command word as the FIFO interrupt brings it and its sound thread
+acts on it then, not at its 192 Hz tick (`_soundPxiHandler`, `_soundSrvThreadMain` in
+`libcalico_ds7.a`), so an event plays within a millisecond of its time. The ARM9 waits rather
+than drops when the ARM7's queue is full. 700 to 2100 events a second with the music, up to
+2800 with the effects; sending them takes the ARM9 about 8 ms a second. No ARM7 of our own is
+needed, and calico's other ARM7 services stay as they are.
+
+### How close
+
+`tests/snd/fast.c --hw 14` plays the events as the DS's channels do (the sample held until the
+timer runs out again, volume and pan as the DS's mixer has them) and measures the result against
+the exact player; `tests/test_snd_fast.py` holds it, as the DSi plays it (`--fm-half
+--effect-half`), over the first 20 s of each song, with and without the effects:
+
+| | ALPS | FORE | MAG | RUBB | SEA | SNOW |
+|---|---|---|---|---|---|---|
+| Level in 100 ms windows, median, dB | +0.19 | +0.09 | -0.02 | -0.18 | +0.01 | +0.17 |
+| ...5th to 95th percentile, dB | -0.42..1.29 | -0.50..1.12 | -0.56..0.26 | -1.35..0.08 | -0.30..0.17 | -0.23..0.87 |
+| What the effect adds, dB (exact) | 1.94 (2.19) | 0.26 (0.27) | 0.46 (0.60) | 0.48 (0.60) | 0.13 (0.20) | 0.50 (0.58) |
+| Level below 500 Hz, to 4 kHz, to 12 kHz, dB | -0.02, -0.06, +2.07 | -0.01, +0.21, +2.81 | -0.04, -0.36, +2.13 | -0.02, -0.51, -0.70 | +0.01, -0.39, +1.92 | +0.01, +0.11, +2.00 |
+| Lag that matches best, samples at 44.1 kHz | 4 | 6 | 4 | 3 | 4 | 4 |
+
+What lies above 4 kHz comes up by about 2 dB: the DS's channels don't interpolate, so a sample
+played below the mixer's rate brings its images up with it. Notes keep their times to a tenth of
+a millisecond (the fast renderer's lag is 1). Pitch is the timer's: 16756991 Hz over a whole
+number, under 5 cents at 44.1 kHz, up to 18 cents at four times that.
+
+### Cost of the hybrid
+
+Milliseconds of ARM9 per second of music, mean and busiest second of 8 s, in the boot check
+(32728 Hz), against the fast renderer's:
+
+| | FORE | ALPS | SEA | RUBB | MAG | SNOW |
+|---|---|---|---|---|---|---|
+| Fast | 381, 451 | 386, 451 | 356, 422 | 295, 372 | 276, 379 | 248, 297 |
+| Hybrid | 279, 325 | 268, 325 | 260, 324 | 171, 253 | 186, 291 | 169, 206 |
+| Fast with the effects | 626, 983 | 577, 783 | 570, 898 | 541, 890 | 535, 893 | 514, 866 |
+| Hybrid with the effects | 507, 881 | 458, 674 | 471, 798 | 445, 801 | 436, 797 | 420, 782 |
+
+Where the hybrid's time goes, for ALPS's song (`snd_fast_profile`, ms a second): the blocks'
+bookkeeping (driver, envelopes, slots) 62, the hardware voices' upkeep and sends 44, FM 75 and
+bringing it to the output rate 23, the ordinary voices it still mixes 23, the effect 27. FM,
+which no DS channel can play, is now the largest part; then the bookkeeping that every slot
+needs whoever plays it.
 
 ## Checking
 

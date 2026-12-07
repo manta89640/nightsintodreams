@@ -31,7 +31,8 @@ DRIVER = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
 OUT = ROOT / "build" / "sound"
 EXE = ROOT / "build" / "host" / "snd_render"
 REF = ROOT / "build" / "snd_ref" / "snd_ref"
-SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c", ROOT / "port" / "common" / "snd_fast.c"]
+SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c", ROOT / "port" / "common" / "snd_fast.c",
+           ROOT / "port" / "common" / "snd_hw.c"]
 FAST_RATE = 32728      # the DS mixer's rate, which the DSi build renders at
 SEQ_PERIOD = 88        # samples between the driver's sequencer steps
 

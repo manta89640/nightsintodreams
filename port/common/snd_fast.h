@@ -28,6 +28,8 @@ struct snd_fast_echo {
     int16_t feedback, wet, dry, gain;
     int32_t low[2], held;       /* low-pass state, and the input of the frame before */
     uint32_t at;                /* where the next frame is written */
+    int32_t first, out_held[2]; /* at half rate: the first frame of a pair, and the output held */
+    bool odd;
 };
 
 /* ...and a two-pole filter on another input: y = b . x + a . y, 1.14. */
@@ -36,6 +38,8 @@ struct snd_fast_tone {
     uint8_t input, out;
     int32_t b[3], a[2];
     int32_t x[2], y[2], held;
+    int32_t first, out_held;    /* at half rate, as the echo's */
+    bool odd;
 };
 
 /* An ordinary slot as its mixing loop takes it and leaves it. */
@@ -50,8 +54,14 @@ struct snd_fast_voice {
     uint8_t wide, send;         /* which loop mixes it: 16-bit samples, and the bus it sends to (0: none) */
 };
 
+struct snd_hw;
+
 struct snd_fast {
     struct snd_song song;       /* the driver, and the slots' registers and envelopes */
+    struct snd_hw *hw;          /* hardware voices (snd_hw.h) to hand ordinary voices to, or NULL */
+    uint32_t frame;             /* output frames made so far: the hardware voices' clock */
+    bool fm_half;               /* FM worked out every other SCSP sample, each held for two: half the cost */
+    bool effect_half;           /* the effect at half the output rate (snd_fast_effect_half) */
     const int16_t *words;       /* the *SND file as 16-bit words in the machine's byte order */
     uint32_t rate;
     uint32_t pitch_scale;       /* SCSP samples per output frame, 8.24 */
@@ -88,6 +98,25 @@ void snd_fast_words(const uint8_t *snd, size_t size, int16_t *words);
  * play, but slowly. */
 bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,
                     unsigned nparts, const uint8_t *playlist, unsigned rate, const int16_t *words);
+
+/* Where the time goes, for checks: set snd_fast_clock to a running counter
+ * (NULL, as at the start: not measured), and the renderer adds its readings up
+ * in snd_fast_profile by what it was doing: the driver, envelopes and the rest
+ * of each block's bookkeeping, the hardware voices', FM and what it listens to
+ * (at the SCSP's rate) and bringing it to the output rate, the ordinary voices
+ * it mixes, the effect. */
+struct snd_fast_profile {
+    uint32_t slots, hardware, careful, careful_out, plain, effect;
+};
+extern uint32_t (*snd_fast_clock)(void);
+extern struct snd_fast_profile snd_fast_profile;
+
+/* The effect (echo and tone filter) at half the output rate from now on: half
+ * its cost, and nothing above a quarter of the rate in what comes back from it. */
+void snd_fast_effect_half(struct snd_fast *f);
+
+/* With hardware voices, set f->hw after snd_fast_start: the voices it can hand
+ * on are no longer in what it renders, but in hw's events. */
 
 /* Renders frames of interleaved stereo at the rate it was started with.
  * song.mute and song.no_effect, for tools, are to be set before the first.

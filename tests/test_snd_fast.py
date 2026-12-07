@@ -21,6 +21,17 @@ of each sequencer period moves the phase of the effects' pitch sweeps: there the
 level, bands and effect are held as above, and the waveform isn't. A decay can be
 an envelope step or two out on a few notes.
 
+And the hybrid the DSi plays (port/common/snd_hw.h): the fast renderer at the DS
+mixer's rate with FM at half rate and the effect at half the output rate, handing
+its ordinary voices to 14 hardware channels, whose events are played as the DS's
+channels play them. Against the exact player, with and without the effects:
+  level    in 100 ms windows; the DS's channels don't interpolate, which adds
+           what lies above the samples' own rate (the 4-12 kHz band is up to 3 dB up)
+  effect   what the effect adds to the level, the voices' sends to it made at an
+           eighth of the rate
+  timing   the lag at which the two match best, in samples
+  voices   no event lost
+
 The limits are what the renderer does with some room; docs/sound.md says where the
 differences come from.
 """
@@ -52,14 +63,23 @@ EFFECT = 0.15
 ENVELOPES = 0.002
 ENVELOPE_STEPS = 2
 EFFECTS_LEVEL = dict(median=0.15, low=-0.5, high=0.4, worst=6.0, only_one=0)
+# the hybrid, against the exact player
+HYBRID_ARGS = ["--hw", "14", "--fm-half", "--effect-half", "--only-hybrid"]
+HYBRID_LEVEL = {"mix": dict(median=0.3, low=-1.5, high=1.5, worst=3.5, only_one=0),
+                "dry": dict(median=0.6, low=-1.0, high=2.0, worst=3.5, only_one=0),
+                "effects": dict(median=0.2, low=-0.6, high=1.3, worst=5.0, only_one=0)}
+HYBRID_EFFECT = 0.3
+HYBRID_BANDS = [(-0.2, 0.2), (-0.6, 0.6), (-1.0, 3.2)]     # below 500 Hz, to 4 kHz, to 12 kHz
+HYBRID_LAG = 8
 
 
-def measure(exe: Path, stage: str, effects: bool = False) -> list[list[str]]:
+def measure(exe: Path, stage: str, effects: bool = False, hybrid: bool = False) -> list[list[str]]:
     seq = R.PRS / f"{stage}SEQ.BIN"
     playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
     cmds = R.cmd_args(R.effect_script(stage)) if effects else []
     r = subprocess.run([str(exe), str(R.PRS / f"{stage}SND.BIN"), str(seq), str(R.DRIVER), str(SECONDS), str(RATE),
-                        ",".join(map(str, playlist)), *map(hex, parts), *cmds], capture_output=True, text=True)
+                        ",".join(map(str, playlist)), *map(hex, parts), *cmds, *(HYBRID_ARGS if hybrid else [])],
+                       capture_output=True, text=True)
     if r.returncode != 0:
         return [["failed", r.stderr.strip() or f"exit {r.returncode}"]]
     return [line.split() for line in r.stdout.splitlines()]
@@ -109,6 +129,50 @@ def check(stage: str, lines: list[list[str]], effects: bool = False) -> list[str
     return bad
 
 
+def check_hybrid(lines: list[list[str]]) -> list[str]:
+    bad, seen = [], set()
+    for f in lines:
+        if f[0] == "failed":
+            bad.append(" ".join(f))
+        if f[0] != "hybrid" or len(f) < 3:
+            continue
+        what, name = f[1], " ".join(f[:3])
+        seen.add(what)
+        if what == "level" and f[2] in HYBRID_LEVEL:
+            median, low, high, worst, only_one = (float(x) for x in f[3:8])
+            lim = HYBRID_LEVEL[f[2]]
+            if (abs(median) > lim["median"] or low < lim["low"] or high > lim["high"] or worst > lim["worst"]
+                    or only_one > lim["only_one"]):
+                bad.append(f"{name}: median {median}, {low}..{high}, worst {worst}, {only_one:g} windows with one silent")
+        elif what == "effect":
+            if abs(float(f[2]) - float(f[3])) > HYBRID_EFFECT:
+                bad.append(f"hybrid effect adds {f[3]} dB, exact {f[2]}")
+        elif what == "bands":
+            if any(not lo <= float(x) <= hi for x, (lo, hi) in zip(f[3:6], HYBRID_BANDS)):
+                bad.append(f"{name}: {' '.join(f[3:6])} dB, limits {HYBRID_BANDS}")
+        elif what == "below8k":
+            if abs(int(f[4])) > HYBRID_LAG:
+                bad.append(f"{name}: best at lag {f[4]}, limit {HYBRID_LAG}")
+        elif what == "voices":
+            if int(f[8]):
+                bad.append(f"hybrid: {f[8]} events lost")
+    for what in ("level", "effect", "bands", "below8k", "voices"):
+        if what not in seen and not bad:
+            bad.append(f"no hybrid {what} measured")
+    return bad
+
+
+def summary_hybrid(lines: list[list[str]]) -> str:
+    get = lambda *key: next((f for f in lines if tuple(f[:len(key)]) == key), None)
+    level, effect, voices, lag = get("hybrid", "level", "mix"), get("hybrid", "effect"), get("hybrid", "voices"), \
+        get("hybrid", "below8k", "mix")
+    if not (level and effect and voices and lag):
+        return "no measurements"
+    return (f"level {float(level[3]):+.2f} dB ({level[4]}..{level[5]}), the effect adds {effect[3]} dB "
+            f"(exact {effect[2]}), {lag[4]} samples late; {voices[2]} notes on channels, {voices[3]} on one taken, "
+            f"{float(voices[11]):.1f} voices a block mixed, {voices[7]} events a second")
+
+
 def summary(lines: list[list[str]], effects: bool = False) -> str:
     get = lambda *key: next((f for f in lines if tuple(f[:len(key)]) == key), None)
     if effects:
@@ -134,15 +198,16 @@ def main() -> int:
         exe = Path(t) / "fast"
         subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(ROOT / "port"),
                         str(ROOT / "tests" / "snd" / "fast.c"), "-lm", "-o", str(exe)], check=True)
-        runs = [(s, e) for s in stages for e in (False, True)]
+        runs = [(s, e, h) for s in stages for h in (False, True) for e in (False, True)]
         with ThreadPoolExecutor() as pool:
             results = list(pool.map(lambda r: measure(exe, *r), runs))
     ok = True
-    for (stage, effects), lines in zip(runs, results):
-        bad = check(stage, lines, effects)
+    for (stage, effects, hybrid), lines in zip(runs, results):
+        bad = check_hybrid(lines) if hybrid else check(stage, lines, effects)
         ok &= not bad
-        name = f"{stage} with effects" if effects else stage
-        print(f"test_snd_fast: {name}: {'OK' if not bad else 'FAIL'} ({summary(lines, effects)})")
+        name = ("hybrid " if hybrid else "") + (f"{stage} with effects" if effects else stage)
+        text = summary_hybrid(lines) if hybrid else summary(lines, effects)
+        print(f"test_snd_fast: {name}: {'OK' if not bad else 'FAIL'} ({text})")
         for b in bad:
             print(f"    {b}")
     return 0 if ok else 1

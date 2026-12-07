@@ -21,6 +21,19 @@
  *            against the signal (dB), and the lag in samples that matches best
  *   effect   what the effect adds to the mix's level: exact, fast (dB)
  * With commands, the sound effects alone are measured too, as "effects".
+ *
+ * --fm-half, --effect-half: the fast renderer (and the hybrid) work FM out at
+ * half rate, run the effect at half the output rate.
+ * --only-hybrid: the hybrid's lines and nothing else.
+ * --hw N [--hw-nosend]: also the hybrid the DSi plays: the fast renderer at the DS mixer's rate
+ * handing its ordinary voices to N hardware channels (snd_hw.h), whose events are
+ * played here as the DS's channels play them (no interpolation, a channel's
+ * sample held until its timer next runs out). Its lines start "hybrid": the same
+ * measures against the exact player, "hybrid vsfast" against the fast renderer at
+ * the same rate, and "hybrid voices": notes started on a channel, of them on a
+ * channel taken from another voice, those moved to the mix or let go, notes left
+ * to the mix, events a second, events lost, samples and their bytes, and the
+ * ordinary voices a block the renderer still mixed itself, and sends it made.
  */
 #include <math.h>
 #include <stdio.h>
@@ -29,6 +42,7 @@
 
 #include "common/snd.c"
 #include "common/snd_fast.c"
+#include "common/snd_hw.c"
 
 static unsigned char *slurp(const char *path, size_t *size)
 {
@@ -56,6 +70,9 @@ static struct snd_fast fast;
 static int16_t *words;
 static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
 static unsigned ncmd;
+static bool fm_half;           /* --fm-half */
+static bool effect_half;       /* --effect-half */
+static bool only_hybrid;       /* --only-hybrid */
 
 /* The commands due by `sample`, which is the end of a sequencer period; from *next on. */
 static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
@@ -96,10 +113,108 @@ static int16_t *render_fast(unsigned frames, unsigned rate, unsigned mute, bool 
     fast.song.mute = (uint16_t)mute;
     fast.song.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
     fast.song.no_effect = dry;
+    fast.fm_half = fm_half;
+    if (effect_half)
+        snd_fast_effect_half(&fast);
     while (done < frames) {
         commands(&fast.song, &next, fast.song.sample);
         done += block(&fast, out + done * 2);
     }
+    return out;
+}
+
+/* ---- the DS's sound channels, as the hybrid's events drive them ---- */
+
+#define DS_MIXER_RATE 32728     /* the DS's mixer: SND_HW_CLOCK / 512 */
+
+struct ds_channel {
+    const struct snd_hw_sample *sample;
+    uint32_t pos;               /* samples into the sample, 20.12 */
+    uint16_t volume, timer;
+    uint8_t pan;
+    bool on;
+};
+
+static unsigned hw_channels;
+static bool hw_sends = true;
+static struct snd_hw hw;
+
+/* Frames [from, to) of the channels into out (stereo, the hybrid's half level). */
+static void ds_play(struct ds_channel *ch, uint32_t from, uint32_t to, int32_t *out)
+{
+    for (uint32_t frame = from; frame < to; frame++, out += 2) {
+        struct snd_hw_event e;
+        while (snd_hw_next(&hw, frame, &e)) {
+            struct ds_channel *c = &ch[e.ch];
+            if (e.op == SND_HW_START) {
+                *c = (struct ds_channel){ e.sample, 0, e.volume, e.timer, e.pan, true };
+            } else if (e.op == SND_HW_LEVEL) {
+                c->volume = e.volume;
+                c->pan = e.pan;
+            } else if (e.op == SND_HW_RATE) {
+                c->timer = e.timer;
+            } else {
+                c->on = false;
+            }
+        }
+        int64_t l = 0, r = 0;
+        for (unsigned k = 0; k < SND_HW_CHANNELS; k++) {
+            struct ds_channel *c = &ch[k];
+            if (!c->on)
+                continue;
+            const struct snd_hw_sample *smp = c->sample;
+            uint32_t per = smp->pcm16 ? 2 : 4, total = smp->words * per, idx = c->pos >> 12;
+            if (idx >= total) {
+                if (!smp->loop) {
+                    c->on = false;
+                    continue;
+                }
+                c->pos -= (smp->words - smp->loop_words) * per << 12;
+                idx = c->pos >> 12;
+            }
+            int v = smp->pcm16 ? ((const int16_t *)smp->data)[idx] : ((const int8_t *)smp->data)[idx] * 256;
+            l += (int64_t)v * c->volume * (128 - c->pan);
+            r += (int64_t)v * c->volume * c->pan;
+            c->pos += (512u << 12) / c->timer;
+        }
+        out[0] += (int32_t)(l / (SND_HW_VOLUME * 128));
+        out[1] += (int32_t)(r / (SND_HW_VOLUME * 128));
+    }
+}
+
+/* The hybrid at the DS mixer's rate, brought to the fast renderer's full level. */
+static int16_t *render_hybrid(unsigned frames, unsigned mute, bool dry)
+{
+    static const uint8_t numbers[SND_HW_CHANNELS] = { 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    static struct ds_channel ch[SND_HW_CHANNELS];
+    int16_t *out = malloc((frames + SND_FAST_FRAMES) * 2 * sizeof *out);
+    int32_t *voices = calloc((frames + SND_FAST_FRAMES) * 2, sizeof *voices);
+    unsigned next = 0, done = 0;
+    if (!out || !voices || !snd_fast_start(&fast, &banks, parts, nparts, playlist, DS_MIXER_RATE, words))
+        exit(2);
+    snd_hw_free(&hw);
+    if (!snd_hw_init(&hw, &banks, words, numbers, hw_channels))
+        exit(2);
+    memset(ch, 0, sizeof ch);
+    hw.sends = hw_sends;
+    fast.hw = &hw;
+    fast.fm_half = fm_half;
+    if (effect_half)
+        snd_fast_effect_half(&fast);
+    fast.song.mute = (uint16_t)mute;
+    fast.song.mute_seq = (uint8_t)((mute >> 16 & 1) | (mute >> 17 & 1 ? 0xFE : 0));
+    fast.song.no_effect = dry;
+    while (done < frames) {
+        commands(&fast.song, &next, fast.song.sample);
+        unsigned made = block(&fast, out + done * 2);
+        ds_play(ch, done, done + made, voices + done * 2);
+        done += made;
+    }
+    for (unsigned i = 0; i < done * 2; i++) {
+        int32_t v = out[i] + voices[i] * 2;
+        out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+    free(voices);
     return out;
 }
 
@@ -334,6 +449,26 @@ int main(int argc, char **argv)
     }
     playlist[n] = 0xFF;
     for (int i = 7; i < argc; i++) {
+        if (!strcmp(argv[i], "--only-hybrid")) {
+            only_hybrid = true;
+            continue;
+        }
+        if (!strcmp(argv[i], "--effect-half")) {
+            effect_half = true;
+            continue;
+        }
+        if (!strcmp(argv[i], "--fm-half")) {
+            fm_half = true;
+            continue;
+        }
+        if (!strcmp(argv[i], "--hw-nosend")) {
+            hw_sends = false;
+            continue;
+        }
+        if (!strcmp(argv[i], "--hw") && i + 1 < argc) {
+            hw_channels = (unsigned)atoi(argv[++i]);
+            continue;
+        }
         if (!strcmp(argv[i], "--cmd") && i + 1 < argc && ncmd < sizeof cmd / sizeof cmd[0]) {
             sscanf(argv[++i], "%lu:%u,%u,%u,%u", &cmd[ncmd].at, &cmd[ncmd].op, &cmd[ncmd].ctl, &cmd[ncmd].bank,
                    &cmd[ncmd].song);
@@ -353,7 +488,8 @@ int main(int argc, char **argv)
     snd_fast_words(snd, snd_size, words);
 
     unsigned frames = (unsigned)(seconds * SND_RATE), fast_frames = (unsigned)(seconds * rate);
-    compare_state(frames, rate);
+    if (!only_hybrid)
+        compare_state(frames, rate);
 
     /* channels with notes: those whose slots the exact player used */
     unsigned used = 0;
@@ -368,20 +504,54 @@ int main(int argc, char **argv)
     }
 
     int16_t *wet = render_exact(frames, 0, false), *dry = render_exact(frames, 0, true);
-    int16_t *wet44 = render_fast(frames, SND_RATE, 0, false), *dry44 = render_fast(frames, SND_RATE, 0, true);
-    int16_t *wet_fast = render_fast(fast_frames, rate, 0, false), *dry_fast = render_fast(fast_frames, rate, 0, true);
-    printf("echo %d input %u taps %u %u; tone %d input %u\n", fast.echo.on, fast.echo.input, fast.echo.tap[0],
-           fast.echo.tap[1], fast.tone.on, fast.tone.input);
-    printf("at44 mix %.1f\nat44 dry %.1f\n", above_difference(wet, wet44, frames), above_difference(dry, dry44, frames));
-    levels("level mix", wet, SND_RATE, wet_fast, rate, seconds);
-    levels("level dry", dry, SND_RATE, dry_fast, rate, seconds);
-    printf("effect %.2f %.2f\n", db(power(wet, frames) / power(dry, frames)),
-           db(power(wet_fast, fast_frames) / power(dry_fast, fast_frames)));
+    int16_t *wet_fast = render_fast(fast_frames, rate, 0, false);
+    if (!only_hybrid) {
+        int16_t *wet44 = render_fast(frames, SND_RATE, 0, false), *dry44 = render_fast(frames, SND_RATE, 0, true);
+        int16_t *dry_fast = render_fast(fast_frames, rate, 0, true);
+        printf("echo %d input %u taps %u %u; tone %d input %u\n", fast.echo.on, fast.echo.input, fast.echo.tap[0],
+               fast.echo.tap[1], fast.tone.on, fast.tone.input);
+        printf("at44 mix %.1f\nat44 dry %.1f\n", above_difference(wet, wet44, frames), above_difference(dry, dry44, frames));
+        levels("level mix", wet, SND_RATE, wet_fast, rate, seconds);
+        levels("level dry", dry, SND_RATE, dry_fast, rate, seconds);
+        printf("effect %.2f %.2f\n", db(power(wet, frames) / power(dry, frames)),
+               db(power(wet_fast, fast_frames) / power(dry_fast, fast_frames)));
 
-    compare_bands("bands mix", wet, frames, wet_fast, fast_frames, rate);
+        compare_bands("bands mix", wet, frames, wet_fast, fast_frames, rate);
 
-    compare_below_8k("below8k mix", wet, frames, wet_fast, fast_frames, rate);
+        compare_below_8k("below8k mix", wet, frames, wet_fast, fast_frames, rate);
+    }
 
+    if (hw_channels) {
+        unsigned hframes = (unsigned)(seconds * DS_MIXER_RATE);
+        int16_t *hwet = render_hybrid(hframes, 0, false);
+        struct snd_hw_stats st = hw.stats;
+        int16_t *hdry = render_hybrid(hframes, 0, true);
+        int16_t *fwet = rate == DS_MIXER_RATE ? wet_fast : render_fast(hframes, DS_MIXER_RATE, 0, false);
+        levels("hybrid level mix", wet, SND_RATE, hwet, DS_MIXER_RATE, seconds);
+        levels("hybrid level dry", dry, SND_RATE, hdry, DS_MIXER_RATE, seconds);
+        printf("hybrid effect %.2f %.2f\n", db(power(wet, frames) / power(dry, frames)),
+               db(power(hwet, hframes) / power(hdry, hframes)));
+        compare_bands("hybrid bands mix", wet, frames, hwet, hframes, DS_MIXER_RATE);
+        compare_below_8k("hybrid below8k mix", wet, frames, hwet, hframes, DS_MIXER_RATE);
+        levels("hybrid vsfast level mix", fwet, DS_MIXER_RATE, hwet, DS_MIXER_RATE, seconds);
+        printf("hybrid voices %lu %lu %lu %lu %lu %.0f %lu %u %lu %.2f %.2f\n", (unsigned long)st.starts,
+               (unsigned long)st.taken, (unsigned long)st.moved, (unsigned long)st.dropped, (unsigned long)st.mixed,
+               st.events / seconds, (unsigned long)st.lost, hw.samples, (unsigned long)hw.sample_bytes,
+               (double)st.own / st.blocks, (double)st.sent / st.blocks);
+        if (ncmd) {
+            unsigned only = 1u << 16;
+            int16_t *a = render_exact(frames, only, true), *c = render_hybrid(hframes, only, true);
+            levels("hybrid level effects", a, SND_RATE, c, DS_MIXER_RATE, seconds);
+            compare_bands("hybrid bands effects", a, frames, c, hframes, DS_MIXER_RATE);
+            free(a);
+            free(c);
+        }
+        free(hwet);
+        free(hdry);
+    }
+
+    if (only_hybrid)
+        return 0;
     if (ncmd) {
         unsigned only = 1u << 16;
         int16_t *a = render_exact(frames, only, true), *b = render_fast(frames, SND_RATE, only, true);
