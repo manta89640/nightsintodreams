@@ -35,7 +35,7 @@ static uint16_t depth;         /* commands drawn this frame: each one nearer */
  * Commands"): a word of up to four command ids, then their parameters.
  * vdp1_gx_end hands it to the geometry FIFO by DMA and returns at once; the
  * next frame waits for that DMA before it touches the 3D engine. */
-#define LIST_WORDS (32 * 1024)
+#define LIST_WORDS (48 * 1024)
 #define LIST_DMA   0                 /* DMA channel */
 static uint32_t list[LIST_WORDS] __attribute__((aligned(32)));
 static unsigned list_n, head, head_cmds;

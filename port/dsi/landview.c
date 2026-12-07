@@ -23,6 +23,14 @@
 #define LIST0_BASE 0x060DC000u   /* the game's VDP1 list buffers (CMDLINK is relative) */
 #define LIST1_BASE 0x060E2000u
 #define LIST_BUDGET 758          /* GBR_VDP1_LEFT1 for a 0x6000-byte list */
+
+/* The DSi draws further than the Saturn: the far clip times VIEW_SCALE, the
+ * terrain's command budget raised to match (in the game's order the budget
+ * runs out mid-grid, not at the far end), and the bodies' fog stretched with
+ * the terrain's, which follows the far clip. The game's own far clip, which
+ * its logic reads, is untouched. */
+#define VIEW_SCALE(v) ((v) * 3 / 2)
+#define TERRAIN_BUDGET (TERRAIN_MAX_QUADS + 1)
 #define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
 #define DEMO_TICKS 3600
 #define TICK_US 16683            /* one game tick: a Saturn NTSC field */
@@ -92,8 +100,8 @@ static void restart_demo(void)
     memset(&sky_pos, 0, sizeof sky_pos);
     tick = 0;
     model_ctx = (struct model_render_ctx){
-        .focal = 0x100, .far_clip = play.far_clip, .far_clip_obj = play.far_clip,
-        .fog_near = play.fog_near, .fog_scale = play.fog_scale,
+        .focal = 0x100, .far_clip = VIEW_SCALE(play.far_clip), .far_clip_obj = VIEW_SCALE(play.far_clip),
+        .fog_near = (int16_t)VIEW_SCALE(play.fog_near), .fog_scale = (int16_t)(play.fog_scale * 2 / 3),
         .fog_r = play.fog_r, .fog_g = play.fog_g, .fog_b = play.fog_b, .stage = state.stage,
         .model_tex_table = play.tex.model, .model_tex_count = play.tex.n_model,
     };
@@ -111,7 +119,7 @@ static void enter_stage(void)
     if (!vram)
         vram = calloc(1, VDP1_VRAM_SIZE);
     land_load_vram(l, vram);
-    terrain_init(&state, (uint8_t)stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
+    terrain_init(&state, (uint8_t)stage, LIST0_BASE, LIST1_BASE, TERRAIN_BUDGET);
 
     /* The demo first: setting it up loads the bodies' textures into vram. */
     if (!load_demo(stage))
@@ -258,7 +266,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 
     const struct obj_body *pl = &play.pl_obj->b;
     cam_fill_terrain_cam(&play.cam, &cam);
-    cam.far_clip = play.far_clip;           /* where the Saturn clips: 672 units */
+    cam.far_clip = VIEW_SCALE(play.far_clip);
     cam.player_x = pl->x;                   /* stage hooks read the player */
     cam.player_y = pl->y;
     cam.player_z = pl->z;

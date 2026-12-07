@@ -23,6 +23,7 @@ CFLAGS  += '-DSND_FAST_CODE=__attribute__((section(".itcm.snd")))' \
            '-DSND_FAST_WORK=__attribute__((section(".sbss.snd")))'
 # So do the terrain's, the models' and the 3D translator's per-polygon loops.
 CFLAGS  += '-DPORT_HOT=__attribute__((section(".itcm.port")))'
+CFLAGS  += -DTERRAIN_MAX_QUADS=1200
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
 LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm

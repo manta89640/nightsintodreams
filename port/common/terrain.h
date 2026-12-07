@@ -9,7 +9,9 @@
 
 #include "landscape.h"
 
+#ifndef TERRAIN_MAX_QUADS        /* the DSi raises it with its draw distance */
 #define TERRAIN_MAX_QUADS     768
+#endif
 #define TERRAIN_ZSORT_BUCKETS 512
 
 /* Camera block at 0x060FFCA0, plus the other globals the renderer and the
