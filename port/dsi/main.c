@@ -224,37 +224,55 @@ static bool divider_check(void)
  * port still matches the game (docs/game.md). */
 #define CAPTURE_TICK 300
 
-/* The viewer as it runs: three seconds of the Forest demo with its music,
- * paced by real time. The game should keep 60 ticks a second whatever the
- * picture rate. */
-static bool pace_check(void)
+/* The viewer as it runs: two seconds of a stage's demo from a given tick,
+ * with its music, paced by real time. The game should keep 60 ticks a second
+ * whatever the picture rate, and the music should never run dry (skips). */
+static bool pace_run(unsigned land, unsigned from_tick, const char *name)
 {
-    enum { FRAMES = 180 };
-    landtex_load(0);
+    enum { FRAMES = 120 };
+    landtex_load(land);
     landview_enter();
+    landview_advance(from_tick);
     landview_music();
     landview_pace_reset();
-    uint64_t t0 = plat_time_us();
-    uint64_t wait_us = 0, music_us = 0;
+    struct music_stats ms0, ms1;
+    music_get_stats(&ms0);
+    uint64_t t0 = plat_time_us(), worst = 0, music_us = 0;
     for (unsigned i = 0; i < FRAMES; i++) {
         uint64_t a = plat_time_us();
         plat_frame_end();
         uint64_t b = plat_time_us();
         music_frame();
         music_us += plat_time_us() - b;
-        wait_us += b - a;
         landview_frame(0, 0, NULL);
+        uint64_t loop = plat_time_us() - a;
+        if (loop > worst)
+            worst = loop;
     }
+    music_get_stats(&ms1);
     unsigned ticks, frames;
     landview_pace_stats(&ticks, &frames);
     unsigned ms = (unsigned)((plat_time_us() - t0) / 1000);
     music_stop();
     unsigned t_ms, r_ms, d_ms, s_ms;
     landview_pace_times(&t_ms, &r_ms, &d_ms, &s_ms);
-    plat_log("Pace: %u ticks, %u pictures\nin %u ms: ticks %u, terrain %u,\ndraw %u, sky %u, music %u,\nvblank wait %u\n",
-             ticks, frames, ms, t_ms, r_ms, d_ms, s_ms,
-             (unsigned)(music_us / 1000), (unsigned)(wait_us / 1000));
+    plat_log("%s@%u: %u t/s %u pic/s worst %ums\n ticks %u terr %u draw %u sky %u\n music %u skips %u\n",
+             name, from_tick, ticks * 1000 / ms, frames * 1000 / ms, (unsigned)(worst / 1000),
+             t_ms, r_ms, d_ms, s_ms, (unsigned)(music_us / 1000), ms1.skips - ms0.skips);
     return ticks * 1000u >= ms * 57u;       /* within 5% of 60 a second */
+}
+
+static bool pace_check(void)
+{
+    static const struct { unsigned land, tick; const char *name; } runs[] = {
+        { 0, 0, "FORE" }, { 0, 1500, "FORE" }, { 1, 1000, "ALPS" },
+        { 3, 1200, "SEA" }, { 5, 1200, "SNOW" }, { 2, 1200, "MAG" },
+    };
+    plat_log("Pace (2 s each, ms):\n");
+    bool ok = true;
+    for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; i++)
+        ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name);
+    return ok;
 }
 
 static bool self_check(void)
