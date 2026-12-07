@@ -132,7 +132,7 @@ int32_t cam_eval_height_curve(const uint8_t *curve_be, int32_t course_pos)
         int32_t slen_i = (int32_t)rd_be16s(curve_be);
         curve_be += 2;
         if (slen_i < 0) {
-            return y0 << 16;
+            return y0;
         }
         int32_t slen = slen_i << 16;
         accum += slen;
@@ -517,6 +517,43 @@ static void cam_look_fixed(struct cam_state *cs, const struct obj_node *target,
     }
 }
 
+int32_t cam_stage_height(struct cam_state *cs, const struct obj_node *target,
+                         const struct cam_world *w)
+{
+    static const uint32_t curve_tbl[6] = {
+        0x060312E4u, 0x060313F8u, 0x06031560u,
+        0x060316D4u, 0x060318D0u, 0x06031A14u,
+    };
+    int32_t want_y = target->b.y;
+    if ((w->stage & 1u) == 0u && (w->stage >> 1) < 6u && w->nights &&
+        !(w->stage == 4 && (cs->ctrl_flags & 1u) != 0u)) {
+        if (!(w->stage == 10 && target->b.course == 13) &&
+            (w->debug_flags & 2u) == 0u && cs->zoom_state == 0u) {
+            cs->pitch_offset = 0;
+            cs->yaw_offset = 0;
+        }
+        cs->zoom_req = 0;
+        if (cs->yaw_speed < 0x0200) {
+            cs->yaw_speed = 0x0200;
+        }
+        uint32_t tbl_addr = curve_tbl[w->stage >> 1];
+        uint32_t entry_off = (tbl_addr - 0x06004000u) + (uint32_t)(uint8_t)target->b.course * 4u;
+        if (entry_off + 4u <= w->nights_size) {
+            uint32_t caddr = ((uint32_t)w->nights[entry_off] << 24) |
+                             ((uint32_t)w->nights[entry_off + 1] << 16) |
+                             ((uint32_t)w->nights[entry_off + 2] << 8) |
+                             (uint32_t)w->nights[entry_off + 3];
+            if (caddr >= 0x06004000u && caddr - 0x06004000u + 2u <= w->nights_size) {
+                const uint8_t *cp = w->nights + (caddr - 0x06004000u);
+                if (rd_be16s(cp) >= 0) {
+                    want_y = cam_eval_height_curve(cp, target->b.course_pos);
+                }
+            }
+        }
+    }
+    return want_y;
+}
+
 void cam_follow(struct cam_state *cs, const struct obj_node *target,
                 const struct cam_world *w, struct mtx_stack *ms)
 {
@@ -573,9 +610,7 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
             want_y = low;
         }
     } else {
-        /* NiGHTS: the stage's height curves (func_06031298, func_06031BA4)
-         * are not ported yet; follow the target's height. */
-        want_y = target->b.y;
+        want_y = cam_stage_height(cs, target, w);
         smooth = cs->y_smooth_flag != 0;
     }
 

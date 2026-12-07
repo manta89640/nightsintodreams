@@ -68,6 +68,9 @@ struct stage_play {
     int16_t opening_timer;
     int16_t opening_signal;  /* D_060329D2: -1 Ideya gone, -2 cutscene done */
     int16_t opening_done;    /* D_060329D4: 1 once opening cutscene ends */
+    int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS */
+    uint8_t dash_stock;      /* play_state[7]: boost bars available */
+    uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */
     uint32_t nights_size;
     struct {                 /* the four Ideya taken from the child */

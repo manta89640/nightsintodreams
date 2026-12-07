@@ -66,6 +66,8 @@ struct cam_state {
 /* What the camera reads from the rest of the game besides its target. */
 struct cam_world {
     const struct ground *ground;
+    const uint8_t *nights;   /* 0NIGHTS, at 0x06004000, for height curves */
+    uint32_t nights_size;
     uint8_t stage;
     int8_t demo_mode;        /* GBR_DEMO_MODE */
     uint16_t debug_flags;    /* GBR_DEBUG_FLAGS */
@@ -79,6 +81,10 @@ void cam_init(struct cam_state *cs, uint8_t stage, uint8_t two_player);
 /* Height at course_pos on a piecewise-linear curve of big-endian s16 values
  * {y0, len, y1, len, ...}, ending with a negative len (func_06031BA4). */
 int32_t cam_eval_height_curve(const uint8_t *curve_be, int32_t course_pos);
+
+/* Per-stage flight camera target height (func_06031298 / func_06031BA4). */
+int32_t cam_stage_height(struct cam_state *cs, const struct obj_node *target,
+                         const struct cam_world *w);
 
 /* One tick of the chase camera following `target` (func_06030344).
  * target_height_y is the height to track: from cam_eval_height_curve, or

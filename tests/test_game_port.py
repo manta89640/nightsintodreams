@@ -371,6 +371,28 @@ static void cmd_math(void)
             int x0, z0, x1, z1;
             sscanf(line + 2, "%d %d %d %d", &x0, &z0, &x1, &z1);
             printf("%d\n", (int)math_dist2d((int16_t)x0, (int16_t)z0, (int16_t)x1, (int16_t)z1));
+        } else if (line[0] == 'H') {
+            int stage, course, cpos;
+            sscanf(line + 2, "%d %d %d", &stage, &course, &cpos);
+            static uint8_t *nights_buf = NULL;
+            static uint32_t nights_sz = 0;
+            if (!nights_buf) {
+                nights_buf = slurp("extracted/usa/files/0NIGHTS", &nights_sz);
+            }
+            struct cam_state cs;
+            struct obj_node pl;
+            struct cam_world cw;
+            memset(&pl, 0, sizeof(pl));
+            memset(&cw, 0, sizeof(cw));
+            cam_init(&cs, (uint8_t)stage, 0);
+            cs.y_smooth_flag = 0;
+            pl.b.course = (int8_t)course;
+            pl.b.course_pos = (int32_t)cpos;
+            pl.b.y = 0x05000000;
+            cw.stage = (uint8_t)stage;
+            cw.nights = nights_buf;
+            cw.nights_size = nights_sz;
+            printf("%d\n", (int)cam_stage_height(&cs, &pl, &cw));
         } else if (line[0] == 'C') {
             int stage, aspect, px, py, pz, pvx, pvy, pyaw, hy, yofs;
             sscanf(line + 2, "%d %d %d %d %d %d %d %d %d %d",
@@ -877,6 +899,12 @@ def test_math_vel_cam(exe, nights_bytes):
     for x, y in atan_cases:
         queries.append(("A", f"A {x} {y}\n", (x, y)))
 
+    for stage in (0, 2, 4, 6, 8, 10):
+        for course in range(5):
+            for _ in range(2):
+                cpos = rng.randint(0, 0x04000000)
+                queries.append(("H", f"H {stage} {course} {cpos}\n", (stage, course, cpos)))
+
     for _ in range(100):
         x0 = rng.randint(-0x4000, 0x4000)
         z0 = rng.randint(-0x4000, 0x4000)
@@ -982,6 +1010,26 @@ def test_math_vel_cam(exe, nights_bytes):
             x, y = args
             r = _s16(s.call(ADDR_MATH_ATAN2, r2=x & 0xFFFFFFFF, r3=y & 0xFFFFFFFF))
             assert c_lines[idx] == str(r), f"atan2({x},{y}): C={c_lines[idx]} SH2={r}"
+        elif kind == "H":
+            st, crs, cpos = args
+            for a in range(CAM_ADDR, CAM_ADDR + 80, 4):
+                s.wr(a, 4, 0)
+            for a in range(PL_ADDR, PL_ADDR + 80, 4):
+                s.wr(a, 4, 0)
+            s.wr(ADDR_GBR + 20, 1, st)
+            s.wr(ADDR_GBR + 63, 1, 0)
+            s.wr(ADDR_GBR + 28, 2, 0)
+            s.wr(ADDR_GBR + 200, 4, 0x05000000)
+            s.wr(0x0602FF48, 4, 0)
+            s.wr(0x060F3064, 4, PL_ADDR)
+            s.wr(CAM_ADDR + 16, 4, PL_ADDR)
+            s.wr(PL_ADDR + 31, 1, crs & 0xFF)
+            s.wr(PL_ADDR + 52, 4, 0x05000000)
+            s.wr(PL_ADDR + 60, 4, cpos & 0xFFFFFFFF)
+            fn = s.rd(0x06031298 + st * 4, 4)
+            s.call(fn, r1=CAM_ADDR)
+            game_y = _s32(s.r[6])
+            assert c_lines[idx] == str(game_y), f"height_curve({args}): C={c_lines[idx]} SH2={game_y}"
         elif kind == "D":
             x0, z0, x1, z1 = args
             r = _s32(s.call(0x06007D4A, r2=x0 & 0xFFFFFFFF, r3=z0 & 0xFFFFFFFF,
@@ -1167,9 +1215,13 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00/02/04/06/08/10, ticks 805..939: the child enters the Ideya Palace
-#    and dualizes into NiGHTS (func_0603D9B6 / player mode 0); not ported yet.
-EXACT_TICKS = {0: 805, 2: 812, 4: 875, 6: 913, 8: 939, 10: 885}
+#  - DEMO00 (Alps) tick 1254, DEMO10 (Magnet) tick 1428: NiGHTS hits a stage
+#    object (Ideya Capture / ring, flags=0x30, motion 0x48); stage objects not ported.
+#  - DEMO02 (Snow) tick 973: NiGHTS touches a stage object (r12+18 = 0x753e).
+#  - DEMO04 (Forest) tick 875: child touches a course-trigger stage object (crs=1).
+#  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
+#  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
+EXACT_TICKS = {0: 1254, 2: 973, 4: 875, 6: 1491, 8: 939, 10: 1428}
 
 
 def test_demo_replay(exe, ticks, jobs):

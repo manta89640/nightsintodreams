@@ -37,18 +37,21 @@ static const int16_t opening_cam_pos[6][3] = {
     { 0x137D, 0x18E9, 0x04EF },
 };
 
-/* Ideya Palace (func_0603D8A0 / func_0603D9B6) world pose per even stage,
- * after path_place_obj; it registers D_0603D910 as a solid box every frame. */
+/* Ideya Palace (func_0603D8A0 / func_0603D9B6) world pose and course position
+ * per even stage, after path_place_obj; it registers D_0603D910 as a solid box
+ * every frame and dualizes the child into NiGHTS on entry. */
 static const struct {
     int32_t x, y, z;
     int16_t rot_y;
+    int8_t course;
+    int32_t course_pos;
 } palace_pose[6] = {
-    { 0x0FFF3FC0, 0x092B0000, 0x0B400000, (int16_t)0x8000 },
-    { 0x14AB0000, 0x0AD10000, 0x069D0000, 0x0000 },
-    { 0x1C05C99C, 0x06CB0000, 0x04C00000, 0x0000 },
-    { 0x0DB50000, 0x032E0000, 0x0DE00000, 0x0000 },
-    { 0x1454FF47, 0x04690000, 0x0B000000, 0x0000 },
-    { 0x12000000, 0x18DC0000, 0x07DF0000, 0x4000 },
+    { 0x0FFF3FC0, 0x092B0000, 0x0B400000, (int16_t)0x8000, 0, 0x00800000 },
+    { 0x14AB0000, 0x0AD10000, 0x069D0000, 0x0000,          0, 0x004E0000 },
+    { 0x1C05C99C, 0x06CB0000, 0x04C00000, 0x0000,          1, 0x00A80000 },
+    { 0x0DB50000, 0x032E0000, 0x0DE00000, 0x0000,          2, 0x00D50000 },
+    { 0x1454FF47, 0x04690000, 0x0B000000, 0x0000,          0, 0x01400000 },
+    { 0x12000000, 0x18DC0000, 0x07DF0000, 0x4000,          0, 0x00BE0000 },
 };
 
 /* D_060338F8: each Ideya's starting angle offset around the child, per even stage. */
@@ -279,6 +282,73 @@ static void rubber_ripple_handler(struct obj_sys *sys, struct obj_node *obj, voi
             sp->rubber.ripple[i].amp = a;
             int32_t delta = math_mul_hi((int32_t)a << 16, s << 2);
             sp->rubber.amp = (int16_t)(sp->rubber.amp + delta);
+        }
+    }
+}
+
+/* func_0603D9B6 / func_0603E438 / func_0603E4D0: Ideya Palace roof clamp,
+ * child-to-NiGHTS dualization trigger, and camera distance ease-out. */
+static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    if ((sp->gs.stage & 1u) != 0u || (sp->gs.stage >> 1) >= 6u) {
+        return;
+    }
+    unsigned si = sp->gs.stage >> 1;
+    int32_t px = palace_pose[si].x;
+    int32_t py = palace_pose[si].y;
+    int32_t pz = palace_pose[si].z;
+    struct obj_node *pl = sp->pl_obj;
+
+    /* Keep player below palace roof when horizontally inside +-0x52. */
+    int32_t ax = pl->b.x - px;
+    if (ax < 0) ax = -ax;
+    if (ax < 0x00520000) {
+        int32_t az = pl->b.z - pz;
+        if (az < 0) az = -az;
+        if (az < 0x00520000) {
+            int32_t roof = py + (int32_t)0xFFEA0000;
+            if (pl->b.y >= roof) {
+                pl->b.y = roof;
+            }
+        }
+    }
+
+    /* Dualization trigger (func_0603DC7A..func_0603DE18): child below palace->y,
+     * within 2D squared distance 0x400 (func_06017440), within +-0xA0 in Y,
+     * and not yet dualized. */
+    if (sp->dualized == 0 && pl->b.y < py &&
+        ((uint32_t)pl->b.work64 >> 24) == 0u &&
+        pl->b.y >= py - 0x00A00000 && pl->b.y < py + 0x00A00000) {
+        int32_t dx = px - pl->b.x;
+        int32_t dz = pz - pl->b.z;
+        int32_t d2x = math_mul_hi(dx, dx);
+        int32_t d2z = math_mul_hi(dz, dz);
+        if (d2x < 0x0400 && d2x + d2z < 0x0400) {
+            sp->dualized = -1;
+            if (pl->b.work0[6] != 0) {
+                player_enter_flight(&sp->pl, pl, &sp->pw,
+                                    palace_pose[si].course_pos,
+                                    palace_pose[si].course,
+                                    py + (int32_t)0xFFB00000);
+                sp->cam.yaw_offset = 0;
+                sp->cam_dist_ease = 1;
+            }
+            sp->gs.time_left = 0x1C20;
+        }
+    }
+
+    /* func_0603E4D0: appended to obj_list_stage, so it runs on the same tick
+     * dualization spawns it and eases camera distance up to 0x100. */
+    if (sp->cam_dist_ease) {
+        int16_t d = (int16_t)(sp->cam.dist + 2);
+        if (d >= 0x0100) {
+            sp->cam.dist = 0x0100;
+            sp->cam_dist_ease = 0;
+        } else {
+            sp->cam.dist = d;
         }
     }
 }
@@ -792,7 +862,11 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->pw.plmot_size = f->plmot_size;
     sp->pw.nights = f->nights;
     sp->pw.nights_size = f->nights_size;
+    sp->dash_stock = 40;
+    sp->pw.dash_stock = &sp->dash_stock;
     sp->cw.ground = &sp->ground;
+    sp->cw.nights = f->nights;
+    sp->cw.nights_size = f->nights_size;
     sp->cw.stage = stage;
     sp->cw.demo_mode = 1;
     sp->cw.debug_flags = gs->debug_flags;
@@ -864,6 +938,9 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
         n->handler = rubber_ripple_handler;
         n->handler_id = 0x060BF584u;
     }
+    n = obj_alloc(&gs->objs, OBJ_LIST_STAGE, &failed);
+    n->handler = palace_handler;
+    n->handler_id = 0x0603D9B6u;
     n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
     n->handler = ideya_handler;
     n->handler_id = 0x06033246u;
