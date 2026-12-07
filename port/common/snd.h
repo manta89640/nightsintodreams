@@ -36,7 +36,7 @@ struct snd_voice {
     uint32_t loop_start, loop_end;   /* samples */
     uint8_t loop_mode;
     uint64_t pos;           /* 32.32 sample position */
-    uint32_t step;          /* 32.32 increment per output sample, before pitch bend */
+    uint32_t step;          /* 8.24 source samples per output sample, before bend and LFO */
     uint8_t unity;          /* the layer's unity key */
     int8_t fine;            /* 1/256 semitone */
     int32_t env;            /* envelope attenuation, 1/256 dB (0 = full) */
@@ -84,6 +84,7 @@ struct snd_song {
     bool ended;
     /* channels */
     uint8_t program[16], bank[16], volume[16], expression[16], pan[16];
+    uint16_t mute;          /* channels left silent (bit per channel), for isolating parts */
     int16_t bend[16];
     struct snd_voice voice[SND_VOICES];
 };

@@ -48,6 +48,7 @@ def main() -> int:
     ap.add_argument("song", nargs="?", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--channel", type=int, help="render only this MIDI-style channel (0-15)")
     a = ap.parse_args()
 
     snd, seq = PRS / f"{a.stage}SND.BIN", PRS / f"{a.stage}SEQ.BIN"
@@ -64,10 +65,10 @@ def main() -> int:
         return 2
     build()
     OUT.mkdir(parents=True, exist_ok=True)
-    out = OUT / f"{a.stage}_{a.song:02}.wav"
+    out = OUT / (f"{a.stage}_{a.song:02}.wav" if a.channel is None else f"{a.stage}_{a.song:02}_ch{a.channel:02}.wav")
     driver = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
     return subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
-                           str(out), str(driver)]).returncode
+                           str(out), str(driver)] + ([hex(1 << a.channel)] if a.channel is not None else [])).returncode
 
 
 if __name__ == "__main__":

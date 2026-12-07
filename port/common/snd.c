@@ -120,16 +120,14 @@ static const uint8_t *bank_voice(const struct snd_banks *b, unsigned id, unsigne
 
 enum { ENV_ATTACK, ENV_DECAY1, ENV_DECAY2, ENV_RELEASE };
 
+/* 2^(cents/1200) as 8.24: up to 256 source samples per output sample, which
+ * covers the driver's octave table (+7 octaves), with fine resolution low down */
 static uint32_t pitch_step(int cents)
 {
     int oct = cents >= 0 ? cents / 1200 : -((-cents + 1199) / 1200);
     uint64_t r = cents_ratio[cents - oct * 1200];  /* 2.30 */
-    /* 32.32 step = ratio << 2, shifted by the octave */
-    int shift = 2 + oct;
-    if (shift >= 0)
-        r <<= shift;
-    else
-        r >>= -shift;
+    int shift = 6 - oct;                           /* 2.30 -> 8.24, then the octave */
+    r = shift >= 0 ? r >> shift : r << -shift;
     return r > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)r;
 }
 
@@ -164,8 +162,8 @@ static uint32_t driver_step(unsigned key, unsigned unity, int pitch)
     int oct = (int8_t)(uint8_t)t >> 4;
     unsigned fi = (((t << 8) | (word & 0xFF)) & 0x0FFE) >> 1;
     unsigned fns = drv_byte(DRV_FNS + fi) + 256u * ((fi >= 495) + (fi >= 899) + (fi >= 1241));
-    /* SCSP: 2^OCT * (1024 + FNS) / 1024 source samples per output sample */
-    uint64_t step = (uint64_t)(1024 + fns) << 22;
+    /* SCSP: 2^OCT * (1024 + FNS) / 1024 source samples per output sample, as 8.24 */
+    uint64_t step = (uint64_t)(1024 + fns) << 14;
     step = oct >= 0 ? step << oct : step >> -oct;
     return step > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)step;
 }
@@ -217,7 +215,7 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
 {
     unsigned layers;
     const uint8_t *voice = bank_voice(s->banks, s->bank[ch], s->program[ch], &layers);
-    if (!voice || vel == 0)
+    if (!voice || vel == 0 || (s->mute >> ch & 1))
         return;
     const uint8_t *bank = s->banks->bank[s->bank[ch]];
     size_t bank_size = s->banks->size[s->bank[ch]];
@@ -386,7 +384,7 @@ static int32_t slot_sample(struct snd_voice *v, uint32_t step, int32_t mod_in)
     if (v->lfo_att)
         g = g * gain_of(v->lfo_att) >> 15;
     smp = (smp * g >> 15) * v->level >> 15;
-    v->pos += step;
+    v->pos += (uint64_t)step << 8;                /* pos is 32.32 */
     return smp;
 }
 
@@ -398,7 +396,7 @@ static uint32_t voice_step(const struct snd_song *s, const struct snd_voice *v)
         step = driver_step(v->key, v->unity, bend + v->fine);
     }
     if (v->lfo_cents)               /* the LFO acts on the slot's pitch directly */
-        step = (uint32_t)((uint64_t)step * pitch_step(v->lfo_cents) >> 32);
+        step = (uint32_t)((uint64_t)step * pitch_step(v->lfo_cents) >> 24);
     return step;
 }
 

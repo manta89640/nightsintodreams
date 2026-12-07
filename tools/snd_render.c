@@ -28,7 +28,7 @@ static void put16(FILE *f, unsigned v) { fputc(v, f); fputc(v >> 8, f); }
 
 int main(int argc, char **argv)
 {
-    if (argc != 8) {
+    if (argc != 8 && argc != 9) {
         fprintf(stderr, "usage: snd_render SND SEQ offset song seconds out.wav SDDRVS.TSK\n");
         return 2;
     }
@@ -52,6 +52,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "snd_render: no song %u at 0x%lx\n", song, off);
         return 1;
     }
+    if (argc == 9)                  /* channels to keep, as a bit mask */
+        s.mute = (uint16_t)~strtoul(argv[8], NULL, 0);
     FILE *out = fopen(argv[6], "wb");
     if (!out)
         return 1;
