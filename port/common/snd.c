@@ -34,8 +34,6 @@ bool snd_banks_parse(struct snd_banks *b, const uint8_t *snd, size_t size)
             b->bank[id] = addr;
         else if (type == 2 && id == 0 && len >= 0x540)
             b->effect = addr;
-        else if (type == 3 && id == 0)
-            b->effect_ram_size = len;
     }
     return false;
 }
@@ -98,8 +96,8 @@ enum { EG_ATTACK, EG_DECAY1, EG_DECAY2, EG_RELEASE };
 
 #define EG_SILENT 0x3C0     /* the slot stops reading its sample from here */
 
-/* DISDL/EFSDL (6 dB a step, 0 off) and DIPAN/EFPAN (3 dB a step off one side,
- * 15 mutes it; bit 4 picks the right) as left and right gains, 1.14. */
+/* DISDL/EFSDL (6 dB a step, 0 off) and DIPAN/EFPAN (3 dB a step off the left,
+ * or with bit 4 off the right; 15 mutes it) as left and right gains, 1.14. */
 static void send_levels(int16_t *lr, unsigned level, unsigned pan)
 {
     int full = level ? 0x80 << level : 0;
@@ -606,6 +604,7 @@ static void key_off(struct snd_song *s, unsigned n)
 /* The slot's total level from its loudness (0-255) and the song's level offset (0x39EE). */
 static void set_level(struct snd_song *s, unsigned n, unsigned loud)
 {
+    s->slot[n].loud = (uint8_t)loud;
     if (s->level_offset) {
         int v = (int)loud + s->level_offset;
         loud = v < 0 ? 0 : v > 255 ? 255 : (unsigned)v;
@@ -710,7 +709,8 @@ static void start_layer(struct snd_song *s, unsigned n, struct layer_slot *ls, u
     slot_write(s, n, 9, (l[14] & 0x80 ? be16(l + 20) & 0xFF18 : be16(l + 20)) & 0x7FFF);
     slot_write(s, n, 10, be16(l + 22));
     /* a pan from controller 10 replaces the layer's */
-    set_byte(s, n, 11, true, c->pan & 0xC0 ? (l[24] & 0xE0) | (c->pan & 0x1F) : l[24]);
+    t->sent = (uint8_t)(c->pan & 0xC0 ? (l[24] & 0xE0) | (c->pan & 0x1F) : l[24]);
+    set_byte(s, n, 11, true, t->sent);
     set_byte(s, n, 6, true, l[14]);
 
     if (!(l[2] & 0x20) && !(l[23] & 7) && !(l[24] & 0xE0)) {
@@ -884,8 +884,68 @@ static void set_volume(struct snd_song *s, unsigned ch)
     c->level = (uint8_t)(((c->volume * c->expression - 1) >> 7) + 1);
     for (unsigned n = 0; n < SND_SLOTS; n++) {
         struct snd_slot *t = &s->slot[n];
-        if (t->ch == ch && t->level_tl && t->layer)
+        if (t->ch == ch && t->level_tl && t->layer) {
+            unsigned loud = t->loud;                /* the driver doesn't note this one down */
             set_level(s, n, ((t->level * c->level - 1) & 0xFFFF) >> 6);
+            t->loud = (uint8_t)loud;
+        }
+    }
+}
+
+/* A byte of the driver's 64-byte work area for each slot (from 0x8000 in sound RAM),
+ * rebuilt from what the player keeps of it. */
+static unsigned work_byte(const struct snd_song *s, unsigned at)
+{
+    const struct snd_slot *t = &s->slot[at >> 6 & 31];
+    uint32_t layer = t->layer ? (uint32_t)(t->layer - s->banks->snd) + SND_RAM_SND : 0;
+    unsigned i = at & 63;
+    if (at >= SND_SLOTS * 64)
+        return 0;
+    switch (i) {
+    case 0:  return t->soft_lfo ? 0x20 : 0;
+    case 1:  return t->ch;
+    case 2:  return t->key;
+    case 3:  return t->vel;
+    case 4:  return t->sent;
+    case 5:  return (t->level_tl ? 1 : 0) | (t->busy ? 2 : 0) | (t->held ? 8 : 0);
+    case 24: case 25: return (uint16_t)t->lfo_delay >> (25 - i) * 8 & 0xFF;
+    case 26: case 27: return (uint16_t)t->lfo_period >> (27 - i) * 8 & 0xFF;
+    case 28: case 29: return (uint16_t)t->lfo_left >> (29 - i) * 8 & 0xFF;
+    case 30: case 31: return (uint16_t)t->lfo_fade >> (31 - i) * 8 & 0xFF;
+    case 54: return t->level;
+    case 56: case 57: return (uint16_t)t->pitch_seen >> (57 - i) * 8 & 0xFF;
+    case 59: return t->loud;
+    default: break;
+    }
+    if (i >= 8 && i < 24) {
+        uint32_t v = i < 12 ? layer : i < 16 ? (uint32_t)t->lfo_value : i < 20 ? (uint32_t)t->lfo_rate : (uint32_t)t->lfo_step;
+        return v >> (3 - (i & 3)) * 8 & 0xFF;
+    }
+    return 0;
+}
+
+/* Controller 10 for the notes already sounding, the way the driver does it (0x3360).
+ * It means to give the channel's slots the new pan, but: it looks for the channel's
+ * own block where the slot holds its sequence's, so only channel 0 ever matches; it
+ * tests a byte for "not this slot" after halving its offset, so the wrong byte; and
+ * when that test fails it carries on from the halved offset, out of step with the
+ * slots, matching and writing whatever lies there. A slot can miss its pan that
+ * way, and another get the pan written into some other register. */
+static void pan_sounding(struct snd_song *s, unsigned ch, unsigned pan)
+{
+    unsigned at = 0;
+    for (unsigned i = 0; i < SND_SLOTS && !(at & 1); i++, at += 64) {
+        if (work_byte(s, at + 1) != ch || (work_byte(s, at + 6) << 8 | work_byte(s, at + 7)) != ch * 32)
+            continue;
+        at >>= 1;
+        if (work_byte(s, at + 0x34) & 0x80)
+            continue;
+        unsigned reg = at + 0x16, n = reg >> 5, r = (reg & 31) >> 1;     /* a byte of the SCSP's slot registers */
+        if (n < SND_SLOTS && r < 12) {
+            unsigned old = s->slot[n].reg[r] >> (reg & 1 ? 0 : 8) & 0xFF;
+            set_byte(s, n, r, !(reg & 1), (old & 0xE0) | pan);
+        }
+        at <<= 1;
     }
 }
 
@@ -914,14 +974,7 @@ static void controller(struct snd_song *s, unsigned ch, unsigned ctl, unsigned v
         unsigned pan = val >> 2;
         pan = pan >= 16 ? pan - 16 : 31 - pan;
         c->pan = (uint8_t)(0x80 | pan);
-        /* Sounding notes follow only on channel 0: the driver compares the slot's
-         * sequence with the channel's own block. It also skips odd slots while a
-         * neighbour's vibrato is on its way down (it tests the wrong byte). */
-        for (unsigned n = 0; n < SND_SLOTS && ch == 0; n++) {
-            if (s->slot[n].ch != ch || ((n & 1) && s->slot[(n + 1) / 2].lfo_step < 0))
-                continue;
-            set_byte(s, n, 11, true, (s->slot[n].reg[11] >> 8 & 0xE0) | pan);
-        }
+        pan_sounding(s, ch, pan);
         break;
     }
     case 11:

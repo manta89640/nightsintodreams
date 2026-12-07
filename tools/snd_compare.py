@@ -288,8 +288,10 @@ def compare(stage, sequence, variants, seconds, verbose=True, channels=True):
         only = sum(1 for x, y in zip(ra, rb) if (x > 30) != (y > 30) and min(x, y) <= 8)
         row = (what, total_db(ra), total_db(rb), pct(d, 0.5), pct(d, 0.1), pct(d, 0.9), only, len(ra))
         res["level"].append(row)
-        if verbose:
+        if verbose and d:
             print("        %-8s %8.1f %8.1f %8.2f  %6.2f..%-6.2f %6d of %d" % row)
+        elif verbose:
+            print("        %-8s silent in both" % what)
     return res
 
 

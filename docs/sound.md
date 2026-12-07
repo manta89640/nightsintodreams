@@ -185,8 +185,15 @@ whatever the velocity and volume. A volume change re-levels every slot of the ch
 
 Controller 10 gives the SCSP's DIPAN: `p = value >> 2`; `p − 16` if p ≥ 16 (left side cut, 3 dB
 a step), else `31 − p`. Once a channel has had one, it replaces the layer's own pan for new notes
-until the next program change or loop mark. Notes already sounding follow only on channel 0
-(the driver compares the wrong field, `0x3370`).
+until the next program change or loop mark.
+
+Notes already sounding are meant to follow, but the loop that does it (`0x3360`) is broken three
+ways. It looks for the channel's own block where a slot holds its sequence's, so only channel 0
+ever matches. It tests a byte for "leave this slot alone" after halving its offset, so it tests
+the wrong byte. And when that test says no it carries on from the halved offset, out of step
+with the slots, matching and writing whatever lies there: a slot can miss its pan, and another
+get the pan written into some other register (seen on the reference: a loop end address). The
+player does the same, from the same work area contents.
 
 The sequencer interrupt only queues events for the main loop, but deals with a loop mark as it
 reads it, one event ahead. So a pan set by the last event before a loop mark is not forgotten:
@@ -258,6 +265,24 @@ playlist; `snd_render` produces 44.1 kHz stereo. It is integer-only once started
 
 Only the music is played (sequence control number 0). Sound effects are ordinary sequences on
 the other control numbers and would run on the same slots.
+
+### Cost
+
+The player does what the SCSP does, a sample at a time for all 32 slots and every DSP step, and
+that is far more than a DSi can do in real time. Measured on the ALPS song (27 of 32 slots
+reading samples on average, because release tails ring down to -90 dB; 92 DSP steps a sample):
+
+- on the development host, 2.9% of one core with the DSP and 1.25% without: the DSP is over
+  half of it.
+- for the DSi, counted as the ARM instructions `make dsi`'s compiler spends on each source line
+  times how often the line runs: about 14,000 instructions a sample for the slots and 12,000 to
+  14,000 for the DSP, 1.2 G a second in all. The count is on the high side (a line's
+  instructions are all counted whenever it runs), but the DSi's ARM9 has 134 M cycles a second
+  for everything.
+
+So as it stands this is the reference player for the port, not something the DSi can run: there
+the slots would have to go to the console's own sound channels where they can, and the reverb
+be something cheaper than the SCSP's program.
 
 ## Checking
 

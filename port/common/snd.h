@@ -24,7 +24,6 @@ struct snd_banks {
     size_t snd_size;
     uint32_t bank[SND_BANKS];   /* 0: none */
     uint32_t effect;            /* DSP program 0 (an .EXB), 0: none */
-    uint32_t effect_ram_size;
 };
 
 /* The 68000 driver (SDDRVS.TSK): its pitch tables decide how far notes can go
@@ -64,6 +63,8 @@ struct snd_slot {
     bool busy, held, level_tl, soft_lfo;
     uint8_t ch, key, vel;
     uint8_t level;              /* velocity and total level combined, 1-128 */
+    uint8_t loud;               /* that with the volume, 0-255 */
+    uint8_t sent;               /* the direct send level and pan the note began with */
     const uint8_t *layer;
     int16_t pitch_seen;         /* bend and vibrato last written to the pitch register */
     int32_t lfo_value, lfo_rate, lfo_step;      /* software vibrato, 16.16 semitones / 256 */

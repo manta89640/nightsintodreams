@@ -76,7 +76,7 @@ static size_t make_seq(uint8_t *q, const uint8_t *track, size_t n)
     return 22 + n;
 }
 
-struct key { unsigned long at; unsigned slot, ch, key; bool on; uint16_t reg[12]; };
+struct key { unsigned long at; unsigned slot, ch, key; bool on; uint16_t reg[12], slot0_send; };
 static struct key keys[64];
 static unsigned nkeys;
 static unsigned long now;
@@ -91,6 +91,7 @@ static void on_key(const struct snd_song *s, unsigned n, bool on)
         k->key = s->slot[n].key;
         k->on = on;
         memcpy(k->reg, s->slot[n].reg, sizeof k->reg);
+        k->slot0_send = s->slot[0].reg[11];
     }
 }
 
@@ -123,7 +124,8 @@ int main(void)
         0xC0, 1, 0,
         0x82, 0,
         0x00, 64, 127, 96, 240,
-        0x82, 0, 0x83,
+        0xB0, 10, 0, 100,               /* pan hard left, as the last event before the loop mark */
+        0x82, 140, 0x83,
     };
     static uint8_t seq0[256], seq1[256];
     struct snd_part parts[2] = { { seq0, 0 }, { seq1, 0 } };
@@ -192,6 +194,8 @@ int main(void)
     /* Pan: the layer's until controller 10 sets one; 127 is 15 steps off the left. */
     check("layer pan", on[0]->reg[11] >> 8, 0xE3);
     check("controller pan", on[1]->reg[11] >> 8, 0xEF);
+    /* the note still ringing on slot 0 was panned too, as channel 0's are */
+    check("pan of a sounding note", on[1]->slot0_send >> 8, 0xEF);
     /* Pitch: the unity key plays at OCT 0, FNS 0; an octave up at OCT 1. */
     check("pitch at the unity key", on[0]->reg[8], 0);
     check("pitch an octave up", on[3]->reg[8], 1 << 11);
@@ -204,6 +208,11 @@ int main(void)
     check("carrier level", on[4]->reg[6] & 0xFF, 255 - ((128 * 128 - 1) >> 6));
     /* The loop mark forgets controller pans, and part 1's set-up (program 1) was skipped. */
     check("part 1 plays voice 0", on[5]->reg[11] >> 8, 0xE3);
+    /* But not the pan of the event just before the mark: the driver reads the mark
+     * with that event, and acts on the event afterwards. */
+    check("pan set just before a loop mark", on[6]->reg[11] >> 8, 0xFF);
+    /* 100 + 140 + 120 ticks from part 1's note to part 0's first: the mark's delta counts */
+    check("time across the loop mark", (long)(on[6]->at - on[5]->at), 188 * 88);
     check("part 1 at full velocity", on[5]->reg[6] & 0xFF, 255 - ((((128 * 240 - 1) >> 8) + 1) * 101 - 1) / 64);
 
     printf("%u key ons checked, %d failures\n", found < 8 ? found : 8, failed);
