@@ -77,8 +77,210 @@ static void player_handler(struct obj_sys *sys, struct obj_node *obj, void *user
 {
     (void)sys;
     struct stage_play *sp = user;
+    /* On Rubber (stage 8), landscape_draw runs on obj_list_core right before
+     * the player on every draw pass (odd ticks) and presses the bounce dent
+     * into GRDRUBBE.BIN in RAM. */
+    if (sp->gs.stage == 8 && sp->gs.game_mode == GAME_MODE_PLAY &&
+        sp->land.grd && (sp->gs.tick_count & 1u) != 0u) {
+        terrain_rubber_step(&sp->terrain, &sp->land,
+                            sp->rubber.x, sp->rubber.amp, sp->rubber.z,
+                            sp->rubber.grid);
+    }
     sp->pw.cam_yaw = sp->cam.yaw;
     player_update(&sp->pl, obj, &sp->pw);
+}
+
+/* PRG5P 0x060BF3D8: spawn a damped sine ripple on Rubber's bounce amplitude. */
+static void rubber_spawn_ripple(struct stage_play *sp, uint16_t phase, int16_t amp)
+{
+    for (int i = 0; i < 2; i++) {
+        if (!sp->rubber.ripple[i].active) {
+            sp->rubber.ripple[i].active = 1;
+            sp->rubber.ripple[i].amp = amp;
+            sp->rubber.ripple[i].phase = phase;
+            sp->rubber.ripple[i].step = 0x0400u;
+            sp->rubber.ripple[i].decay = -3;
+            return;
+        }
+    }
+}
+
+/* PRG5P 0x060BF244..0x060BF524: Rubber's floor-dent amplitude controller. */
+static void rubber_floor_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    struct obj_node *pl = sp->pl_obj;
+    int32_t px = pl->b.x;
+    int32_t pz = pl->b.z;
+
+    /* Walk the flat-zone rectangle table at 0x060BF5DC in PRG5P.BIN. */
+    int32_t cap = 0x0100;
+    uint32_t off = 0x060BF5DCu - PRG_OVERLAY_BASE;
+    while (sp->prg && off + 4u <= sp->prg_size) {
+        int32_t x0 = (int32_t)be32(sp->prg + off);
+        if (x0 == -1) {
+            break;
+        }
+        if (off + 16u > sp->prg_size) {
+            break;
+        }
+        int32_t z0 = (int32_t)be32(sp->prg + off + 4);
+        int32_t x1 = (int32_t)be32(sp->prg + off + 8);
+        int32_t z1 = (int32_t)be32(sp->prg + off + 12);
+        off += 16u;
+        if (px > x0 && x1 > px && pz > z0 && z1 > pz) {
+            int32_t ix0 = x0 + 0x00800000;
+            int32_t iz0 = z0 + 0x00800000;
+            int32_t ix1 = x1 - 0x00800000;
+            int32_t iz1 = z1 - 0x00800000;
+            if (px > ix0 && ix1 > px && pz > iz0 && iz1 > pz) {
+                cap = 0;
+            } else {
+                int32_t d = x1 - px;
+                int32_t dz1 = z1 - pz;
+                int32_t dx0 = px - x0;
+                int32_t dz0 = pz - z0;
+                if (dz1 <= d) d = dz1;
+                if (dx0 <= d) d = dx0;
+                if (dz0 <= d) d = dz0;
+                cap = 0x0100 - (int32_t)(((uint32_t)d >> 16) << 1);
+            }
+            break;
+        }
+    }
+    sp->rubber.cap = cap;
+
+    int is_child = (pl->b.work0[6] != 0);
+    int on_ground = (sp->pl.action == 0);
+    int32_t amp = 0;
+
+    switch (sp->rubber.state) {
+    case 0: /* 0x060BF348: idle */
+        if (is_child) {
+            if (!on_ground) {
+                sp->rubber.timer = 15;
+                sp->rubber.state = 1;
+                sp->rubber.val = cap;
+                amp = cap;
+            } else {
+                amp = cap;
+            }
+        } else {
+            int32_t fl, cl;
+            ground_height(&sp->ground, px, pz, pl->b.y, &fl, &cl);
+            int32_t dc = cl - pl->b.y;
+            int32_t df = pl->b.y - fl;
+            if (dc > df) {
+                sp->rubber.grid = 1;
+                int32_t a = 0x0180 - (int32_t)(((uint32_t)df >> 16) << 1);
+                if (a <= 0) {
+                    amp = 0;
+                } else if (a > cap) {
+                    amp = -cap;
+                } else {
+                    amp = -a;
+                }
+            } else {
+                sp->rubber.grid = 0;
+                int32_t a = 0x0180 - (int32_t)(((uint32_t)dc >> 16) << 1);
+                amp = (a > 0) ? a : 0;
+            }
+        }
+        break;
+    case 1: /* 0x060BF424: leave wait */
+        sp->rubber.timer--;
+        if (sp->rubber.timer == 0) {
+            sp->rubber.state = 2;
+            amp = sp->rubber.val;
+            rubber_spawn_ripple(sp, 0x8000u, (int16_t)amp);
+            break;
+        }
+        /* fall through to air decay (0x060BF446) */
+    case 2: /* 0x060BF446: air decay */
+        if (!is_child) {
+            sp->rubber.state = 0;
+            amp = cap;
+        } else if (on_ground) {
+            sp->rubber.state = 4;
+            amp = sp->rubber.val;
+        } else {
+            int32_t v = sp->rubber.val - 8;
+            if (v <= 0) {
+                sp->rubber.state = 3;
+                v = 0;
+            }
+            sp->rubber.val = v;
+            amp = v;
+        }
+        break;
+    case 3: /* 0x060BF4A4: air zero */
+        if (!is_child) {
+            sp->rubber.state = 0;
+            amp = cap;
+        } else if (!on_ground) {
+            amp = 0;
+        } else {
+            sp->rubber.state = 4;
+            rubber_spawn_ripple(sp, 0x0000u, (int16_t)cap);
+            amp = 0;
+        }
+        break;
+    case 4: /* 0x060BF4D8: land rise */
+        if (!is_child) {
+            sp->rubber.state = 0;
+            amp = cap;
+        } else if (!on_ground) {
+            sp->rubber.state = 1;
+            amp = sp->rubber.val;
+        } else {
+            int32_t v = sp->rubber.val + 8;
+            if (v >= 0x0100) {
+                sp->rubber.state = 0;
+                v = 0x0100;
+            }
+            sp->rubber.val = v;
+            amp = v;
+        }
+        break;
+    default:
+        break;
+    }
+
+    if (amp > cap) {
+        amp = cap;
+    }
+    sp->rubber.amp = (int16_t)amp;
+    if (is_child) {
+        sp->rubber.grid = 0;
+    }
+    sp->rubber.x = (int16_t)((uint32_t)px >> 16);
+    sp->rubber.z = (int16_t)((uint32_t)pz >> 16);
+}
+
+/* PRG5P 0x060BF584: active floor ripples on obj_list_effect. */
+static void rubber_ripple_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    for (int i = 0; i < 2; i++) {
+        if (!sp->rubber.ripple[i].active) {
+            continue;
+        }
+        sp->rubber.ripple[i].phase = (uint16_t)(sp->rubber.ripple[i].phase + sp->rubber.ripple[i].step);
+        int32_t s, c;
+        math_sincos((int16_t)sp->rubber.ripple[i].phase, &s, &c);
+        int16_t a = (int16_t)(sp->rubber.ripple[i].amp + sp->rubber.ripple[i].decay);
+        if (a <= 0) {
+            sp->rubber.ripple[i].active = 0;
+        } else {
+            sp->rubber.ripple[i].amp = a;
+            int32_t delta = math_mul_hi((int32_t)a << 16, s << 2);
+            sp->rubber.amp = (int16_t)(sp->rubber.amp + delta);
+        }
+    }
 }
 
 /* func_06017F80 (the trail manager): its one effect on the player. */
@@ -543,6 +745,8 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
 
     sp->nights = f->nights;
     sp->nights_size = f->nights_size;
+    sp->prg = f->prg;
+    sp->prg_size = f->prg_size;
     sp->nightmaren.ang0 = 0x4000u;
     sp->nightmaren.ang1 = 0x4000u;
     sp->nightmaren.ang2 = 0x4000u;
@@ -550,11 +754,25 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->path.prg_size = f->prg_size;
     sp->path.prg_base = PRG_OVERLAY_BASE;
     sp->path.course_list_addr = path_stage_course_addr(stage);
-    sp->ground.grd = f->grd;
+    sp->ground.grd = f->grd_mut ? f->grd_mut : f->grd;
     sp->ground.grd_size = f->grd_size;
     sp->ground.rd_hdr = f->rd_hdr;
     sp->ground.rd_hdr_size = f->rd_hdr_size;
     sp->ground.stage = stage;
+    if (stage == 8 && f->grd_mut && f->grd_size >= 8u) {
+        sp->land.grd = f->grd_mut;
+        sp->land.grd_size = f->grd_size;
+        for (int g = 0; g < 2; g++) {
+            uint32_t gaddr = be32(f->grd_mut + g * 4);
+            if (gaddr >= 0x00200000u && gaddr - 0x00200000u + 4u <= f->grd_size) {
+                const uint8_t *gp = f->grd_mut + (gaddr - 0x00200000u);
+                sp->land.grid[g].cols = be16(gp);
+                sp->land.grid[g].rows = be16(gp + 2);
+                sp->land.grid[g].cells = gp + 4;
+            }
+        }
+        terrain_init(&sp->terrain, stage, 0, 0, 757);
+    }
     if ((stage & 1u) == 0u && (stage >> 1) < 6u && f->nights &&
         f->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
         unsigned si = stage >> 1;
@@ -638,6 +856,14 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = opening_handler;
     n->handler_id = 0x060324F8u;
+    if (stage == 8) {
+        n = obj_alloc(&gs->objs, OBJ_LIST_STAGE, &failed);
+        n->handler = rubber_floor_handler;
+        n->handler_id = 0x060BF244u;
+        n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
+        n->handler = rubber_ripple_handler;
+        n->handler_id = 0x060BF584u;
+    }
     n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
     n->handler = ideya_handler;
     n->handler_id = 0x06033246u;

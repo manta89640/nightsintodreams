@@ -11,9 +11,11 @@
 #include "camera.h"
 #include "game.h"
 #include "ground.h"
+#include "landscape.h"
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
+#include "terrain.h"
 
 /* The game files a stage needs, as loaded. */
 struct stage_files {
@@ -22,6 +24,7 @@ struct stage_files {
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     const uint8_t *grd;      /* GRD*.BIN, at 0x00200000 */
+    uint8_t *grd_mut;        /* writable copy of GRD*.BIN for stages that deform it (Rubber) */
     uint32_t grd_size;
     const uint8_t *rd_hdr;   /* RD2PH.BIN, at 0x06098000 (Snow only; NULL otherwise) */
     uint32_t rd_hdr_size;
@@ -42,6 +45,25 @@ struct stage_play {
     struct obj_node *pl_obj;
     struct obj_node *cam_obj;
     struct mtx_stack ms;
+    struct terrain_state terrain;
+    struct land land;
+    const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
+    uint32_t prg_size;
+    struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */
+        uint8_t state;
+        int16_t timer;
+        int32_t val;
+        int32_t cap;
+        int16_t x, amp, z;
+        uint16_t grid;
+        struct {
+            uint8_t active;
+            int16_t amp;
+            uint16_t phase;
+            uint16_t step;
+            int16_t decay;
+        } ripple[2];
+    } rubber;
     uint8_t opening_state;   /* the dream's opening (func_060324F8 on) */
     int16_t opening_timer;
     int16_t opening_signal;  /* D_060329D2: -1 Ideya gone, -2 cutscene done */

@@ -730,6 +730,18 @@ static void hook_rubber(struct terrain_state *st, struct land *land,
     rubber_press(st, land, x, z, amp);
 }
 
+void terrain_rubber_step(struct terrain_state *st, struct land *land,
+                         int16_t x, int16_t amp, int16_t z, uint16_t grid)
+{
+    struct terrain_cam cam;
+    memset(&cam, 0, sizeof(cam));
+    cam.rubber_x = x;
+    cam.rubber_amp = amp;
+    cam.rubber_z = z;
+    cam.rubber_grid = grid;
+    hook_rubber(st, land, &cam);
+}
+
 struct zsort_bucket {
     int16_t head; /* index into out->cmds, or -1 if empty */
     int16_t tail;

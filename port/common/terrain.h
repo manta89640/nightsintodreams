@@ -99,4 +99,9 @@ void terrain_init(struct terrain_state *st, uint8_t stage,
 void terrain_render(struct terrain_state *st, struct land *land,
                     const struct terrain_cam *cam, struct terrain_out *out);
 
+/* Rubber's per-draw-tick floor deformation only (func_0600FE10..0601017C),
+ * mutating land->grd without emitting VDP1 commands. */
+void terrain_rubber_step(struct terrain_state *st, struct land *land,
+                         int16_t x, int16_t amp, int16_t z, uint16_t grid);
+
 #endif

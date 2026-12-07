@@ -128,6 +128,12 @@ HARNESS_C = r"""
 #include "camera.h"
 #include "mtx.h"
 #include "stage.h"
+
+const uint8_t *land_patch(const struct land *l, unsigned g, unsigned row, unsigned col)
+{
+    (void)l; (void)g; (void)row; (void)col;
+    return NULL;
+}
 #include "terrain.h"
 
 static uint8_t *slurp(const char *path, uint32_t *out_sz)
@@ -465,7 +471,9 @@ static void cmd_stage(char **a)
     memset(&f, 0, sizeof(f));
     f.nights = slurp(a[0], &f.nights_size);
     f.prg = slurp(a[1], &f.prg_size);
-    f.grd = slurp(a[2], &f.grd_size);
+    uint8_t *grd_buf = slurp(a[2], &f.grd_size);
+    f.grd = grd_buf;
+    f.grd_mut = grd_buf;
     f.plmot = slurp(a[3], &f.plmot_size);
     f.demo = slurp(a[4], &f.demo_size);
     if (strcmp(a[5], "-") != 0) {
@@ -549,6 +557,7 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "model.c"),
         os.path.join(PORT_COMMON, "sprite.c"),
         os.path.join(PORT_COMMON, "ground.c"),
+        os.path.join(PORT_COMMON, "terrain.c"),
         os.path.join(PORT_COMMON, "stage.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -1158,11 +1167,9 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00/02/04/06/10, ticks 805..913: the child enters the Ideya Palace
+#  - DEMO00/02/04/06/08/10, ticks 805..939: the child enters the Ideya Palace
 #    and dualizes into NiGHTS (func_0603D9B6 / player mode 0); not ported yet.
-#  - DEMO08, tick 3: Rubber's floor gives under the child (a stage object
-#    moves the GRD heights in RAM); not ported.
-EXACT_TICKS = {0: 805, 2: 812, 4: 875, 6: 913, 8: 3, 10: 885}
+EXACT_TICKS = {0: 805, 2: 812, 4: 875, 6: 913, 8: 939, 10: 885}
 
 
 def test_demo_replay(exe, ticks, jobs):
