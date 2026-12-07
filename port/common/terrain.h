@@ -108,4 +108,10 @@ void terrain_render(struct terrain_state *st, struct land *land,
 void terrain_rubber_step(struct terrain_state *st, struct land *land,
                          int16_t x, int16_t amp, int16_t z, uint16_t grid);
 
+/* Run per-stage deformable-terrain hooks (Alps, Forest, Rubber) in place on
+ * land->grd. Returns true if the stage has dynamic deformation that may have
+ * modified patches. */
+bool terrain_step_hooks(struct terrain_state *st, struct land *land,
+                        const struct terrain_cam *cam);
+
 #endif

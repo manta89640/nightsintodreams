@@ -61,6 +61,7 @@ struct model_render_ctx {
     uint32_t model_tex_count;
     const struct dyn_tex_slot *dyn_tex_slots;
     uint32_t dyn_tex_count;
+    uint16_t min_screen_radius; /* optional (>0): cull distant objects below this projected pixel radius */
 };
 
 /* Fog level 0..7 for a 16.16 Z. */

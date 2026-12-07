@@ -29,8 +29,38 @@ struct tex_slot {
 
 static const uint8_t *vram;
 static struct tex_slot tex[TEX_SLOTS];
-static uint32_t tex_used;      /* bytes of bank A allocated */
+static uint32_t tex_used;      /* bytes of texture VRAM allocated */
+static uint32_t pal_extra;     /* bytes of Bank E allocated past LUT_LAND */
 static uint16_t depth;         /* commands drawn this frame: each one nearer */
+static bool in_quads;          /* whether FIFO_BEGIN(GL_QUADS) is open */
+static int16_t bucket_z[512];  /* Z-buffer-matched ortho Z per Saturn Z-bucket */
+static bool bucket_z_ready;
+
+#define PAL_EXTRA_START ((LUT_DYN_END - LUT_DYN_START) + (LUT_LAND_END - LUT_LAND_START))
+#define PAL_BANK_SIZE   (64 * 1024)
+
+static void init_bucket_z(void)
+{
+    if (bucket_z_ready)
+        return;
+    /* Matches terrain_gx perspective: n = 0.5, f = 512.0 GX units (1 GX = 32 world).
+     * Bucket b is ~b * 8 world units = b * 0.25 GX units.
+     * Z_ndc = (f+n)/(f-n) - (2*f*n)/(f-n) / z_gx; ortho z_vtx = -Z_ndc * 16384. */
+    const double n = 0.5, f = 512.0;
+    const double A = (f + n) / (f - n);
+    const double B = (2.0 * f * n) / (f - n);
+    for (int b = 0; b < 512; b++) {
+        double z_gx = (double)b * 0.25;
+        if (z_gx < n)
+            z_gx = n;
+        double z_ndc = A - B / z_gx;
+        int v = (int)(-z_ndc * 16384.0);
+        if (v > 16380) v = 16380;
+        if (v < -16380) v = -16380;
+        bucket_z[b] = (int16_t)v;
+    }
+    bucket_z_ready = true;
+}
 
 /* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
  * Commands"): a word of up to four command ids, then their parameters.
@@ -78,7 +108,9 @@ void vdp1_gx_upload_begin(const uint8_t *image)
     vram = image;
     memset(tex, 0, sizeof tex);
     tex_used = 0;
+    pal_extra = PAL_EXTRA_START;
     dropped = 0;
+    init_bucket_z();
 
     vramSetBankE(VRAM_E_LCD);
     unsigned n = 0;
@@ -134,6 +166,48 @@ void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod)
     tex_used += bytes;
 }
 
+bool vdp1_gx_alloc_atlas(unsigned w, unsigned h, const uint8_t *pix4bpp,
+                         const uint16_t *pal16, uint32_t *out_tex_param,
+                         uint32_t *out_pal_base)
+{
+    unsigned cw = size_code(w), ch = size_code(h);
+    uint32_t bytes = (8u << cw) * (8u << ch) / 2;
+    if (tex_used < BANK && tex_used + bytes > BANK)
+        tex_used = BANK;
+    if (tex_used + bytes > TEX_VRAM || pal_extra + 32 > PAL_BANK_SIZE)
+        return false;
+
+    uint16_t *dst = tex_used < BANK ? (uint16_t *)((uint8_t *)VRAM_A + tex_used)
+                                    : (uint16_t *)((uint8_t *)VRAM_C + tex_used - BANK);
+    for (uint32_t i = 0; i < bytes; i += 2)
+        dst[i / 2] = (uint16_t)(pix4bpp[i] | (uint16_t)pix4bpp[i + 1] << 8);
+
+    vramSetBankE(VRAM_E_LCD);
+    uint16_t *pdst = (uint16_t *)((uint8_t *)VRAM_E + pal_extra);
+    for (unsigned i = 0; i < 16; i++)
+        pdst[i] = pal16[i] & 0x7FFF;
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+
+    *out_tex_param = (tex_used >> 3) | (cw << 20) | (ch << 23) | (3u << 26);
+    *out_pal_base = pal_extra >> 4;
+    tex_used += bytes;
+    pal_extra += 32;
+    return true;
+}
+
+uint32_t vdp1_gx_tex_param(uint16_t srca, uint16_t size, uint16_t pmod)
+{
+    const struct tex_slot *s = find((uint32_t)srca << 16 | size, false);
+    if (!s)
+        return 0;
+    return s->param | (pmod & 0x40 ? 0 : 1u << 29);
+}
+
+int32_t vdp1_gx_lut_offset(uint16_t colr)
+{
+    return lut_offset(colr);
+}
+
 void vdp1_gx_upload_end(void)
 {
     vramSetBankA(VRAM_A_TEXTURE_SLOT0);
@@ -152,6 +226,9 @@ static uint32_t *wp;
 static uint32_t cur_tex, cur_pal;     /* TEXIMAGE_PARAM, PLTT_BASE in force */
 
 #define PACK(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
+#define FIFO_MTX_MODE     REG2ID(MATRIX_CONTROL)
+#define FIFO_MTX_IDENTITY REG2ID(MATRIX_IDENTITY)
+#define FIFO_MTX_LOAD_4x4 REG2ID(MATRIX_LOAD4x4)
 
 void vdp1_gx_begin(void)
 {
@@ -172,6 +249,59 @@ void vdp1_gx_begin(void)
     *wp++ = GL_QUADS;
     *wp++ = cur_tex = 0;
     cur_pal = ~0u;
+    in_quads = true;
+}
+
+void vdp1_gx_begin_3d(void)
+{
+    vdp1_gx_wait();
+    depth = 0;
+    missing = 0;
+    wp = list;
+    cur_tex = ~0u;
+    cur_pal = ~0u;
+    in_quads = false;
+}
+
+uint32_t *vdp1_gx_reserve(unsigned words)
+{
+    if (wp + words + 8 > list + LIST_WORDS)
+        return NULL;
+    return wp;
+}
+
+void vdp1_gx_commit(uint32_t *new_wp)
+{
+    wp = new_wp;
+}
+
+PORT_HOT void vdp1_gx_append(const uint32_t *words, unsigned count)
+{
+    if (!count || wp + count + 8 > list + LIST_WORDS)
+        return;
+    memcpy(wp, words, count * 4);
+    wp += count;
+}
+
+void vdp1_gx_begin_models(void)
+{
+    if (wp + 32 > list + LIST_WORDS)
+        return;
+    /* Switch projection to ortho (0..352, 224..0, -16384..16384) inside the
+     * FIFO stream so it runs strictly after 3D terrain commands. */
+    *wp++ = PACK(FIFO_MTX_MODE, FIFO_MTX_LOAD_4x4, FIFO_MTX_MODE, FIFO_MTX_IDENTITY);
+    *wp++ = GL_PROJECTION;
+    *wp++ = (uint32_t)((2 << 24) / SAT_W); *wp++ = 0; *wp++ = 0; *wp++ = 0;
+    *wp++ = 0; *wp++ = (uint32_t)(-((2 << 24) / SAT_H)); *wp++ = 0; *wp++ = 0;
+    *wp++ = 0; *wp++ = 0; *wp++ = (uint32_t)(-1024); *wp++ = 0;
+    *wp++ = (uint32_t)(-4096); *wp++ = 4096; *wp++ = 0; *wp++ = 4096;
+    *wp++ = GL_MODELVIEW;
+    *wp++ = PACK(FIFO_POLY_FORMAT, FIFO_BEGIN, FIFO_TEX_FORMAT, 0);
+    *wp++ = POLY_ALPHA(31) | POLY_CULL_NONE;
+    *wp++ = GL_QUADS;
+    *wp++ = cur_tex = 0;
+    cur_pal = ~0u;
+    in_quads = true;
 }
 
 /* VDP1 Gouraud adds (colour - 16) to each channel, saturated: add_sat[c + g]. */
@@ -206,8 +336,8 @@ static inline uint32_t xy_word(int16_t x, int16_t y)
 
 /* One VDP1 quad: ctrl, pmod, colr, srca, size and the corners A-D (xy[8]),
  * its Gouraud colours g (or NULL to read CMDGRDA, at grda). */
-static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
-                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda)
+static PORT_HOT void quad_z(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
+                            const int16_t *xy, const uint16_t *gouraud, uint16_t grda, int16_t z_val)
 {
     unsigned kind = ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
@@ -254,13 +384,14 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
     }
     /* All four corners at one depth: the first vertex sets it, the rest keep it. */
     uint32_t *o = wp;
+    uint32_t zv = (uint32_t)(uint16_t)z_val;
     if (tparam) {
         /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
         uint32_t u0 = 0, u1 = w << 4, v0 = 0, v1 = h << 4;
         if (ctrl & 0x10) { uint32_t t = u0; u0 = u1; u1 = t; }
         if (ctrl & 0x20) { uint32_t t = v0; v0 = v1; v1 = t; }
         o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX16, FIFO_COLOR);
-        o[1] = c0; o[2] = v0 << 16 | u0; o[3] = xy_word(xy[0], xy[1]); o[4] = depth; o[5] = c1;
+        o[1] = c0; o[2] = v0 << 16 | u0; o[3] = xy_word(xy[0], xy[1]); o[4] = zv; o[5] = c1;
         o[6] = PACK(FIFO_TEX_COORD, FIFO_VERTEX_XY, FIFO_COLOR, FIFO_TEX_COORD);
         o[7] = v0 << 16 | u1; o[8] = xy_word(xy[2], xy[3]); o[9] = c2; o[10] = v1 << 16 | u1;
         o[11] = PACK(FIFO_VERTEX_XY, FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX_XY);
@@ -268,7 +399,7 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         wp = o + 16;
     } else {
         o[0] = PACK(FIFO_COLOR, FIFO_VERTEX16, FIFO_COLOR, FIFO_VERTEX_XY);
-        o[1] = c0; o[2] = xy_word(xy[0], xy[1]); o[3] = depth; o[4] = c1; o[5] = xy_word(xy[2], xy[3]);
+        o[1] = c0; o[2] = xy_word(xy[0], xy[1]); o[3] = zv; o[4] = c1; o[5] = xy_word(xy[2], xy[3]);
         o[6] = PACK(FIFO_COLOR, FIFO_VERTEX_XY, FIFO_COLOR, FIFO_VERTEX_XY);
         o[7] = c2; o[8] = xy_word(xy[4], xy[5]); o[9] = c3; o[10] = xy_word(xy[6], xy[7]);
         wp = o + 11;
@@ -278,20 +409,36 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
 
 PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
 {
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda);
+    quad_z(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda, (int16_t)depth);
+}
+
+PORT_HOT void vdp1_gx_draw_bucket(const struct vdp1_cmd *c, const uint16_t *gouraud,
+                                  int z_bucket, uint16_t sub_order)
+{
+    if (z_bucket < 0) z_bucket = 0;
+    if (z_bucket > 511) z_bucket = 511;
+    int32_t z = (int32_t)bucket_z[z_bucket] + (int32_t)(sub_order > 16 ? 16 : sub_order);
+    if (z > 16382) z = 16382;
+    quad_z(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda, (int16_t)z);
 }
 
 PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
 {
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda);
+    quad_z(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda, (int16_t)depth);
 }
 
 static unsigned list_words;
 
 void vdp1_gx_finish(void)
 {
-    *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
-    *wp++ = 0;
+    if (in_quads) {
+        *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
+        *wp++ = 0;
+        in_quads = false;
+    } else {
+        *wp++ = PACK(FIFO_FLUSH, 0, 0, 0);
+        *wp++ = 0;
+    }
     list_words = (unsigned)(wp - list);
     DC_FlushRange(list, list_words * 4);
 }
@@ -310,7 +457,10 @@ unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
         vdp1_gx_send();
         return depth;
     }
-    *wp++ = PACK(FIFO_END, 0, 0, 0);
+    if (in_quads) {
+        *wp++ = PACK(FIFO_END, 0, 0, 0);
+        in_quads = false;
+    }
     unsigned n = (unsigned)(wp - list);
     DC_FlushRange(list, n * 4);
     DMA_SRC(LIST_DMA) = (uint32_t)list;

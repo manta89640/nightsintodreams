@@ -18,6 +18,7 @@
 #include "music.h"
 #include "platform/platform.h"
 #include "sky.h"
+#include "terrain_gx.h"
 #include "vdp1_gx.h"
 #include "view.h"
 
@@ -25,12 +26,11 @@
 #define LIST1_BASE 0x060E2000u
 #define LIST_BUDGET 758          /* GBR_VDP1_LEFT1 for a 0x6000-byte list */
 
-/* The DSi draws further than the Saturn: the far clip times VIEW_SCALE, the
- * terrain's command budget raised to match (in the game's order the budget
- * runs out mid-grid, not at the far end), and the bodies' fog stretched with
- * the terrain's, which follows the far clip. The game's own far clip, which
- * its logic reads, is untouched. */
-#define VIEW_SCALE(v) ((v) * 3 / 2)
+/* The DSi renders the entire environment with no render distance via
+ * terrain_gx (native 3D DS GX, 5-level patch LOD, baked distant atlas,
+ * quadtree frustum culling, and DS hardware fog). Models use projected
+ * screen-size culling (min_screen_radius) instead of a short far clip. */
+#define INFINITE_FAR_CLIP (16384 << 16)
 #define TERRAIN_BUDGET (TERRAIN_MAX_QUADS + 1)
 #define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
 #define DEMO_TICKS 3600
@@ -38,8 +38,8 @@
 
 static uint8_t *vram;            /* image of VDP1 VRAM */
 static struct terrain_state state;
-static struct terrain_out out;
 static struct terrain_cam cam;
+static struct terrain_gx_stats last_gx_stats;
 static struct stage_play play;
 static struct stage_files files;
 static struct sky_scroll sky_pos;
@@ -107,10 +107,11 @@ static void restart_demo(void)
     memset(&sky_pos, 0, sizeof sky_pos);
     tick = 0;
     model_ctx = (struct model_render_ctx){
-        .focal = 0x100, .far_clip = VIEW_SCALE(play.far_clip), .far_clip_obj = VIEW_SCALE(play.far_clip),
-        .fog_near = (int16_t)VIEW_SCALE(play.fog_near), .fog_scale = (int16_t)(play.fog_scale * 2 / 3),
+        .focal = 0x100, .far_clip = INFINITE_FAR_CLIP, .far_clip_obj = INFINITE_FAR_CLIP,
+        .fog_near = play.fog_near, .fog_scale = (int16_t)(play.fog_scale / 4),
         .fog_r = play.fog_r, .fog_g = play.fog_g, .fog_b = play.fog_b, .stage = state.stage,
         .model_tex_table = play.tex.model, .model_tex_count = play.tex.n_model,
+        .min_screen_radius = 3,
     };
     body_draw = (struct player_draw_target){
         .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
@@ -146,6 +147,7 @@ static void enter_stage(void)
         vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
     for (unsigned i = 0; i < play.tex.n_frames && i < TEX_FRAMES_MAX; i++)
         vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
+    terrain_gx_init(&state, l, play.fog_r, play.fog_g, play.fog_b);
     vdp1_gx_upload_end();
     unsigned used;
     vdp1_gx_tex_stats(&used, &dropped);
@@ -195,39 +197,37 @@ extern uint32_t terrain_prof_verts, terrain_prof_quads, terrain_prof_patches;
 void landview_profile(struct landview_profile *p)
 {
     enum { RUNS = 4 };
-    memset(terrain_prof, 0, sizeof terrain_prof);
-    terrain_prof_verts = terrain_prof_quads = terrain_prof_patches = 0;
+    memset(p, 0, sizeof *p);
+    struct terrain_gx_stats gx_st = { 0 };
     uint32_t t0 = cpuGetTiming();
-    for (int r = 0; r < RUNS; r++)
-        terrain_render(&state, landtex_land(), &cam, &out);
-    uint32_t t1 = cpuGetTiming();
     for (int r = 0; r < RUNS; r++) {
-        vdp1_gx_begin();
-        for (unsigned i = 0; i < out.count; i++)
-            vdp1_gx_draw_terrain(&out.cmds[out.linked_order[i]]);
+        vdp1_gx_begin_3d();
+        terrain_gx_draw(&state, landtex_land(), &cam, &gx_st);
     }
-    uint32_t t2 = cpuGetTiming();
+    uint32_t t1 = cpuGetTiming();
     unsigned n = 0;
     for (int r = 0; r < RUNS; r++) {
-        vdp1_gx_begin();
-        for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--)
+        vdp1_gx_begin_3d();
+        vdp1_gx_begin_models();
+        for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--) {
+            uint16_t sub = 0;
             for (int32_t m = model_zl.head[b]; m >= 0; m = model_zl.next[m]) {
-                vdp1_gx_draw(&model_cmds[m], NULL);
+                vdp1_gx_draw_bucket(&model_cmds[m], NULL, b, sub++);
                 n++;
             }
+        }
     }
-    uint32_t t3 = cpuGetTiming();
-    vdp1_gx_begin();                   /* the next frame starts a fresh list */
-    p->quads = out.count;
+    uint32_t t2 = cpuGetTiming();
+    vdp1_gx_begin_3d();                /* the next frame starts a fresh list */
+    p->quads = gx_st.polys_submitted;
     p->model_cmds = n / RUNS;
     p->terrain_render = (t1 - t0) / RUNS;
-    for (int i = 0; i < TERRAIN_PROF_PHASES; i++)
-        p->phase[i] = terrain_prof[i] / RUNS;
-    p->verts = terrain_prof_verts / RUNS;
-    p->cand_quads = terrain_prof_quads / RUNS;
-    p->patches = terrain_prof_patches / RUNS;
-    p->terrain_convert = (t2 - t1) / RUNS;
-    p->model_convert = (t3 - t2) / RUNS;
+    p->terrain_convert = 0;
+    p->model_convert = (t2 - t1) / RUNS;
+    for (int l = 0; l < 5; l++)
+        p->patches += gx_st.patches_lod[l];
+    p->phase[1] = gx_st.cull_us * 1000 / 30;
+    p->phase[5] = gx_st.submit_us * 1000 / 30;
 }
 
 void landview_advance(unsigned ticks)
@@ -358,7 +358,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 
     const struct obj_body *pl = &play.pl_obj->b;
     cam_fill_terrain_cam(&play.cam, &cam);
-    cam.far_clip = VIEW_SCALE(play.far_clip);
+    cam.far_clip = INFINITE_FAR_CLIP;
     cam.player_x = pl->x;                   /* stage hooks read the player */
     cam.player_y = pl->y;
     cam.player_z = pl->z;
@@ -367,25 +367,21 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     us_sky += plat_time_us() - ts;
 
     uint64_t t0 = plat_time_us();
-    terrain_render(&state, landtex_land(), &cam, &out);
+    vdp1_gx_begin_3d();
+    terrain_gx_draw(&state, landtex_land(), &cam, &last_gx_stats);
     uint64_t t1 = plat_time_us();
 
-    /* vdp1_cmdlist_end: far buckets first, each with the terrain's list (1)
-     * before the bodies' (0). */
-    vdp1_gx_begin();
-    unsigned ti = 0;
+    /* Draw bodies/models in Z-matched ortho over the 3D terrain's Z-buffer. */
+    vdp1_gx_begin_models();
     for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--) {
-        while (ti < out.count && out.cmds[out.linked_order[ti]].z_bucket >= b)
-            vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
+        uint16_t sub = 0;
         for (int32_t m = model_zl.head[b]; m >= 0; m = model_zl.next[m])
-            vdp1_gx_draw(&model_cmds[m], NULL);
+            vdp1_gx_draw_bucket(&model_cmds[m], NULL, b, sub++);
     }
-    while (ti < out.count)
-        vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
     unsigned polys = 0, verts = 0;
     unsigned drawn = 0;
     if (st) {
-        drawn = vdp1_gx_end(&polys, &verts);
+        drawn = last_gx_stats.polys_submitted + vdp1_gx_end(&polys, &verts);
     } else {
         vdp1_gx_finish();
         if (frame_vblanks() != frame_vb)

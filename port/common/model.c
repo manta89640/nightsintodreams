@@ -514,6 +514,9 @@ void poly_draw_model_color(struct model_render_ctx *ctx,
         int culled = 0;
         if (tz >= ctx->far_clip + radius || tz < NEAR_CLIP - radius) {
             culled = 1;
+        } else if (ctx->min_screen_radius > 0 && tz > NEAR_CLIP &&
+                   (int64_t)radius * (int64_t)ctx->focal < (int64_t)tz * (int64_t)ctx->min_screen_radius) {
+            culled = 1;
         } else {
             int32_t half_z = math_fxmul(0x00008000, tz);
             int32_t r_pad = math_fxmul(0x00011E39, radius);

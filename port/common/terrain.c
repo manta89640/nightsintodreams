@@ -763,6 +763,22 @@ void terrain_rubber_step(struct terrain_state *st, struct land *land,
     hook_rubber(st, land, &cam);
 }
 
+bool terrain_step_hooks(struct terrain_state *st, struct land *land,
+                        const struct terrain_cam *cam)
+{
+    if (st->stage == 0) {
+        hook_alps(st, land);
+        return true;
+    } else if (st->stage == 4) {
+        hook_forest(st, land, cam);
+        return true;
+    } else if (st->stage == 8) {
+        hook_rubber(st, land, cam);
+        return true;
+    }
+    return false;
+}
+
 struct zsort_bucket {
     int16_t head; /* index into out->cmds, or -1 if empty */
     int16_t tail;
