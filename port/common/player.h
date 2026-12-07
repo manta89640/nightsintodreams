@@ -44,9 +44,37 @@ struct player_flight_state {
     uint16_t input_flags;  /* r12+14: held buttons + low 4 direction bits */
 };
 
+/* D_060FB7F8: the spheres stage objects put out for NiGHTS to touch this
+ * frame (func_06016824). NiGHTS' update checks them (func_060268F8) and
+ * then empties the list (func_06016818). */
+#define TOUCH_MAX 63
+
+/* Bits of touch_point.flags. */
+#define TOUCH_GRAB      0x00000004u  /* grabbed from any side */
+#define TOUCH_DASH_GRAB 0x00000002u  /* grabbed even by a dash */
+#define TOUCH_P2        0x00000010u  /* for player 2 only */
+#define TOUCH_RIDE      0x80000000u  /* held while the object moves */
+
+struct touch_point {
+    struct obj_node *obj;
+    int16_t x, y, z;          /* the object's position, whole units */
+    int16_t radius;
+    uint32_t flags;           /* TOUCH_* */
+};
+
+struct touch_list {
+    int32_t count;
+    struct touch_point pt[TOUCH_MAX];
+};
+
+/* func_06016824: offers obj's position to NiGHTS for this frame. */
+void touch_add(struct touch_list *tl, struct obj_node *obj, int16_t radius,
+               uint32_t flags);
+
 /* Player modes (r12+0), indexing the table at 0x0602274C. */
 #define PLAYER_MODE_FLIGHT 0
 #define PLAYER_MODE_CHILD  4
+#define PLAYER_MODE_HOLD   16  /* holding on to a touched object */
 
 /* Bits of player_state.flags (r12+1). */
 #define PLAYER_FREE_FLIGHT 0x08u  /* move in x/z, not along the course */
@@ -70,6 +98,11 @@ struct player_state {
     int8_t flip_speed;     /* +13 */
     uint16_t held;         /* +14: buttons; low 4 bits = direction */
     uint16_t trig;         /* +16 */
+    int16_t touch_angle;   /* +18: where NiGHTS touched the object, around it */
+    int16_t hold_radius;   /* +20: the touched point's radius */
+    struct obj_node *held_obj; /* +32: the object held in PLAYER_MODE_HOLD */
+    int32_t hold_x, hold_y, hold_z; /* +36..+44: where the hold puts NiGHTS */
+    uint32_t hold_flags;   /* +48: the touch point's TOUCH_* flags */
     int16_t motion_wait;   /* +28: input stays locked until this motion, or -1 */
     int32_t walk_phase;    /* +52: child: running cycle, 0..0xFFFF */
     int32_t r12_56;        /* +56: 0xFFE00000 */
@@ -80,7 +113,9 @@ struct player_state {
 
     /* r13 */
     uint8_t boost_timer;   /* +0 */
+    uint8_t hold_spin;     /* +1: how far NiGHTS has swung round the object */
     uint8_t head_height;   /* +2: 34 */
+    int8_t hold_course;    /* +3: the held object's course */
     int16_t heading;       /* +4: child: slope angle under foot */
     uint16_t surface;      /* +6: child: class of the ground underfoot */
     int16_t pitch_ang;     /* +8 */
@@ -89,6 +124,8 @@ struct player_state {
     int16_t yaw_bank;      /* +14 */
     int16_t prev_roll;     /* +16 */
     int16_t roll_bank;     /* +18 */
+    int16_t hold_pos[4];   /* +24..+30: the held object's course_pos, x, y,
+                              z, whole units */
     int32_t vel_extra;     /* +32 */
     int32_t grav_y;        /* +36 */
     int32_t thrust;        /* +40: child: running speed */
@@ -113,6 +150,7 @@ struct player_world {
     uint8_t *dash_stock;         /* play_state[7]: boost bars available */
     int32_t *push_vx;            /* GBR_PUSH_VX (0x240): one-tick impulse */
     int32_t *push_vy;            /* GBR_PUSH_VY (0x244): one-tick impulse */
+    struct touch_list *touch;    /* D_060FB7F8 */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10

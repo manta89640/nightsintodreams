@@ -1296,7 +1296,7 @@ def test_ground(exe):
 # ---------------------------------------------------------------------------
 # Byte ranges not compared: the work-block and pose pointers in the player
 # body, and the target pointer in the camera body (game addresses).
-POINTERS = {"pl": (8, 20), "cam": (16, 20)}
+POINTERS = {"pl": (8, 20), "r12": (32, 36), "cam": (16, 20)}
 FIELDS = ("pl", "r12", "r13", "cam", "gcam")
 GRD_STEMS = {0: "ALPS", 2: "SNOW", 4: "FORES", 6: "OCEAN", 8: "RUBBE", 10: "MAGNE"}
 
@@ -1364,13 +1364,17 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00 (Alps) tick 1254, DEMO10 (Magnet) tick 1428: NiGHTS hits a stage
-#    object (Ideya Capture / ring, flags=0x30, motion 0x48); stage objects not ported.
-#  - DEMO02 (Snow) tick 973: NiGHTS touches a stage object (r12+18 = 0x753e).
-#  - DEMO04 (Forest) tick 875: child touches a course-trigger stage object (crs=1).
-#  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
-#  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
-EXACT_TICKS = {0: 2183, 2: 973, 4: 1852, 6: 1818, 8: 2909, 10: 1709}
+#  - DEMO00 (Alps) tick 2183: Capture #0's second pass (paraloop chip
+#    suction, func_06017C90, not ported).
+#  - DEMO02 (Snow) tick 2804: Capture #0 takes its second load of chips; the
+#    port's NiGHTS collected 6 fewer chips before the first.
+#  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
+#    0x060B10B8; player mode 16, func_06022988, not ported).
+#  - DEMO06 (Ocean) tick 1818: NiGHTS dashes underwater.
+#  - DEMO08 (Rubber) tick 2909: r13+4 differs.
+#  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
+#    NiGHTS' body (r13+20).
+EXACT_TICKS = {0: 2183, 2: 2804, 4: 1852, 6: 1818, 8: 2909, 10: 1709}
 
 
 def test_demo_replay(exe, ticks, jobs):

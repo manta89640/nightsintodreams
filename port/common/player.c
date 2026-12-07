@@ -1082,6 +1082,17 @@ static void flight_dash_stop(struct player_state *ps)
     }
 }
 
+/* func_06024348: a dash cut short by grabbing something (and
+ * func_06024354; its face and sound resets are drawing and sound). */
+static void flight_dash_end(struct player_state *ps)
+{
+    ps->anim.morph_id = -128;
+    ps->anim.morph_timer = 0;
+    ps->anim.alt_next = 23;
+    ps->dash = 0;
+    ps->dash_timer = 0;
+}
+
 static void flight_dash_accel(struct player_state *ps)
 {
     int32_t step = 0x00004000;
@@ -1728,6 +1739,144 @@ static void flight_move(struct player_state *ps, struct obj_node *obj,
     flight_integrate(ps, obj);
 }
 
+/* ---- Touching stage objects (func_060268F8) ---- */
+
+void touch_add(struct touch_list *tl, struct obj_node *obj, int16_t radius,
+               uint32_t flags)
+{
+    if (tl->count >= TOUCH_MAX) {
+        return;
+    }
+    struct touch_point *tp = &tl->pt[tl->count++];
+    tp->obj = obj;
+    tp->x = (int16_t)((uint32_t)obj->b.x >> 16);
+    tp->y = (int16_t)((uint32_t)obj->b.y >> 16);
+    tp->z = (int16_t)((uint32_t)obj->b.z >> 16);
+    tp->radius = radius;
+    tp->flags = flags;
+}
+
+/* obj+7 bit 0: this is player 2. */
+static int player_is_p2(const struct obj_node *obj)
+{
+    return (obj->b.work0[7] & 1u) != 0u;
+}
+
+/* func_06022C9C: where holding on puts NiGHTS: hold_radius - 32 out from
+ * the held point along the course, at touch_angle. */
+static void hold_place(struct player_state *ps, struct obj_node *obj,
+                       const struct player_world *w)
+{
+    obj->b.rot_z = ps->touch_angle;
+    int32_t s, c;
+    math_sincos_fx(ps->touch_angle, &s, &c);
+    int32_t r = shl(ps->hold_radius - 32, 16);
+    int32_t along = math_fxmul(s, r);
+    int32_t up = math_fxmul(c, r);
+    struct path_sample at;
+    path_eval(w->path, ps->hold_course, shl(ps->hold_pos[0], 16) + along, &at);
+    ps->hold_x = at.x;
+    ps->hold_y = shl(ps->hold_pos[2], 16) + up;
+    ps->hold_z = at.z;
+}
+
+/* .L06026A2A: NiGHTS takes hold of the touched object (PLAYER_MODE_HOLD).
+ * side is the touch angle relative to NiGHTS' roll, 0x3000 for TOUCH_GRAB. */
+static void touch_grab(struct player_state *ps, struct obj_node *obj,
+                       const struct player_world *w,
+                       const struct touch_point *tp, uint16_t side)
+{
+    struct obj_node *o = tp->obj;
+    ps->mode = PLAYER_MODE_HOLD;
+    ps->held_obj = o;
+    ps->hold_pos[0] = (int16_t)((uint32_t)o->b.course_pos >> 16);
+    ps->hold_pos[1] = (int16_t)((uint32_t)o->b.x >> 16);
+    ps->hold_pos[2] = (int16_t)((uint32_t)o->b.y >> 16);
+    ps->hold_pos[3] = (int16_t)((uint32_t)o->b.z >> 16);
+    ps->hold_course = o->b.course;
+    ps->hold_spin = 0;
+    uint8_t st = w->gs->stage;
+    obj->b.work0[0] = 0;
+    obj->b.work0[1] = (st == 13u || st == 15u) ? 0u : 1u;
+    obj->b.work0[2] = 0;
+    obj->b.work0[3] = 0;
+    ps->hold_radius = tp->radius;
+    ps->hold_flags = tp->flags;
+    int16_t motion = (side >= 0x3000u) ? 1 : 0;
+    if (tp->flags & TOUCH_RIDE) {
+        motion = 48;
+    }
+    ps->anim.motion_req = motion;
+    o->b.draw_flags |= 2u;
+    hold_place(ps, obj, w);
+}
+
+/* func_060268F8: NiGHTS against the touch list. The first point inside
+ * its radius counts: NiGHTS grabs it, or dashes through it (knocking it
+ * away), or, touching it from the wrong side, rolls toward it. */
+static void flight_touch(struct player_state *ps, struct obj_node *obj,
+                         const struct player_world *w)
+{
+    const struct touch_list *tl = w->touch;
+    if (((uint32_t)obj->b.work64 >> 24) != 0u || tl == NULL) {
+        return;
+    }
+    int16_t px = (int16_t)((uint32_t)obj->b.x >> 16);
+    int16_t py = (int16_t)((uint32_t)obj->b.y >> 16);
+    int16_t pz = (int16_t)((uint32_t)obj->b.z >> 16);
+    for (int32_t k = 0; k < tl->count; k++) {
+        const struct touch_point *tp = &tl->pt[k];
+        /* muls.w: only the low 16 bits of each difference count. */
+        int16_t dx = (int16_t)(tp->x - px);
+        int16_t dy = (int16_t)(tp->y - py);
+        int16_t dz = (int16_t)(tp->z - pz);
+        int32_t r2 = (int32_t)tp->radius * tp->radius;
+        int32_t dx2 = (int32_t)dx * dx, dz2 = (int32_t)dz * dz, dy2 = (int32_t)dy * dy;
+        if (dx2 >= r2 || dz2 >= r2 || dy2 >= r2 || dx2 + dz2 + dy2 >= r2) {
+            continue;
+        }
+        uint16_t side = (uint16_t)((uint16_t)math_atan2(dx, dz) +
+                                   (uint16_t)obj->b.rot_y + 0x4000u);
+        int32_t h = (int32_t)math_sqrt((uint32_t)(dx2 + dz2));
+        if (side < 0x8000u) {
+            h = -h;
+        }
+        uint16_t ang = (uint16_t)((uint16_t)math_atan2(h, dy) + 0x4000u);
+        ps->touch_angle = (int16_t)ang;
+        if ((tp->flags & TOUCH_P2) != (player_is_p2(obj) ? TOUCH_P2 : 0u)) {
+            return;
+        }
+        struct obj_node *o = tp->obj;
+        if (ps->dash != 0) {
+            if (tp->flags & TOUCH_DASH_GRAB) {
+                flight_dash_end(ps);
+                touch_grab(ps, obj, w, tp, 0x3000u);
+                return;
+            }
+            /* Knocked away at twice NiGHTS' speed. */
+            o->b.vx = shl(obj->b.vx, 1);
+            o->b.vy = shl(obj->b.vy, 1);
+            o->b.draw_flags = (uint8_t)((o->b.draw_flags | 0x14u) & ~2u);
+            return;
+        }
+        if (tp->flags & TOUCH_GRAB) {
+            touch_grab(ps, obj, w, tp, 0x3000u);
+            return;
+        }
+        side = (uint16_t)(ang - (uint16_t)obj->b.rot_z + 0x3000u);
+        if (side < 0x6000u) {
+            touch_grab(ps, obj, w, tp, side);
+            return;
+        }
+        int16_t roll = (side >= 0xA000u) ? 0x0400 : -0x0400;
+        obj->b.rot_z = (int16_t)(obj->b.rot_z + roll);
+        uint16_t a = (uint16_t)obj->b.rot_z & 0xFC00u;
+        set_body_word4(obj, a);
+        ps->pitch_ang = (int16_t)a;
+        return;
+    }
+}
+
 void player_enter_flight(struct player_state *ps, struct obj_node *obj,
                          const struct player_world *w,
                          int32_t course_pos, int8_t course, int32_t y)
@@ -1777,6 +1926,8 @@ void player_update(struct player_state *ps, struct obj_node *obj,
         player_common(ps, obj, w);
         if (ps->hit_cooldown != 0u) {
             ps->hit_cooldown--;
+        } else {
+            flight_touch(ps, obj, w);
         }
         if ((ps->flags & PLAYER_FREE_FLIGHT) == 0u && w->path) {
             path_place_obj(w->path, obj);
@@ -1786,6 +1937,9 @@ void player_update(struct player_state *ps, struct obj_node *obj,
                       &obj->b.rot_x, obj->b.rot_z, body_word6(obj));
         }
         flight_ground_collide(ps, obj, w);
+        if (w->touch && !player_is_p2(obj)) {
+            w->touch->count = 0;   /* func_06016818 */
+        }
         return;
     }
     if (ps->mode == PLAYER_MODE_CHILD) {
@@ -1865,17 +2019,26 @@ void player_pack(const struct player_state *ps, uint8_t r12[64], uint8_t r13[64]
     r12[13] = (uint8_t)ps->flip_speed;
     put16(r12 + 14, ps->held);
     put16(r12 + 16, ps->trig);
+    put16(r12 + 18, (uint16_t)ps->touch_angle);
+    put16(r12 + 20, (uint16_t)ps->hold_radius);
     put16(r12 + 22, (uint16_t)ps->anim.motion_req);
     put16(r12 + 24, (uint16_t)ps->anim.motion_cur);
     put16(r12 + 26, (uint16_t)ps->anim.frame);
     put16(r12 + 28, (uint16_t)ps->motion_wait);
     put16(r12 + 30, (uint16_t)ps->anim.alt_next);
+    /* r12+32 holds a pointer to held_obj, which the tests mask. */
+    put32(r12 + 36, (uint32_t)ps->hold_x);
+    put32(r12 + 40, (uint32_t)ps->hold_y);
+    put32(r12 + 44, (uint32_t)ps->hold_z);
+    put32(r12 + 48, ps->hold_flags);
     put32(r12 + 52, (uint32_t)ps->walk_phase);
     put32(r12 + 56, (uint32_t)ps->r12_56);
     put32(r12 + 60, ps->trick);
 
     r13[0] = ps->boost_timer;
+    r13[1] = ps->hold_spin;
     r13[2] = ps->head_height;
+    r13[3] = (uint8_t)ps->hold_course;
     put16(r13 + 4, (uint16_t)ps->heading);
     put16(r13 + 6, ps->surface);
     put16(r13 + 8, (uint16_t)ps->pitch_ang);
@@ -1884,6 +2047,9 @@ void player_pack(const struct player_state *ps, uint8_t r12[64], uint8_t r13[64]
     put16(r13 + 14, (uint16_t)ps->yaw_bank);
     put16(r13 + 16, (uint16_t)ps->prev_roll);
     put16(r13 + 18, (uint16_t)ps->roll_bank);
+    for (int k = 0; k < 4; k++) {
+        put16(r13 + 24 + 2 * k, (uint16_t)ps->hold_pos[k]);
+    }
     put32(r13 + 32, (uint32_t)ps->vel_extra);
     put32(r13 + 36, (uint32_t)ps->grav_y);
     put32(r13 + 40, (uint32_t)ps->thrust);

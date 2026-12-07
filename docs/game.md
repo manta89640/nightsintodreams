@@ -114,11 +114,11 @@ GBR's camera block and the two objects' places in the lists match from the start
 | Demo | Exact ticks | First divergence |
 |---|---:|---|
 | DEMO00 (Alps) | 2183 | Capture #0 breaks on pass 2 (`pl+48`; needs paraloop chip suction `func_06017C90`) |
-| DEMO02 (Snow) | 973 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
-| DEMO04 (Forest) | 1852 | NiGHTS hits a stage object (`pl+0`, `0x00010000` vs `0x0007aad0`) |
+| DEMO02 (Snow) | 2804 | Capture #0's chip count: the port's NiGHTS collected 6 fewer chips before tick 1840 |
+| DEMO04 (Forest) | 1852 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 1818 | NiGHTS underwater dash / merman form (`pl+4`, `r12+9 = 0x0b`) |
 | DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
-| DEMO10 (Magnet) | 1709 | `r13+20` set (`0x0375` vs `0`) |
+| DEMO10 (Magnet) | 1709 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
@@ -131,8 +131,12 @@ floor (`PRG5P 0x060BF22A..0x060BF5DA` + `terrain_rubber_step`), the full opening
 height `func_0603EF88`, Nightmaren #1 `func_060344F0`), and NiGHTS' normal flight (`func_06022774`,
 `func_060238E4`, `func_06024172`, `func_060242B0`, `func_06024612`, `func_06023A8A`,
 `func_06023C40`, `func_060248A2`, `func_06024826`, `func_06024530`, `func_06024952`,
-`func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`). Not ported: the stage's
-interactive objects (rings, blue chips, Ideya Captures, enemies, currents, course triggers),
-tricks (`D_06024C60`), paraloops, and special camera curve opcodes (`-2..-6` in `func_06031BA4`).
-curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
+`func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`), NiGHTS touching the stage
+objects on the touch list (`D_060FB7F8`, `func_06016824`, `func_060268F8`: dashing through,
+rolling toward, or taking hold), blue chips and yellow stars (`func_06042880`, `0x06042B70`),
+Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`), solid models
+(`func_060176FC`), Ocean's geyser (`PRG4P 0x060B0554`) and Snow's hopping snowman while it hops
+(`PRG2P 0x060BD0A0`). Not ported: most other stage objects (rings, enemies, currents, course
+triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
+paraloops, special camera curve opcodes (`-2..-6` in `func_06031BA4`), and the slave SH-2's and
 VBlank's drawing, which only the emulator runs.

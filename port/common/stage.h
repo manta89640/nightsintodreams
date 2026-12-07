@@ -81,6 +81,9 @@ struct stage_play {
     int32_t chips_needed;    /* chips_needed: blue chips left to break Capture #0 */
     int32_t push_vx;         /* GBR_PUSH_VX (0x240) */
     int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
+    struct touch_list touch; /* D_060FB7F8 */
+    int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
+    uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */
     uint32_t rng;            /* GBR+752: LCG RNG */
     uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */

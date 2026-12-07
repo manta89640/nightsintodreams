@@ -1262,6 +1262,286 @@ static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void 
     obj->handler_id = 0x060B0554u;
 }
 
+/* ---- Shared helpers for stage enemies ---- */
+
+static int16_t w0_s16(const struct obj_node *o, int off)
+{
+    return (int16_t)(((uint16_t)o->b.work0[off] << 8) | o->b.work0[off + 1]);
+}
+
+static void w0_set16(struct obj_node *o, int off, int16_t v)
+{
+    o->b.work0[off] = (uint8_t)((uint16_t)v >> 8);
+    o->b.work0[off + 1] = (uint8_t)v;
+}
+
+/* (int64)a * a >> 32, as dmuls.l / sts mach. */
+static int32_t sq_hi(int32_t a)
+{
+    return (int32_t)(((int64_t)a * a) >> 32);
+}
+
+/* func_06017C90: which player's paraloop (D_060F30EC, D_060F3090) obj is
+ * inside, grown by extra, or -1. The port has no paraloops yet. */
+static int stage_paraloop_hit(const struct stage_play *sp, const struct obj_node *obj,
+                              int32_t extra)
+{
+    (void)sp;
+    (void)obj;
+    (void)extra;
+    return -1;
+}
+
+/* The ground clamp a hopping enemy uses (PRG2P 0x060BD6AE): returns 1, with
+ * obj sitting on the floor (18 units up) or under the ceiling, if it is
+ * not in the air. */
+static int hopper_clamp(const struct stage_play *sp, struct obj_node *obj)
+{
+    /* ground_height's first result is the ceiling (r4), its second the
+     * ground (r5); y grows downward. */
+    int32_t top, ground;
+    ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
+    int32_t rest = ground - (18 << 16);
+    if (top > obj->b.y) {
+        obj->b.y = top;
+        return 1;
+    }
+    if (rest >= obj->b.y) {
+        return 0;
+    }
+    obj->b.y = rest;
+    return 1;
+}
+
+/* ---- Snow (stage 2): the hopping snowman (PRG2P 0x060BD020 / 0x060BD0A0) ----
+ * Waits hopping back and forth along the course until NiGHTS comes level
+ * with it, then throws snowballs. It offers itself to NiGHTS' touch list:
+ * a dash knocks it away. Its work bytes: */
+#define HOP_STATE   4   /* 0 hopping, 1 seen NiGHTS, 2 throwing; -1 knocked, -2 held */
+#define HOP_MARE    5   /* the mare it belongs to: rot_z >> 12 */
+#define HOP_LANDS   6   /* s16: landings since it last turned round */
+#define HOP_TIMER   8
+#define HOP_THROWN  9
+#define HOP_ONFLOOR 10
+#define HOP_AIRBORNE 11
+#define HOP_DELAY  12   /* ticks left before the next hop */
+
+/* PRG2P 0x060BD4CC: one tick of hopping. Lands every 48 ticks; every
+ * second landing near NiGHTS (or every other one) it turns round. */
+static void hopper_hop(struct stage_play *sp, struct obj_node *obj)
+{
+    if (hopper_clamp(sp, obj)) {
+        obj->b.work0[HOP_ONFLOOR] = 2;
+        return;
+    }
+    int8_t delay = (int8_t)(obj->b.work0[HOP_DELAY] - 1);
+    obj->b.work0[HOP_DELAY] = (uint8_t)delay;
+    if (delay < 0) {
+        obj->b.work0[HOP_DELAY] = 0xFF;
+        obj->b.work0[HOP_AIRBORNE] = 1;
+        obj->b.course_pos += obj->b.vx;
+        int32_t top, ground;
+        ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
+        int32_t vy = obj->b.vy + 0x6000;
+        obj->b.anim_index = (vy >= 0) ? 5u : 6u;
+        obj->b.vy = vy;
+        obj->b.y += vy;
+        int32_t rest = ground - (18 << 16);
+        if (rest < obj->b.y) {
+            /* Landed: the next hop, and maybe turn to face NiGHTS. */
+            obj->b.work0[HOP_AIRBORNE] = 0;
+            obj->b.vy = (int32_t)0xFFEE0000;
+            obj->b.y = rest;
+            obj->b.anim_index = 7;
+            obj->b.work0[HOP_DELAY] = 14;
+            const struct obj_node *pl = sp->pl_obj;
+            int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                                  pl->b.course, pl->b.course_pos);
+            int32_t near = 600 << 16;
+            if (pl->b.vx > 0) {
+                if (d <= 0 && d >= -near && obj->b.vx <= 0) {
+                    w0_set16(obj, HOP_LANDS, 1);
+                }
+            } else if (d > 0 && d < near && obj->b.vx > 0) {
+                w0_set16(obj, HOP_LANDS, 1);
+            }
+            w0_set16(obj, HOP_LANDS, (int16_t)(w0_s16(obj, HOP_LANDS) + 1));
+        }
+    }
+    if ((int8_t)obj->b.work0[HOP_MARE] == sp->mare && w0_s16(obj, HOP_LANDS) == 2) {
+        /* PRG2P 0x060BD5FC: turn round. */
+        w0_set16(obj, HOP_LANDS, 0);
+        obj->b.vx = -obj->b.vx;
+        obj->b.draw_flags ^= 0x40u;
+    }
+}
+
+/* PRG2P 0x060BD654: NiGHTS is within ahead (whole units) along the course,
+ * coming toward it, and within dy units of its height. */
+static int hopper_sees_player(const struct stage_play *sp, const struct obj_node *obj,
+                              int32_t ahead, int32_t dy)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                          pl->b.course, pl->b.course_pos);
+    ahead <<= 16;
+    if (pl->b.vx > 0) {
+        if (d > 0 || -ahead > d) {
+            return 0;
+        }
+    } else if (d <= 0 || ahead <= d) {
+        return 0;
+    }
+    if (obj->b.y > pl->b.y) {
+        return pl->b.y >= obj->b.y - dy;
+    }
+    return obj->b.y + dy > pl->b.y;
+}
+
+/* PRG2P 0x060BD60E: hop toward NiGHTS. */
+static void hopper_face_player(struct stage_play *sp, struct obj_node *obj)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                          pl->b.course, pl->b.course_pos);
+    int32_t was = obj->b.vx;
+    obj->b.vx = (d > 0) ? -0x00036000 : 0x00036000;
+    if ((d > 0) != (was > 0)) {
+        obj->b.draw_flags ^= 0x40u;
+    }
+}
+
+static void hopper_knocked_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    /* 0x0603C79C: tumbles away after a dash and lands stunned. It never
+     * touches NiGHTS again; not ported. */
+    (void)sys;
+    (void)obj;
+    (void)user;
+}
+
+static void hopper_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int8_t mare = (int8_t)obj->b.work0[HOP_MARE];
+    if (sp->mare != mare) {
+        if (sp->mare > mare) {
+            obj_free(sys, obj);   /* and its drawing slot (0x06035FE4) */
+        }
+        return;
+    }
+    /* The spawner only ever marks a slot -1, so this never fires. */
+    if (obj->spawn_slot != 0u && sp->spawn.slots[obj->spawn_slot - 1u].state == -128) {
+        sp->spawn.slots[obj->spawn_slot - 1u].state = 1;
+        obj_free(sys, obj);
+        return;
+    }
+    const struct obj_node *pl = sp->pl_obj;
+    if (sq_hi(obj->b.x - pl->b.x) >= 0x10000 ||
+        sq_hi(obj->b.x - pl->b.x) + sq_hi(obj->b.z - pl->b.z) >= 0x10000) {
+        return;   /* NiGHTS is over 256 units away */
+    }
+    if (sp->gs.freeze != 0) {
+        goto draw;
+    }
+    if (sp->hopper_calm != 1u) {
+        if (stage_paraloop_hit(sp, obj, 20) >= 0) {
+            /* Caught in a paraloop (state -34, 0x0603C4C4): not ported. */
+            goto draw;
+        }
+        if (obj->b.draw_flags & 4u) {
+            /* Dashed into (0x0603C724): flies off at 3/4 of the push. */
+            obj->b.gouraud = 0x1B02;
+            obj->b.work0[HOP_STATE] = 0xFF;
+            obj->b.anim_index = 0;
+            obj->b.anim_timer = 0;
+            obj->b.draw_flags &= 0xB9u;
+            obj->b.vx = (obj->b.vx >> 1) + (obj->b.vx >> 2);
+            obj->b.vy = (obj->b.vy >> 1) + (obj->b.vy >> 2);
+            obj->b.work0[12] = (uint8_t)((uint32_t)obj->b.vx >> 24);
+            obj->b.work0[11] = 60;
+            obj->b.work64 = 0x060BA6B8;   /* its sprite scripts */
+            obj->b.work68 = 0x060BA68C;
+            /* Also scores 200 (func_0601A27C) and plays a sound. */
+            obj->handler = hopper_knocked_handler;
+            obj->handler_id = 0x0603C79Cu;
+            return;
+        }
+        if (obj->b.draw_flags & 2u) {
+            obj->b.work0[HOP_STATE] = 0xFE;   /* held by NiGHTS */
+            goto offer;
+        }
+    }
+    if ((int8_t)obj->b.work0[HOP_STATE] < 0) {
+        obj->b.work0[HOP_STATE] = 0;
+        obj->b.anim_timer = 0;
+        obj->b.anim_index = 0;
+        w0_set16(obj, HOP_LANDS, 0);
+    }
+    /* spr_anim_step (0x0601EF98) on the state's sprite script: drawing. */
+    switch ((int8_t)obj->b.work0[HOP_STATE]) {
+    case 0:
+        hopper_hop(sp, obj);
+        if (hopper_sees_player(sp, obj, 300, 9 << 16) &&
+            ((uint32_t)pl->b.work64 >> 24) == 0u && sp->hopper_calm != 1u) {
+            obj->b.work0[HOP_STATE] = 1;
+            obj->b.anim_timer = 0;
+            obj->b.anim_index = 0;
+            w0_set16(obj, HOP_LANDS, 0);
+        }
+        break;
+    case 1:
+        if (((uint32_t)pl->b.work64 >> 24) != 0u || sp->hopper_calm == 1u ||
+            sp->pl.mode == PLAYER_MODE_HOLD || sp->pl.mode == 20u /* func_06022D38 */) {
+            obj->b.work0[HOP_STATE] = 0;
+        } else {
+            obj->b.work0[HOP_THROWN] = 1;
+            obj->b.work0[HOP_TIMER] = 90;
+            obj->b.work0[HOP_STATE] = 2;
+            hopper_face_player(sp, obj);
+        }
+        obj->b.anim_timer = 0;
+        obj->b.anim_index = 0;
+        w0_set16(obj, HOP_LANDS, 0);
+        break;
+    default:
+        /* 2: throwing snowballs (PRG2P 0x060BD414, the snowball 0x060BD766
+         * and NiGHTS stuck in one, 0x060BD924): not ported. */
+        break;
+    }
+offer:
+    touch_add(&sp->touch, obj, 40, 0x100u);
+draw:
+    if (sp->gs.draw_pass != 0u) {
+        path_place_obj(&sp->path, obj);
+    }
+}
+
+/* PRG2P 0x060BD020: the hopping snowman's init. */
+static void hopper_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    sp->hopper_calm = 0;
+    obj->b.gfx = 0x060B8510u;
+    obj->b.rot_x = 0x0100;
+    obj->b.work0[HOP_STATE] = 0;
+    obj->b.anim_timer = 0;
+    obj->b.anim_index = 0;
+    obj->b.work0[HOP_MARE] = (uint8_t)((uint32_t)(int32_t)obj->b.rot_z >> 12);
+    obj->b.vy = (int32_t)0xFFEE0000;
+    obj->b.vx = -0x00024000;
+    w0_set16(obj, HOP_LANDS, 0);
+    obj->b.work0[HOP_AIRBORNE] = 0;
+    obj->b.work0[HOP_THROWN] = 0;
+    obj->b.work0[HOP_TIMER] = 0;
+    obj->b.work0[HOP_DELAY] = 4;
+    obj->b.vz = 0;
+    /* 0x0603CE70: a drawing slot for its shading. */
+    obj->handler = hopper_handler;
+    obj->handler_id = 0x060BD0A0u;
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -1292,6 +1572,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0528u) {
         obj->handler = geyser_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 2 && obj->handler_id == 0x060BD020u) {
+        obj->handler = hopper_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -1839,6 +2123,7 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->pw.dash_stock = &sp->dash_stock;
     sp->pw.push_vx = &sp->push_vx;
     sp->pw.push_vy = &sp->push_vy;
+    sp->pw.touch = &sp->touch;
     sp->cw.ground = &sp->ground;
     sp->cw.nights = f->nights;
     sp->cw.nights_size = f->nights_size;
