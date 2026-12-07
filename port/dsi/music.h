@@ -20,19 +20,19 @@
 bool music_play(const char *stem);
 void music_stop(void);
 
-/* Once a frame: renders what the channels will play before the next one comes,
- * and a frame or more beyond. A frame that takes longer than the music is
- * rendered ahead (twice the longest of the last four frames, from a thirtieth
- * to an eighth of a second) is heard as a skip: stop the music before loading a
- * stage. While it plays, the game's sound effects (port/common/sfx.h) join it,
- * heard that far ahead of now. */
+/* Once a frame: the stats below. The music is rendered by a thread of its own,
+ * 24 to 32 ms ahead of the channels, however long the main loop's frames take;
+ * the game's sound effects (port/common/sfx.h) join it and are heard that much
+ * after they are asked for. Stop the music before loading a stage (the thread
+ * would wait on the card's reads). */
 void music_frame(void);
 
 struct music_stats {
-    unsigned render_us;     /* the last music_frame */
-    unsigned frames;        /* audio frames it rendered */
-    unsigned skips;         /* times the channels caught up with the rendering */
-    unsigned ahead;         /* frames it now keeps rendered ahead: how late an effect is heard */
+    unsigned render_us;     /* rendering since the last music_frame */
+    unsigned frames;        /* audio frames rendered since then */
+    unsigned skips;         /* times the channels caught up with the rendering, since the song started */
+    unsigned ahead;         /* frames rendered ahead of the channels now: how late an effect is heard */
+    unsigned render_total_us;   /* rendering since the song started */
     unsigned events_us;     /* time the voices' events have taken since the song started */
     unsigned events;        /* and how many */
     struct snd_hw_stats voices;

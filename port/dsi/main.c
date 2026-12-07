@@ -237,13 +237,11 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name)
     landview_pace_reset();
     struct music_stats ms0, ms1;
     music_get_stats(&ms0);
-    uint64_t t0 = plat_time_us(), worst = 0, music_us = 0;
+    uint64_t t0 = plat_time_us(), worst = 0;
     for (unsigned i = 0; i < FRAMES; i++) {
         uint64_t a = plat_time_us();
         plat_frame_end();
-        uint64_t b = plat_time_us();
-        music_frame();
-        music_us += plat_time_us() - b;
+        music_frame();          /* the music renders on a thread of its own: its time is in its stats */
         landview_frame(0, 0, NULL);
         uint64_t loop = plat_time_us() - a;
         if (loop > worst)
@@ -258,7 +256,7 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name)
     landview_pace_times(&t_ms, &r_ms, &d_ms, &s_ms);
     plat_log("%s@%u: %u t/s %u pic/s worst %ums\n ticks %u terr %u draw %u sky %u\n music %u skips %u\n",
              name, from_tick, ticks * 1000 / ms, frames * 1000 / ms, (unsigned)(worst / 1000),
-             t_ms, r_ms, d_ms, s_ms, (unsigned)(music_us / 1000), ms1.skips - ms0.skips);
+             t_ms, r_ms, d_ms, s_ms, (ms1.render_total_us - ms0.render_total_us) / 1000, ms1.skips - ms0.skips);
     return ticks * 1000u >= ms * 57u;       /* within 5% of 60 a second */
 }
 

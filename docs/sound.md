@@ -476,17 +476,21 @@ each song's first 8 s, with and without the effects, and `tools/snd_render.py <s
 `port/dsi/music.c` plays the renderer's output through two of the DS's 16 sound channels, hard
 left and hard right, at half level, each looping over a buffer of 16384 frames at the mixer's
 own rate, 32728 Hz, at which a channel is played sample for sample, and the ordinary voices on
-the other 14 ([the hybrid](#hardware-voices-the-dsis-hybrid)). Once a frame `music_frame` renders ahead of the
-channels: twice the longest of the last four frames, from a thirtieth to an eighth of a second.
-The hardware doesn't say where they are, but they run off the clock the system tick does, 16
-ticks to a frame, so it counts. A frame longer than what is rendered ahead is heard as a skip;
-the landscape viewer, which plays its stage's song, stops the music while it loads another
-stage.
+the other 14 ([the hybrid](#hardware-voices-the-dsis-hybrid)). The hardware doesn't say where
+they are, but they run off the clock the system tick does, 16 ticks to a frame, so it counts.
 
-While a song plays, `sfx_play` and `sfx_stop` go to the same renderer (`snd_effect_start`), so
-an effect is heard once what is rendered ahead has played: 33 ms in the boot check's frames,
-more in slower ones (its hardware voices' events are timed to the same frames). The Saturn's
-is about a frame.
+A thread of its own, above the main loop's, renders: a thousand times a second it looks, and
+when less than 24 ms is rendered ahead of the channels it renders up to 32 ms ahead. So a long
+frame of the main loop (the boot check's busiest are 70 ms) can't run the channels into what
+they played half a second before, which is heard as a skip; when rendering was the main loop's,
+once a frame, it did at Forest's tick 1500. The landscape viewer, which plays its stage's song,
+stops the music while it loads another stage.
+
+`sfx_play` and `sfx_stop` come from the game on the main loop; they queue the effect for the
+thread, which hands it to the renderer before it renders next, so the renderer is the thread's
+alone. An effect is heard once what is rendered ahead has played: 24 to 33 ms after the game
+asks for it (its hardware voices' events are timed to the same frames). The Saturn's is about
+a frame.
 
 ## Hardware voices: the DSi's hybrid
 

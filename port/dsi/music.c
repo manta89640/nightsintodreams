@@ -7,29 +7,30 @@
 #include "music.h"
 #include "platform/platform.h"
 
-/* Two channels, hard left and hard right, loop over a buffer each. The ARM9
- * keeps rendering ahead of where they play. Nothing tells it where that is,
- * but they run off the clock the system tick does, a whole number of ticks to
- * a frame, so it counts.
+/* Two channels, hard left and hard right, loop over a buffer each. Nothing
+ * tells the ARM9 where they are playing, but they run off the clock the system
+ * tick does, a whole number of ticks to a frame, so it counts.
  * The renderer hands its ordinary voices to the other 14 channels (snd_hw.h):
  * what it renders is FM, the effect and what it can't hand on, at half level as
- * the voices are. A thread plays the voices' events when the two channels'
- * playing reaches their time, a thousand times a second, through calico's sound
- * driver on the ARM7.
- * The game's sound effects go into the same renderer as it asks for them, so
- * they are heard once what is rendered ahead has played: it renders twice the
- * longest of the last few frames ahead, from a thirtieth of a second to an
- * eighth. */
+ * the voices are.
+ * A thread of its own, above the main loop's, does all of it a thousand times a
+ * second: it takes the game's sound effects, renders whenever less than LOW is
+ * left ahead of the channels, up to HIGH, and plays the voices' events (through
+ * calico's sound driver on the ARM7) when the channels reach their frames. A
+ * long frame of the main loop can't starve it; an effect is heard LOW to HIGH
+ * after the game asks for it. The renderer is the thread's alone: the main loop
+ * only queues the effects for it. */
 #define RING        16384       /* frames in each channel's buffer: half a second at the mixer's rate */
-#define AHEAD_MIN   (MUSIC_RATE / 30)   /* frames kept rendered ahead of the channels */
-#define AHEAD_MAX   (MUSIC_RATE / 8)
+#define LOW         (MUSIC_RATE * 24 / 1000)    /* frames ahead of the channels below which it renders */
+#define HIGH        (MUSIC_RATE * 32 / 1000)    /* and how far ahead it renders then */
 #define CHUNK       512
 #define TICKS       (MUSIC_TIMER * 2 / 64)      /* system ticks, of 64 system clocks, to a frame */
 #define CHANNEL     4           /* and the next: plain PCM channels, not the capture or PSG ones */
 #define BOTH        (3u << CHANNEL)
 #define VOICES      (0xFFFFu & ~BOTH)
 #define HALF        1024        /* the channels' volume of the renderer's output: half, as the voices */
-#define EVENTS_HZ   1000        /* how often the voices' events are looked at */
+#define PLAYER_HZ   1000        /* how often the thread looks */
+#define COMMANDS    32          /* effects the main loop can have waiting for the thread */
 
 _Static_assert(SOUND_CLOCK / MUSIC_TIMER == MUSIC_RATE && MUSIC_TIMER % 32 == 0 && TICK_FREQ == SYSTEM_CLOCK / 64,
                "the channels' rate");
@@ -37,16 +38,23 @@ _Static_assert(SOUND_CLOCK / MUSIC_TIMER == MUSIC_RATE && MUSIC_TIMER % 32 == 0 
 static int16_t ring[2][RING] ALIGN(32);     /* the ARM7 reads these: whole cache lines */
 static struct snd_stage stage;
 static struct snd_fast fast;
+static struct snd_hw hw;
 static bool playing;
 static u64 started;             /* the tick the channels started on */
 static u32 rendered;            /* frames since then */
-static u32 last_played, longest[4];     /* where the channels were last frame; the last frames' lengths */
 static struct music_stats stats;
-static struct snd_hw hw;
+
 static Thread player;
-static u8 player_stack[1024] ALIGN(8);
+static u8 player_stack[8192] ALIGN(8);
 static volatile bool player_on;
-static volatile u32 player_us, player_events;
+static volatile u32 render_total_us, events_total_us, events_total, skips_total, frames_total;
+static u32 render_seen, frames_seen;    /* the totals at the main loop's last look */
+
+/* The game's effects, from the main loop to the thread: one writer, one reader. */
+static struct {
+    uint8_t op, ctl, bank, song;
+} command[COMMANDS];
+static volatile u32 command_head, command_tail;
 
 static const uint8_t voice_channels[] = { 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 _Static_assert(CHANNEL == 4, "the voices' channels are the others");
@@ -74,55 +82,6 @@ static void play_event(const struct snd_hw_event *e)
     }
 }
 
-/* The voices' events, each as the channels' playing reaches its frame. */
-static int play_events(void *arg)
-{
-    (void)arg;
-    TickTask timer;
-    threadTimerStart(&timer, EVENTS_HZ);
-    while (player_on) {
-        threadTimerWait(&timer);
-        u32 t0 = cpuGetTiming();        /* not plat_time_us: its running total is the main thread's */
-        u32 now = (u32)((tickGetCount() - started) / TICKS);
-        struct snd_hw_event e;
-        while (snd_hw_next(&hw, now, &e)) {
-            play_event(&e);
-            player_events++;
-        }
-        player_us += (u32)((u64)(cpuGetTiming() - t0) * 1000000 / BUS_CLOCK);
-    }
-    tickTaskStop(&timer);
-    return 0;
-}
-
-static void effect_play(void *user, unsigned ctl, unsigned bank, unsigned song)
-{
-    (void)user;
-    snd_effect_start(&fast.song, ctl, bank, song);
-}
-
-static void effect_stop(void *user, unsigned ctl)
-{
-    (void)user;
-    snd_effect_stop(&fast.song, ctl);
-}
-
-static const struct sfx_sink effects = { effect_play, effect_stop, NULL };
-
-/* Frames to keep rendered ahead, from how long the last few frames took. */
-static u32 ahead(u32 played)
-{
-    u32 most = played - last_played;
-    last_played = played;
-    memmove(longest + 1, longest, sizeof longest - sizeof longest[0]);
-    longest[0] = most;
-    for (unsigned i = 1; i < 4; i++)
-        if (longest[i] > most)
-            most = longest[i];
-    most *= 2;
-    return most < AHEAD_MIN ? AHEAD_MIN : most > AHEAD_MAX ? AHEAD_MAX : most;
-}
-
 /* Renders up to the frame numbered `until` into the rings. */
 static void render(u32 until)
 {
@@ -142,9 +101,91 @@ static void render(u32 until)
         DC_FlushRange(&ring[0][at], n * sizeof ring[0][0]);
         DC_FlushRange(&ring[1][at], n * sizeof ring[0][0]);
         rendered += n;
-        stats.frames += n;
+        frames_total += n;
     }
 }
+
+static u32 playing_frame(void)
+{
+    return (u32)((tickGetCount() - started) / TICKS);
+}
+
+static u32 us_since(u32 t0)    /* not plat_time_us: its running total is the main thread's */
+{
+    return (u32)((u64)(cpuGetTiming() - t0) * 1000000 / BUS_CLOCK);
+}
+
+static int player_main(void *arg)
+{
+    (void)arg;
+    TickTask timer;
+    threadTimerStart(&timer, PLAYER_HZ);
+    while (player_on) {
+        threadTimerWait(&timer);
+        u32 t0 = cpuGetTiming(), played = playing_frame();
+        if ((s32)(played - rendered) > 0) {
+            /* the channels have run into what they played half a second ago: go on from where they are */
+            u32 skipped = played - rendered;
+            skips_total++;
+            while (skipped) {
+                static int16_t lost[CHUNK * 2];
+                u32 n = skipped < CHUNK ? skipped : CHUNK;
+                snd_fast_render(&fast, lost, n);
+                skipped -= n;
+            }
+            rendered = played;
+        }
+        for (; command_tail != command_head; command_tail++) {
+            __sync_synchronize();
+            const typeof(command[0]) *c = &command[command_tail % COMMANDS];
+            if (c->op)
+                snd_effect_start(&fast.song, c->ctl, c->bank, c->song);
+            else
+                snd_effect_stop(&fast.song, c->ctl);
+        }
+        if (rendered - played < LOW)
+            render(played + HIGH);
+        render_total_us += us_since(t0);
+
+        t0 = cpuGetTiming();
+        played = playing_frame();
+        struct snd_hw_event e;
+        while (snd_hw_next(&hw, played, &e)) {
+            play_event(&e);
+            events_total++;
+        }
+        events_total_us += us_since(t0);
+    }
+    tickTaskStop(&timer);
+    return 0;
+}
+
+static void queue_command(unsigned op, unsigned ctl, unsigned bank, unsigned song)
+{
+    u32 head = command_head;
+    if (head - command_tail >= COMMANDS)
+        return;                 /* the thread is 32 effects behind: this one is lost */
+    command[head % COMMANDS].op = (uint8_t)op;
+    command[head % COMMANDS].ctl = (uint8_t)ctl;
+    command[head % COMMANDS].bank = (uint8_t)bank;
+    command[head % COMMANDS].song = (uint8_t)song;
+    __sync_synchronize();
+    command_head = head + 1;
+}
+
+static void effect_play(void *user, unsigned ctl, unsigned bank, unsigned song)
+{
+    (void)user;
+    queue_command(1, ctl, bank, song);
+}
+
+static void effect_stop(void *user, unsigned ctl)
+{
+    (void)user;
+    queue_command(0, ctl, 0, 0);
+}
+
+static const struct sfx_sink effects = { effect_play, effect_stop, NULL };
 
 void music_stop(void)
 {
@@ -181,9 +222,11 @@ bool music_play(const char *stem)
     fast.fm_half = true;
     snd_fast_effect_half(&fast);
     memset(&stats, 0, sizeof stats);
-    memset(longest, 0, sizeof longest);
-    rendered = last_played = 0;
-    render(AHEAD_MAX);
+    rendered = 0;
+    render_total_us = events_total_us = events_total = skips_total = frames_total = 0;
+    render_seen = frames_seen = 0;
+    command_head = command_tail = 0;
+    render(HIGH);
     for (unsigned side = 0; side < 2; side++)
         soundPreparePcm(CHANNEL + side, HALF, side ? 127 : 0, MUSIC_TIMER, SoundMode_Repeat, SoundFmt_Pcm16, ring[side], 0,
                         sizeof ring[0] / 4);
@@ -191,8 +234,7 @@ bool music_play(const char *stem)
     started = tickGetCount();
     playing = true;
     player_on = true;
-    player_us = player_events = 0;
-    threadPrepare(&player, play_events, NULL, &player_stack[sizeof player_stack], MAIN_THREAD_PRIO - 8);
+    threadPrepare(&player, player_main, NULL, &player_stack[sizeof player_stack], MAIN_THREAD_PRIO - 8);
     threadStart(&player);
     sfx_route(&effects);
     return true;
@@ -202,31 +244,21 @@ void music_frame(void)
 {
     if (!playing)
         return;
-    uint64_t t0 = plat_time_us();
-    u32 played = (u32)((tickGetCount() - started) / TICKS);
-    stats.frames = 0;
-    if ((s32)(played - rendered) > 0) {
-        /* the channels have run into what they played half a second ago: go on from where they are */
-        u32 skipped = played - rendered;
-        stats.skips++;
-        while (skipped) {
-            static int16_t lost[CHUNK * 2];
-            u32 n = skipped < CHUNK ? skipped : CHUNK;
-            snd_fast_render(&fast, lost, n);
-            skipped -= n;
-        }
-        rendered = played;
-    }
-    stats.ahead = ahead(played);
-    render(played + stats.ahead);
-    stats.render_us = (unsigned)(plat_time_us() - t0);
+    u32 render_us = render_total_us, frames = frames_total;
+    stats.render_us = render_us - render_seen;
+    stats.frames = frames - frames_seen;
+    render_seen = render_us;
+    frames_seen = frames;
+    stats.skips = skips_total;
+    stats.ahead = rendered - playing_frame();
 }
 
 void music_get_stats(struct music_stats *st)
 {
     *st = stats;
-    st->events_us = player_us;
-    st->events = player_events;
+    st->render_total_us = render_total_us;
+    st->events_us = events_total_us;
+    st->events = events_total;
     st->voices = hw.stats;
 }
 
