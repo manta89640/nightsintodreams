@@ -379,7 +379,7 @@ static void mix_tail(struct snd_fast *f, unsigned n, unsigned frames)
  * frame, the sample nearest, and a straight line between, which keeps what the
  * effect is sent below a quarter of the output rate (it echoes the voice a
  * little duller). */
-#define SEND_EVERY 4
+#define SEND_EVERY 8
 #define HW_SEND_LEAST (FADED * 2)       /* 42 dB below full */
 static int32_t send_bus[SND_FAST_FRAMES / SEND_EVERY + 2][2] SND_FAST_WORK;
 

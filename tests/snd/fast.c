@@ -24,6 +24,7 @@
  *
  * --fm-half, --effect-half: the fast renderer (and the hybrid) work FM out at
  * half rate, run the effect at half the output rate.
+ * --only-hybrid: the hybrid's lines and nothing else.
  * --hw N [--hw-nosend]: also the hybrid the DSi plays: the fast renderer at the DS mixer's rate
  * handing its ordinary voices to N hardware channels (snd_hw.h), whose events are
  * played here as the DS's channels play them (no interpolation, a channel's
@@ -71,6 +72,7 @@ static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
 static unsigned ncmd;
 static bool fm_half;           /* --fm-half */
 static bool effect_half;       /* --effect-half */
+static bool only_hybrid;       /* --only-hybrid */
 
 /* The commands due by `sample`, which is the end of a sequencer period; from *next on. */
 static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
@@ -447,6 +449,10 @@ int main(int argc, char **argv)
     }
     playlist[n] = 0xFF;
     for (int i = 7; i < argc; i++) {
+        if (!strcmp(argv[i], "--only-hybrid")) {
+            only_hybrid = true;
+            continue;
+        }
         if (!strcmp(argv[i], "--effect-half")) {
             effect_half = true;
             continue;
@@ -482,7 +488,8 @@ int main(int argc, char **argv)
     snd_fast_words(snd, snd_size, words);
 
     unsigned frames = (unsigned)(seconds * SND_RATE), fast_frames = (unsigned)(seconds * rate);
-    compare_state(frames, rate);
+    if (!only_hybrid)
+        compare_state(frames, rate);
 
     /* channels with notes: those whose slots the exact player used */
     unsigned used = 0;
@@ -497,19 +504,22 @@ int main(int argc, char **argv)
     }
 
     int16_t *wet = render_exact(frames, 0, false), *dry = render_exact(frames, 0, true);
-    int16_t *wet44 = render_fast(frames, SND_RATE, 0, false), *dry44 = render_fast(frames, SND_RATE, 0, true);
-    int16_t *wet_fast = render_fast(fast_frames, rate, 0, false), *dry_fast = render_fast(fast_frames, rate, 0, true);
-    printf("echo %d input %u taps %u %u; tone %d input %u\n", fast.echo.on, fast.echo.input, fast.echo.tap[0],
-           fast.echo.tap[1], fast.tone.on, fast.tone.input);
-    printf("at44 mix %.1f\nat44 dry %.1f\n", above_difference(wet, wet44, frames), above_difference(dry, dry44, frames));
-    levels("level mix", wet, SND_RATE, wet_fast, rate, seconds);
-    levels("level dry", dry, SND_RATE, dry_fast, rate, seconds);
-    printf("effect %.2f %.2f\n", db(power(wet, frames) / power(dry, frames)),
-           db(power(wet_fast, fast_frames) / power(dry_fast, fast_frames)));
+    int16_t *wet_fast = render_fast(fast_frames, rate, 0, false);
+    if (!only_hybrid) {
+        int16_t *wet44 = render_fast(frames, SND_RATE, 0, false), *dry44 = render_fast(frames, SND_RATE, 0, true);
+        int16_t *dry_fast = render_fast(fast_frames, rate, 0, true);
+        printf("echo %d input %u taps %u %u; tone %d input %u\n", fast.echo.on, fast.echo.input, fast.echo.tap[0],
+               fast.echo.tap[1], fast.tone.on, fast.tone.input);
+        printf("at44 mix %.1f\nat44 dry %.1f\n", above_difference(wet, wet44, frames), above_difference(dry, dry44, frames));
+        levels("level mix", wet, SND_RATE, wet_fast, rate, seconds);
+        levels("level dry", dry, SND_RATE, dry_fast, rate, seconds);
+        printf("effect %.2f %.2f\n", db(power(wet, frames) / power(dry, frames)),
+               db(power(wet_fast, fast_frames) / power(dry_fast, fast_frames)));
 
-    compare_bands("bands mix", wet, frames, wet_fast, fast_frames, rate);
+        compare_bands("bands mix", wet, frames, wet_fast, fast_frames, rate);
 
-    compare_below_8k("below8k mix", wet, frames, wet_fast, fast_frames, rate);
+        compare_below_8k("below8k mix", wet, frames, wet_fast, fast_frames, rate);
+    }
 
     if (hw_channels) {
         unsigned hframes = (unsigned)(seconds * DS_MIXER_RATE);
@@ -540,6 +550,8 @@ int main(int argc, char **argv)
         free(hdry);
     }
 
+    if (only_hybrid)
+        return 0;
     if (ncmd) {
         unsigned only = 1u << 16;
         int16_t *a = render_exact(frames, only, true), *b = render_fast(frames, SND_RATE, only, true);
