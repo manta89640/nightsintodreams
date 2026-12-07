@@ -771,13 +771,16 @@ static int solid_shape_test(const uint8_t *shape, int32_t scale,
 }
 
 /* func_06017A98 / func_060179B4 / func_06017984: collide player against a
- * solid model's shape list. Returns -1 (none), 0 (wall), or 1 (top). */
+ * solid model's shape list. Returns -1 (none), 0 (wall), or 1 (top), and
+ * optionally writes the last matched face bitmask (r14 / GBR+102) to out_hit. */
 static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                          uint32_t tbl_addr, int32_t scale,
                          int32_t ox, int32_t oy, int32_t oz,
-                         int32_t flags_mask, int16_t rot_y, int16_t rot_z)
+                         int32_t flags_mask, int16_t rot_y, int16_t rot_z,
+                         int *out_hit)
 {
     int16_t res = -1;
+    int hit_out = 0;
     const uint8_t *tbl = stage_mem(sp, tbl_addr, 4u);
     if (!tbl) {
         return -1;
@@ -825,6 +828,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 pl->b.draw_flags |= 8u;
                 sp->pl.heading = 0;
                 res = 1;
+                hit_out = hit;
             } else {
                 sp->trail[head_idx].x = out_pos[0];
                 sp->trail[head_idx].y = out_pos[1];
@@ -843,6 +847,7 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
                 pl->b.course = obj->b.course;
                 if (res <= 0) {
                     res = 0;
+                    hit_out = hit;
                 }
             }
         }
@@ -861,6 +866,9 @@ static int solid_collide(struct stage_play *sp, struct obj_node *obj,
     if (res >= 0 && sp->pl_obj->b.work0[6] == 0) {
         if (sp->pl.inertia >= (4 << 16)) sp->pl.inertia = 4 << 16;
         if (sp->pl.thrust >= (4 << 16)) sp->pl.thrust = 4 << 16;
+    }
+    if (out_hit) {
+        *out_hit = hit_out;
     }
     return res;
 }
@@ -933,7 +941,7 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     if (pl->b.work0[6] != 0) {
         if (sp->dualized < 0) {
             int hit = solid_collide(sp, obj, 0x0603D920u, 0x00010000,
-                                    px, py, pz, 4, pal_ry, obj->b.rot_z);
+                                    px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
             if (hit == 0) {
                 /* Bounce child back from locked Palace (0x0603DB1C). */
                 sp->pl.anim.motion_req = 0x00AE;
@@ -954,11 +962,11 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             }
         } else {
             solid_collide(sp, obj, 0x0603D930u, 0x00010000,
-                          px, py, pz, 4, pal_ry, obj->b.rot_z);
+                          px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
         }
     } else {
         solid_collide(sp, obj, 0x0603D94Cu, 0x00010000,
-                      px, py, pz, 4, pal_ry, obj->b.rot_z);
+                      px, py, pz, 4, pal_ry, obj->b.rot_z, NULL);
     }
 
     if (sp->nights && sp->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
@@ -1084,7 +1092,7 @@ static void static_solid_handler(struct obj_sys *sys, struct obj_node *obj, void
             }
             solid_collide(sp, obj, tbl_addr + 4u, scale,
                           obj->b.x, obj->b.y, obj->b.z,
-                          flags_mask, ry, obj->b.rot_z);
+                          flags_mask, ry, obj->b.rot_z, NULL);
         }
     }
     /* func_0603CF94: on draw passes, step any per-axis rotation in work0[0]. */
@@ -2170,6 +2178,228 @@ static void launcher_init_handler(struct obj_sys *sys, struct obj_node *obj, voi
     obj->handler_id = 0x060B0C7Cu;
 }
 
+/* func_06043DB2: bounce NiGHTS off a solid model's face (called with r0/r14
+ * from solid_collide). */
+static void nights_solid_bounce(struct stage_play *sp, struct obj_node *obj,
+                                int r, int hit)
+{
+    struct obj_node *pl = sp->pl_obj;
+    if (r < 0) {
+        obj->b.vx = pl->b.course_pos;
+        obj->b.vy = pl->b.y;
+        return;
+    }
+    int16_t ang;
+    if (hit & 6) {
+        if ((hit & 2) == 0 && (uint16_t)(pl->b.rot_z + 0x4000) <= 0x8000u) {
+            /* 0x06043DEA: ceiling/floor glance, restore previous pos only. */
+            pl->b.y = obj->b.vy;
+            pl->b.course_pos = obj->b.vx;
+            return;
+        }
+        ang = (int16_t)(-w0_s16(pl, 4) + 0x8000);
+    } else {
+        ang = (int16_t)(-w0_s16(pl, 4));
+    }
+    w0_set16(pl, 4, ang);
+    pl->b.rot_z = ang;
+    sp->pl.inertia_ang = ang;
+    sp->pl.pitch_ang = ang;
+    pl->b.y = obj->b.vy;
+    pl->b.course_pos = obj->b.vx;
+}
+
+/* 0x06043E0C / func_06043E24: scaled static solid platform (shape table in
+ * obj+8, scale in obj+4 << 8). */
+static void solid_scaled_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    uint32_t tbl_addr = (uint32_t)rd_w0_i32(obj, 8);
+    int32_t scale = (int32_t)w0_s16(obj, 4) << 8;
+    if (sp->pl_obj->b.work0[6] != 0u) {
+        solid_collide(sp, obj, tbl_addr, scale,
+                      obj->b.x, obj->b.y, obj->b.z,
+                      4, obj->b.rot_y, obj->b.rot_z, NULL);
+    } else if (obj->b.rot_x != 0) {
+        int hit = 0;
+        int r = solid_collide(sp, obj, tbl_addr, scale,
+                              obj->b.x, obj->b.y, obj->b.z,
+                              4, obj->b.rot_y, obj->b.rot_z, &hit);
+        nights_solid_bounce(sp, obj, r, hit);
+    }
+}
+
+/* PRG5P 0x060BDFA0 / 0x060BDFE8: Rubber's solid cannon/mouth prop.
+ * For the child it is a static solid (scale 0x1A000, shape 0x060BE384);
+ * NiGHTS capture state (0x060BE1E8) not ported. */
+static void rubber_cannon_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    int16_t ry = (int16_t)(obj->b.rot_y + w0_s16(obj, 2));
+    if (sp->pl_obj->b.work0[6] != 0u) {
+        solid_collide(sp, obj, 0x060BE384u, 0x0001A000,
+                      obj->b.x, obj->b.y, obj->b.z, 4, ry, 0, NULL);
+    } else {
+        int hit = 0;
+        int r = solid_collide(sp, obj, 0x060BE384u, 0x0001A000,
+                              obj->b.x, obj->b.y, obj->b.z, 4, ry, 0, &hit);
+        nights_solid_bounce(sp, obj, r, hit);
+    }
+}
+
+static void rubber_cannon_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    w0_set16(obj, 2, 0x4000);
+    obj->b.rot_x = (int16_t)0xF000;
+    obj->b.rot_z = (int16_t)0xD000;
+    obj->handler = rubber_cannon_handler;
+    obj->handler_id = 0x060BDFE8u;
+}
+
+/* PRG5P 0x060BE86C / 0x060BE888 / 0x060BE8A4 / 0x060BE8C0 / 0x060BE8F6 ->
+ * 0x06043CD4: Rubber scaled solid platforms. */
+static void rubber_solid_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    uint32_t tbl = (obj->handler_id == 0x060BE8F6u) ? 0x060BE914u : 0x060BE8DCu;
+    wr_w0_i32(obj, 8, (int32_t)tbl);
+    obj->handler = solid_scaled_handler;
+    obj->handler_id = 0x06043E0Cu;
+}
+
+/* ---- Rubber (stage 8): spring cushion (PRG5P 0x060BD1E4 / 0x060BD200) ---- */
+static void rubber_spring_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+
+/* PRG5P 0x060BD498: spring morphing back to rest after a bounce. */
+static void rubber_spring_morph_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    int hit = 0;
+    solid_collide(sp, obj, 0x060BD5A8u, 0x00010000,
+                  obj->b.x, obj->b.y, obj->b.z, 4, 0, 0, &hit);
+    /* NiGHTS hitting a morphing spring also calls func_06043DB2 (0x060BD4D8);
+     * not ported yet. */
+    if (sp->gs.draw_pass != 0u) {
+        return;
+    }
+    uint32_t idx = (uint32_t)obj->b.gfx >> 16;
+    int32_t step = (idx < 3u) ? 0x3333 : (idx == 3u ? 0x5555 : 0);
+    obj->b.gfx = (uint32_t)((int32_t)obj->b.gfx + step);
+    if ((int32_t)obj->b.gfx >= 0x00040000) {
+        obj->handler = rubber_spring_handler;
+        obj->handler_id = 0x060BD200u;
+    }
+}
+
+/* PRG5P 0x060BD428: 10-tick hold on top of the spring, then launch. */
+static void rubber_spring_launch_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    uint16_t t = (uint16_t)(w0_s16(obj, 0) - 1);
+    w0_set16(obj, 0, (int16_t)t);
+    if (t != 0u) {
+        rubber_spring_morph_handler(sys, obj, user);
+        return;
+    }
+    sp->pl.flags &= (uint8_t)~PLAYER_MOVE_LOCK;
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u) {
+        /* Child launch (0x060BD446). */
+        sp->pl.action = -127;
+        pl->b.draw_flags &= (uint8_t)~8u;
+        pl->b.vy = (int32_t)0xFFF90000;
+        sp->pl.thrust += 0x00030000;
+        sp->pl.anim.motion_req = 0x0081;
+        sp->pl.dash = 0;
+        sp->pl.jump_kind = 4;
+    } else {
+        /* NiGHTS launch (0x060BD402 / 0x060BD480). */
+        int16_t rz = obj->b.rot_z;
+        pl->b.rot_z = rz;
+        w0_set16(pl, 4, rz);
+        sp->pl.inertia_ang = rz;
+        sp->pl.pitch_ang = rz;
+        pl->b.vx = 0;
+        pl->b.vy = 0;
+        sp->pl.inertia += 0x00090000;
+        obj->handler = rubber_spring_morph_handler;
+        obj->handler_id = 0x060BD498u;
+    }
+    rubber_spring_morph_handler(sys, obj, user);
+}
+
+/* PRG5P 0x060BD200: spring cushion at rest. */
+static void rubber_spring_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    int hit = 0;
+    int r = solid_collide(sp, obj, 0x060BD5A8u, 0x00010000,
+                          obj->b.x, obj->b.y, obj->b.z, 4, 0, 0, &hit);
+    struct obj_node *pl = sp->pl_obj;
+    if (r >= 0) {
+        if (hit & 4) {
+            /* Top face hit (0x060BD32C). */
+            sp->pl.flags |= PLAYER_MOVE_LOCK;
+            w0_set16(obj, 0, 10);
+            obj->handler = rubber_spring_launch_handler;
+            obj->handler_id = 0x060BD428u;
+            sfx_play(3, 3, 8);          /* PRG5P 0x060BD35A */
+            obj->b.gfx = 0;
+            return;
+        }
+        if (r == 1) {
+            if (pl->b.work0[6] == 0u) { /* 0x060BD3B2 */
+                sp->pl.inertia_ang = (int16_t)(sp->pl.inertia_ang + 0x8000);
+                sp->pl.inertia = 0x00080000;
+                obj->handler = rubber_spring_morph_handler;
+                obj->handler_id = 0x060BD498u;
+                sfx_play(3, 3, 8);      /* PRG5P 0x060BD35A */
+                obj->b.gfx = 0;
+            }
+            return;
+        }
+        if (pl->b.work0[6] == 0u) {     /* side hit by NiGHTS, 0x060BD2E2 */
+            obj->handler = rubber_spring_morph_handler;
+            obj->handler_id = 0x060BD498u;
+            w0_set16(pl, 4, (int16_t)(-w0_s16(pl, 4) + 0x8000));
+            pl->b.rot_z = (int16_t)(-pl->b.rot_z + 0x8000);
+            sp->pl.inertia_ang = (int16_t)(-sp->pl.inertia_ang + 0x8000);
+            sp->pl.pitch_ang = (int16_t)(-sp->pl.pitch_ang + 0x8000);
+            pl->b.y = obj->b.vy;
+            pl->b.course_pos = obj->b.vx;
+            sfx_play(3, 3, 8);          /* PRG5P 0x060BD35A */
+            obj->b.gfx = 0;
+        }
+        return;
+    }
+    obj->b.vx = pl->b.course_pos;
+    obj->b.vy = pl->b.y;
+}
+
+/* PRG5P 0x060BD1E4: spring cushion init. */
+static void rubber_spring_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    w0_set16(obj, 0, 0);
+    obj->b.gfx = 0;
+    obj->handler = rubber_spring_handler;
+    obj->handler_id = 0x060BD200u;
+}
+
 /* 0x0604053C: a booster: flying within 40 units of it sends NiGHTS dashing
  * along its rot_z (func_0602441C). */
 static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -2228,6 +2458,21 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (sp->gs.stage == 2 && obj->handler_id == 0x060BD020u) {
         obj->handler = hopper_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 && obj->handler_id == 0x060BD1E4u) {
+        obj->handler = rubber_spring_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 && obj->handler_id == 0x060BDFA0u) {
+        obj->handler = rubber_cannon_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 8 &&
+        (obj->handler_id == 0x060BE86Cu || obj->handler_id == 0x060BE888u ||
+         obj->handler_id == 0x060BE8A4u || obj->handler_id == 0x060BE8C0u ||
+         obj->handler_id == 0x060BE8F6u)) {
+        obj->handler = rubber_solid_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;

@@ -121,7 +121,7 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 | DEMO02 (Snow) | 3600 | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | 1853 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
 | DEMO06 (Ocean) | 3600 | 3600 | (exact to the end) |
-| DEMO08 (Rubber) | 3066 | 3067 | The child lands on a spring object (`PRG5P 0x060BD200`), which puts it on course 9 (`pl+31`) |
+| DEMO08 (Rubber) | 3600 | 3600 | (exact to the end) |
 | DEMO10 (Magnet) | 1709 | 1711 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
@@ -143,8 +143,9 @@ Ideya Palace bringing collected items back (`func_0603D9E8`, `func_0603E6C4`), b
 yellow stars (`func_06042880`, `0x06042B70`),
 Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`), solid models
 (`func_060176FC`), Ocean's geyser (`PRG4P 0x060B0554`) and launchers (`PRG4P 0x060B0C7C`,
-`func_060243A8`), boosters (`0x0604053C`, `func_0602441C`), and Snow's hopping snowman while it hops
-(`PRG2P 0x060BD0A0`). Not ported: most other stage objects (rings, enemies, currents, course
+`func_060243A8`), boosters (`0x0604053C`, `func_0602441C`), Snow's hopping snowman while it hops
+(`PRG2P 0x060BD0A0`), and Rubber's spring cushion (`PRG5P 0x060BD1E4`/`0x060BD200`), cannon prop
+(`PRG5P 0x060BDFA0`/`0x060BDFE8`), and scaled solid platforms (`0x06043E0C`/`func_06043E24`). Not ported: most other stage objects (rings, enemies, currents, course
 triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of

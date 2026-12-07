@@ -1457,16 +1457,15 @@ def replay_one(exe, stage, ticks):
 #  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
 #    0x060B10B8; player mode 16, func_06022988, not ported).
 #  - DEMO06 (Ocean): exact to the end.
-#  - DEMO08 (Rubber) tick 3066: the child lands on a Rubber spring object
-#    (PRG5P 0x060BD200, not ported), which puts it on course 9.
+#  - DEMO08 (Rubber): exact to the end.
 #  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
 #    NiGHTS' body (r13+20).
-EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3066, 10: 1709}
+EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3600, 10: 1709}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
 # Gouraud colours) is exact for: every demo now matches at least as far as its
-# state does (Snow and Ocean to the end).
-EXACT_DRAW_TICKS = {0: 2520, 2: 3600, 4: 1853, 6: 3600, 8: 3067, 10: 1711}
+# state does (Snow, Ocean, and Rubber to the end).
+EXACT_DRAW_TICKS = {0: 2520, 2: 3600, 4: 1853, 6: 3600, 8: 3600, 10: 1711}
 
 
 def test_demo_replay(exe, ticks, jobs):
