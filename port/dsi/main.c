@@ -142,6 +142,9 @@ static bool music_check(void)
 
 /* Frames for a new scene to reach the screen before it is captured. */
 #define SETTLE_FRAMES 3
+/* The demo tick each landscape is captured at: the child is walking, and the
+ * port still matches the game (docs/game.md). */
+#define CAPTURE_TICK 300
 
 static bool self_check(void)
 {
@@ -162,6 +165,7 @@ static bool self_check(void)
         if (!landtex_load(s))
             return false;
         landview_enter();
+        landview_advance(CAPTURE_TICK - SETTLE_FRAMES);
         for (int i = 0; i < SETTLE_FRAMES; i++) {
             landview_frame(0, 0, &st);
             plat_frame_end();
