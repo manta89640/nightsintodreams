@@ -3623,6 +3623,164 @@ static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     }
 }
 
+/* ---- Forest (stage 4): the swaying poles (PRG3P 0x060B0DF0) ----
+ * The pole, on obj_list_stage, has a grip on obj_list_manager that NiGHTS
+ * takes hold of (a TOUCH_RIDE hold), always at its own height. Held, the grip
+ * sways along the course, out from the pole and back, and NiGHTS rides it;
+ * the swing coming back round shakes NiGHTS off. The game keeps pointers to
+ * each other at obj+12 of both; here they are pool indices. The grip's obj+16
+ * (32 bits) is how far it has swayed, obj+32 how fast. */
+
+static struct obj_node *pole_link(struct obj_sys *sys, const struct obj_node *obj)
+{
+    int16_t idx = w0_s16(obj, 12);
+    return (idx >= 0 && idx < OBJ_POOL_COUNT) ? &sys->pool[idx] : NULL;
+}
+
+static int32_t pole_sway(const struct obj_node *grip)
+{
+    return (int32_t)(((uint32_t)(uint16_t)grip->b.work16 << 16) | grip->b.color);
+}
+
+static void pole_set_sway(struct obj_node *grip, int32_t v)
+{
+    grip->b.work16 = (int16_t)((uint32_t)v >> 16);
+    grip->b.color = (uint16_t)v;
+}
+
+/* PRG3P 0x060B12D8: the swing shakes NiGHTS off: input locked until motion
+ * 51, and the held button counts as let go (func_06022988). */
+static void pole_shake_off(struct stage_play *sp, const struct obj_node *grip)
+{
+    if ((grip->b.draw_flags & 0x10u) || !(grip->b.draw_flags & 2u)) {
+        return;
+    }
+    sp->pl.flags |= PLAYER_INPUT_LOCK;
+    sp->pl.motion_wait = 51;
+    sp->pl.dash = 112;
+    sp->pl.held = 0;
+}
+
+/* PRG3P 0x060B10B8: the grip. */
+static void pole_grip_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    struct obj_node *pl = sp->pl_obj;
+    touch_add(&sp->touch, obj, 64, TOUCH_RIDE | TOUCH_GRAB | TOUCH_DASH_GRAB);
+    uint8_t was = obj->b.work0[8];
+    uint8_t f = obj->b.draw_flags;
+    obj->b.work0[8] = f;
+    if (!(f & 0x10u) && (f & 4u)) {
+        /* Dashed through (func_060268F8): NiGHTS keeps the swing's speed. */
+        obj->b.draw_flags = (uint8_t)(f & ~4u);
+        pl->b.vx += obj->b.vx;
+    } else if (!(f & 0x10u) && (f & 2u)) {
+        /* Held: NiGHTS holds on here (r13+24..30), and the first tick the
+         * grip takes NiGHTS' speed. */
+        sp->pl.hold_pos[1] = (int16_t)((uint32_t)obj->b.x >> 16);
+        sp->pl.hold_pos[3] = (int16_t)((uint32_t)obj->b.z >> 16);
+        sp->pl.hold_pos[0] = (int16_t)((uint32_t)obj->b.course_pos >> 16);
+        sp->pl.hold_course = obj->b.course;
+        if (!(was & 2u)) {
+            obj->b.vx = pl->b.vx;
+        }
+    } else {
+        obj->b.draw_flags = (uint8_t)(f & ~4u);
+        obj->b.y = pl->b.y;
+    }
+
+    /* PRG3P 0x060B122C: the sway slows by 0x3000 a tick going out and speeds
+     * up by as much coming back, twice that against its swing; it stops dead
+     * on passing the pole. */
+    int32_t v = obj->b.vx;
+    int32_t d = pole_sway(obj);
+    if (d != v || v != 0) {
+        if (d >= 0) {
+            if (v > 0) {
+                v -= 0x6000;
+                if (v <= 0) {
+                    pole_shake_off(sp, obj);
+                }
+                d += v;
+                if (d < 0) {
+                    v = 0;
+                    d = 0;
+                }
+            } else {
+                v -= 0x3000;
+                d += v;
+            }
+        } else if (v >= 0) {
+            v += 0x3000;
+            d += v;
+        } else {
+            v += 0x6000;
+            if (v >= 0) {
+                pole_shake_off(sp, obj);
+            }
+            d += v;
+            if (d >= 0) {
+                v = 0;
+                d = 0;
+            }
+        }
+    }
+    obj->b.vx = v;
+    if (d >= 0x00C40000) {
+        d = 0x00C40000;
+    } else if (d < -0x00C40000) {
+        d = -0x00C40000;
+    }
+    pole_set_sway(obj, d);
+    struct obj_node *pole = pole_link(sys, obj);
+    if (pole) {
+        obj->b.course_pos = pole->b.course_pos + d;
+        obj->b.course = pole->b.course;
+    }
+    if (d == 0x00C40000) {
+        pole_shake_off(sp, obj);
+    }
+    path_place_obj(&sp->path, obj);
+}
+
+/* PRG3P 0x060B0F10: the pole goes with its grip. (It draws its model bent by
+ * the sway, PRG3P 0x060B0F88 and 0x060B105E: not drawn here.) */
+static void pole_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (obj->spawn_slot == 0u || obj->spawn_slot > sp->spawn.count) {
+        return;
+    }
+    struct spawn_slot *sl = &sp->spawn.slots[obj->spawn_slot - 1u];
+    if (sl->state < 0) {
+        sl->state = 1;
+        struct obj_node *grip = pole_link(sys, obj);
+        if (grip) {
+            obj_free(sys, grip);
+        }
+        obj_free(sys, obj);
+    }
+}
+
+/* PRG3P 0x060B0DF0: the pole's init. (obj+9 = rot_x >> 12 picks its bent
+ * model's buffer, 0x060F30F8 + 968 * n, for the draw.) */
+static void pole_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int failed = 0;
+    struct obj_node *grip = obj_alloc(sys, OBJ_LIST_MANAGER, &failed);
+    grip->handler = pole_grip_handler;
+    grip->handler_id = 0x060B10B8u;
+    w0_set16(grip, 12, (int16_t)obj_index(sys, obj));
+    w0_set16(obj, 12, (int16_t)obj_index(sys, grip));
+    grip->b.course_pos = obj->b.course_pos;
+    grip->b.course = obj->b.course;
+    obj->b.work0[9] = (uint8_t)((uint32_t)((int32_t)obj->b.rot_x << 4) >> 16);
+    obj->handler = pole_handler;
+    obj->handler_id = 0x060B0F10u;
+    path_place_obj(&sp->path, obj);
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -3661,6 +3819,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (obj->handler_id == 0x0604053Cu) {
         obj->handler = booster_handler;
+        return;
+    }
+    if (sp->gs.stage == 4 && obj->handler_id == 0x060B0DF0u) {
+        obj->handler = pole_init_handler;
         return;
     }
     if (obj->handler_id == 0x0603EDA0u) {

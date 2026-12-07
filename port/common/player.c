@@ -6,6 +6,7 @@
 #include "be.h"
 #include "camera.h"
 #include "mtx.h"
+#include "player_draw.h"
 #include "sfx.h"
 
 static inline uint16_t rd_be16u(const uint8_t *p)
@@ -1809,12 +1810,10 @@ void player_common(struct player_state *ps, struct obj_node *obj,
     ps->trick = 0;
 }
 
-static void flight_move(struct player_state *ps, struct obj_node *obj,
-                        const struct player_world *w)
+/* func_06024606 -> func_06024612 */
+static void step_velocity(struct player_state *ps, struct obj_node *obj,
+                          const struct player_world *w)
 {
-    flight_dash_step(ps, obj, w);
-
-    /* func_06024606 -> func_06024612 */
     struct player_flight_state pf;
     pf.boost_timer = ps->boost_timer;
     pf.pitch_ang = ps->pitch_ang;
@@ -1834,7 +1833,13 @@ static void flight_move(struct player_state *ps, struct obj_node *obj,
     ps->thrust = pf.thrust;
     ps->inertia = pf.inertia;
     ps->grav_y = pf.grav_y;
+}
 
+static void flight_move(struct player_state *ps, struct obj_node *obj,
+                        const struct player_world *w)
+{
+    flight_dash_step(ps, obj, w);
+    step_velocity(ps, obj, w);
     flight_steer(ps, obj);
     flight_flip_and_roll_pose(ps, obj);
     flight_bank(ps, obj);
@@ -2053,6 +2058,189 @@ static void flight_touch(struct player_state *ps, struct obj_node *obj,
     }
 }
 
+/* ---- Holding on to an object (PLAYER_MODE_HOLD) ---- */
+
+/* The mode letting go returns to: 32 for player 2 in stages 13 and 15. */
+static uint8_t hold_flight_mode(const struct obj_node *obj, const struct player_world *w)
+{
+    uint8_t st = w->gs->stage;
+    return (player_is_p2(obj) && (st == 15u || st == 13u)) ? 32u : PLAYER_MODE_FLIGHT;
+}
+
+/* func_06022C16: back on the course, as far along it from the held point
+ * as NiGHTS is from it, before or after by which side NiGHTS is on. */
+static void hold_back_on_course(struct player_state *ps, struct obj_node *obj,
+                                const struct player_world *w)
+{
+    int32_t dx = shl(ps->hold_pos[1], 16) - obj->b.x;
+    int32_t dz = shl(ps->hold_pos[3], 16) - obj->b.z;
+    int32_t d2 = math_fxmul(dx, dx) + math_fxmul(dz, dz);
+    uint16_t side = (uint16_t)((uint16_t)math_atan2(dx, dz) + (uint16_t)obj->b.rot_y + 0x4000u);
+    int32_t d = shl((int32_t)math_sqrt((uint32_t)d2), 8);
+    if (side < 0x8000u) {
+        d = -d;
+    }
+    obj->b.course_pos = shl(ps->hold_pos[0], 16) + d;
+    obj->b.course = ps->hold_course;
+    if (w->path) {
+        path_place_obj(w->path, obj);
+    }
+}
+
+/* func_06022988 .L06022BB8: spun round once too often, or the object let go:
+ * NiGHTS flies off the way it faces. */
+static void hold_spin_out(struct player_state *ps, struct obj_node *obj,
+                          const struct player_world *w)
+{
+    uint16_t a = (uint16_t)ps->touch_angle;
+    obj->b.rot_z = (int16_t)a;
+    a &= 0xFC00u;
+    set_body_word4(obj, a);
+    ps->inertia_ang = (int16_t)a;
+    ps->pitch_ang = (int16_t)a;
+    ps->anim.motion_req = 54;
+    player_boost(ps, 0x00020000);
+    ps->held_obj->b.draw_flags &= (uint8_t)~2u;
+    ps->mode = hold_flight_mode(obj, w);
+    hold_back_on_course(ps, obj, w);
+}
+
+/* func_06022988 .L060229AC: the held button is let go. */
+static void hold_release(struct player_state *ps, struct obj_node *obj,
+                         const struct player_world *w)
+{
+    struct obj_node *o = ps->held_obj;
+    ps->mode = hold_flight_mode(obj, w);
+    ps->hit_cooldown = 10;
+    hold_back_on_course(ps, obj, w);
+    if (ps->hold_flags & 8u) {
+        /* Thrown back: input locked until motion 0x36. */
+        ps->anim.motion_req = 0x54;
+        ps->motion_wait = 0x36;
+        ps->flags |= PLAYER_INPUT_LOCK;
+        ps->held = 0;
+        ps->trig = 0;
+        memset(obj->b.work0, 0, 4);
+        ps->thrust = 0;
+        ps->inertia = 0x00020000;
+        obj->b.work64 = (int32_t)(((uint32_t)obj->b.work64 & 0x00FFFFFFu) | (120u << 24));
+        uint16_t a = (uint16_t)ps->touch_angle;
+        obj->b.rot_z = (int16_t)a;
+        a &= 0xFC00u;
+        set_body_word4(obj, a);
+        ps->pitch_ang = (int16_t)a;
+        ps->inertia_ang = (int16_t)(a + 0x8000u);
+    } else {
+        /* Slung off in a dash. (func_06041A70 also puts out sparkles on
+         * obj_list_effect, func_06041AA0: not ported.) */
+        ps->anim.morph_id = 1;
+        ps->anim.motion_req = 51;
+        ps->anim.alt_next = 51;
+        player_boost(ps, 0x00060000);
+        ps->dash_timer = 30;
+        ps->dash = -15;
+        uint16_t a = (uint16_t)ps->touch_angle;
+        if (ps->hold_flags & TOUCH_RIDE) {
+            a = (uint16_t)(a + 0x8000u);
+        }
+        obj->b.rot_z = (int16_t)a;
+        a &= 0xFC00u;
+        set_body_word4(obj, a);
+        ps->inertia_ang = (int16_t)a;
+        ps->pitch_ang = (int16_t)a;
+    }
+    obj->b.vx = 0;
+    obj->b.vy = 0;
+    step_velocity(ps, obj, w);
+    if (o->b.draw_flags & 6u) {
+        if (!(ps->hold_flags & TOUCH_RIDE)) {
+            o->b.vx = shl(obj->b.vx, 1);
+            o->b.vy = shl(obj->b.vy, 1);
+        }
+        o->b.draw_flags = (uint8_t)((o->b.draw_flags | 4u) & ~2u);
+    }
+    if ((body_word6(obj) & 0x70u) == 0x30u) {
+        sfx_play(3, 2, 1);      /* 0x06022AE4 */
+    } else {
+        sfx_play(1, 1, 8);      /* 0x06022AE4 */
+    }
+}
+
+/* func_06022988: holding on. NiGHTS swings round the object (faster with no
+ * button held) until a held button is let go; a riding hold (TOUCH_RIDE)
+ * follows the object instead. */
+static void hold_move(struct player_state *ps, struct obj_node *obj,
+                      const struct player_world *w)
+{
+    player_common(ps, obj, w);
+    int32_t spin = 1, step = 0x0200;
+    if (ps->dash == 0) {
+        if (ps->trig & 0x70u) {
+            ps->dash = (int8_t)(ps->trig & 0x70u);
+        } else {
+            spin = 2;
+            step = 0x0400;
+        }
+    } else if ((ps->held & (uint16_t)(int16_t)ps->dash) == 0u) {
+        hold_release(ps, obj, w);
+        return;
+    }
+    struct obj_node *o = ps->held_obj;
+    if (ps->hold_flags & TOUCH_RIDE) {
+        if ((o->b.draw_flags & 6u) == 0u) {
+            hold_spin_out(ps, obj, w);
+            return;
+        }
+        ps->hold_pos[0] = (int16_t)((uint32_t)o->b.course_pos >> 16);
+        ps->hold_pos[2] = (int16_t)((uint32_t)o->b.y >> 16);
+        ps->hold_course = o->b.course;
+        obj->b.rot_y = o->b.rot_y;
+        hold_place(ps, obj, w);
+        return;
+    }
+    if (ps->hold_flags & 1u) {
+        spin = 3;
+        step = 0x0600;
+    }
+    if (obj->b.rot_x < 0) {
+        step = -step;
+    }
+    if (ps->anim.motion_req != 0) {
+        step = -step;
+    }
+    ps->touch_angle = (int16_t)(ps->touch_angle - step);
+    if (o->b.draw_flags & 6u) {
+        o->b.rot_z = (int16_t)(o->b.rot_z + step);
+    }
+    if (ps->anim.motion_req == 0 || ps->anim.motion_req == 1) {
+        int32_t n = (int8_t)ps->hold_spin + spin;
+        ps->hold_spin = (uint8_t)n;
+        ps->anim.frame = (int16_t)(((uint32_t)n >> 1) & 63u);
+        if (n < 127 && (o->b.draw_flags & 6u)) {
+            flight_bank(ps, obj);
+            obj->b.work64 = (int32_t)(((uint32_t)obj->b.work64 & 0x00FFFFFFu) | (60u << 24));
+            hold_place(ps, obj, w);
+            return;
+        }
+    }
+    hold_spin_out(ps, obj, w);
+}
+
+/* func_060289B0 and func_06028C94: while holding on, NiGHTS hangs from the
+ * hold point by its hand. */
+static void hold_hang(struct player_state *ps, struct obj_node *obj,
+                      const struct player_world *w)
+{
+    if (ps->mode != PLAYER_MODE_HOLD || !w->mem) {
+        return;
+    }
+    struct vec3 hand;
+    player_hand_pos(w->mem, w->gs->stage, obj, ps, &hand);
+    obj->b.x = ps->hold_x - hand.x;
+    obj->b.y = ps->hold_y - hand.y;
+    obj->b.z = ps->hold_z - hand.z;
+}
+
 void player_enter_flight(struct player_state *ps, struct obj_node *obj,
                          const struct player_world *w,
                          int32_t course_pos, int8_t course, int32_t y)
@@ -2207,7 +2395,21 @@ void player_update(struct player_state *ps, struct obj_node *obj,
             anim_step(&ps->anim, w->anim_dir, w->plmot, w->plmot_size,
                       &obj->b.rot_x, obj->b.rot_z, body_word6(obj));
         }
+        hold_hang(ps, obj, w);
         flight_ground_collide(ps, obj, w);
+        if (w->touch && !player_is_p2(obj)) {
+            w->touch->count = 0;   /* func_06016818 */
+        }
+        return;
+    }
+    if (ps->mode == PLAYER_MODE_HOLD) {
+        hold_move(ps, obj, w);
+        /* func_06022E1C: as func_06022E5C, without the ground. */
+        if (w->anim_dir && w->plmot) {
+            anim_step(&ps->anim, w->anim_dir, w->plmot, w->plmot_size,
+                      &obj->b.rot_x, obj->b.rot_z, body_word6(obj));
+        }
+        hold_hang(ps, obj, w);
         if (w->touch && !player_is_p2(obj)) {
             w->touch->count = 0;   /* func_06016818 */
         }
