@@ -100,9 +100,11 @@ What the game does for a normal-stage demo (traced in `tools/sh2sys/stage.py`):
 `tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
 the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
 (`path_eval`, `path_place_obj`), `math_atan2`, `math_dist2d` (`0x06007D4A`), and angle stepping,
-flight velocity (`func_06024612`), the chase camera (`func_06030344`) on made-up inputs, and the
-floor, ceiling and surface type under a point (`func_0601030C`, `func_06010BA0`, and Snow's
-overhangs `func_06010348`, `func_06010BA4`).
+flight velocity (`func_06024612`), the chase camera (`func_06030344`) and per-stage height curves
+(`func_06031298`, `func_06031BA4`), the floor, ceiling and surface type under a point
+(`func_0601030C`, `func_06010BA0`, and Snow's overhangs `func_06010348`, `func_06010BA4`), and the
+`PRG*P.BIN` stage object placement loader and sliding-window spawner (`func_060111D0`,
+`func_06011538`, `func_0601158C`, `D_060118B4[0..9]`).
 
 It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
 with its own frame and all its objects; the port sets the stage up its own way

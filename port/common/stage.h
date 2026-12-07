@@ -15,6 +15,7 @@
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
+#include "spawn.h"
 #include "terrain.h"
 
 /* The game files a stage needs, as loaded. */
@@ -47,6 +48,9 @@ struct stage_play {
     struct mtx_stack ms;
     struct terrain_state terrain;
     struct land land;
+    struct spawn_sys spawn;
+    struct ground_box next_solids[GROUND_MAX_BOXES];
+    uint8_t next_n_solids;
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */

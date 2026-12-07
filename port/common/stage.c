@@ -37,23 +37,6 @@ static const int16_t opening_cam_pos[6][3] = {
     { 0x137D, 0x18E9, 0x04EF },
 };
 
-/* Ideya Palace (func_0603D8A0 / func_0603D9B6) world pose and course position
- * per even stage, after path_place_obj; it registers D_0603D910 as a solid box
- * every frame and dualizes the child into NiGHTS on entry. */
-static const struct {
-    int32_t x, y, z;
-    int16_t rot_y;
-    int8_t course;
-    int32_t course_pos;
-} palace_pose[6] = {
-    { 0x0FFF3FC0, 0x092B0000, 0x0B400000, (int16_t)0x8000, 0, 0x00800000 },
-    { 0x14AB0000, 0x0AD10000, 0x069D0000, 0x0000,          0, 0x004E0000 },
-    { 0x1C05C99C, 0x06CB0000, 0x04C00000, 0x0000,          1, 0x00A80000 },
-    { 0x0DB50000, 0x032E0000, 0x0DE00000, 0x0000,          2, 0x00D50000 },
-    { 0x1454FF47, 0x04690000, 0x0B000000, 0x0000,          0, 0x01400000 },
-    { 0x12000000, 0x18DC0000, 0x07DF0000, 0x4000,          0, 0x00BE0000 },
-};
-
 /* D_060338F8: each Ideya's starting angle offset around the child, per even stage. */
 static const uint16_t ideya_ang_ofs[6][4] = {
     { 0xA000, 0x2001, 0xE001, 0x6002 },
@@ -286,21 +269,37 @@ static void rubber_ripple_handler(struct obj_sys *sys, struct obj_node *obj, voi
     }
 }
 
-/* func_0603D9B6 / func_0603E438 / func_0603E4D0: Ideya Palace roof clamp,
- * child-to-NiGHTS dualization trigger, and camera distance ease-out. */
-static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+/* func_060167E8: register a solid object's boxes for the next frame. */
+static void stage_add_solid(struct stage_play *sp, const struct obj_node *obj,
+                            const uint8_t *boxes)
 {
-    (void)sys;
-    (void)obj;
-    struct stage_play *sp = user;
-    if ((sp->gs.stage & 1u) != 0u || (sp->gs.stage >> 1) >= 6u) {
+    if (!boxes || sp->next_n_solids >= GROUND_MAX_BOXES) {
         return;
     }
-    unsigned si = sp->gs.stage >> 1;
-    int32_t px = palace_pose[si].x;
-    int32_t py = palace_pose[si].y;
-    int32_t pz = palace_pose[si].z;
+    struct ground_box *b = &sp->next_solids[sp->next_n_solids++];
+    b->x = obj->b.x;
+    b->y = obj->b.y;
+    b->z = obj->b.z;
+    b->rot_y = obj->b.rot_y;
+    b->boxes = boxes;
+}
+
+/* func_0603D9B6 / func_0603E438 / func_0603E4D0: Ideya Palace roof clamp,
+ * solid box registration, child-to-NiGHTS dualization, and camera distance ease. */
+static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    int32_t px = obj->b.x;
+    int32_t py = obj->b.y;
+    int32_t pz = obj->b.z;
     struct obj_node *pl = sp->pl_obj;
+
+    if (sp->nights && sp->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
+        stage_add_solid(sp, obj, sp->nights + (0x0603D910u - 0x06004000u));
+    }
 
     /* Keep player below palace roof when horizontally inside +-0x52. */
     int32_t ax = pl->b.x - px;
@@ -330,8 +329,7 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             sp->dualized = -1;
             if (pl->b.work0[6] != 0) {
                 player_enter_flight(&sp->pl, pl, &sp->pw,
-                                    palace_pose[si].course_pos,
-                                    palace_pose[si].course,
+                                    obj->b.course_pos, obj->b.course,
                                     py + (int32_t)0xFFB00000);
                 sp->cam.yaw_offset = 0;
                 sp->cam_dist_ease = 1;
@@ -351,6 +349,45 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             sp->cam.dist = d;
         }
     }
+}
+
+/* func_0603D8A0: Ideya Palace init; places itself on the course path. */
+static void palace_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    path_place_obj(&sp->path, obj);
+    obj->handler = palace_handler;
+    obj->handler_id = 0x0603D9B6u;
+}
+
+/* Default handler for unported decorative/stage objects: despawn when out of window. */
+static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    spawn_check_despawn(&sp->spawn, sys, obj);
+}
+
+/* Binds C handlers to objects allocated by spawn_sys from PRG*P.BIN. */
+static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *user)
+{
+    (void)record_idx;
+    (void)user;
+    if (obj->handler_id == 0x0603D8A0u) {
+        obj->handler = palace_init_handler;
+        return;
+    }
+    obj->handler = stage_obj_stub_handler;
+}
+
+/* func_06011538 / func_0601158C: per-frame sliding-window stage spawner. */
+static void spawner_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)obj;
+    struct stage_play *sp = user;
+    int16_t px = (int16_t)((uint32_t)sp->pl_obj->b.x >> 16);
+    int16_t pz = (int16_t)((uint32_t)sp->pl_obj->b.z >> 16);
+    spawn_step(&sp->spawn, sys, px, pz);
 }
 
 /* func_06017F80 (the trail manager): its one effect on the player. */
@@ -843,16 +880,8 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
         }
         terrain_init(&sp->terrain, stage, 0, 0, 757);
     }
-    if ((stage & 1u) == 0u && (stage >> 1) < 6u && f->nights &&
-        f->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
-        unsigned si = stage >> 1;
-        sp->ground.solids[0].x = palace_pose[si].x;
-        sp->ground.solids[0].y = palace_pose[si].y;
-        sp->ground.solids[0].z = palace_pose[si].z;
-        sp->ground.solids[0].rot_y = palace_pose[si].rot_y;
-        sp->ground.solids[0].boxes = f->nights + (0x0603D910u - 0x06004000u);
-        sp->ground.n_solids = 1;
-    }
+    spawn_init(&sp->spawn, f->nights, f->nights_size, f->prg, f->prg_size, stage,
+               stage_spawn_bind, sp);
 
     sp->pw.gs = gs;
     sp->pw.path = &sp->path;
@@ -934,13 +963,16 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
         n = obj_alloc(&gs->objs, OBJ_LIST_STAGE, &failed);
         n->handler = rubber_floor_handler;
         n->handler_id = 0x060BF244u;
+    }
+    /* Stage spawner (func_06011538 / func_0601158C) on obj_list_effect. */
+    n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
+    n->handler = spawner_handler;
+    n->handler_id = 0x06011538u;
+    if (stage == 8) {
         n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
         n->handler = rubber_ripple_handler;
         n->handler_id = 0x060BF584u;
     }
-    n = obj_alloc(&gs->objs, OBJ_LIST_STAGE, &failed);
-    n->handler = palace_handler;
-    n->handler_id = 0x0603D9B6u;
     n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
     n->handler = ideya_handler;
     n->handler_id = 0x06033246u;
@@ -948,6 +980,13 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
 
 void stage_demo_tick(struct stage_play *sp)
 {
+    /* lbl_060167D0: swap the solid-box double buffer for this frame. */
+    sp->ground.n_solids = sp->next_n_solids;
+    if (sp->next_n_solids != 0u) {
+        memcpy(sp->ground.solids, sp->next_solids,
+               (size_t)sp->next_n_solids * sizeof(struct ground_box));
+    }
+    sp->next_n_solids = 0;
     game_frame(&sp->gs);
     sp->gs.draw_pass ^= 1u;
 }
