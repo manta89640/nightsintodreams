@@ -28,8 +28,9 @@
 - [ ] Load and split the `PRG*`/`PCOM`/`MCOM`/`RD*` overlays at their load addresses
 - [ ] Find the main loop, the task/object system, and the master/slave SH-2 split
       (search for `SYS_*` / slave-start calls)
-- [ ] Document the data formats: models (`GRD*`, `RD*`), textures (`GTX*`, `PLTEX`),
-      motion (`PLMOT`), and the sound banks
+- [ ] Document the data formats: landscape (`GRD*`, [landscape.md](landscape.md)) and textures
+      (`GTX*`, `PLTEX`, [textures.md](textures.md)) are done; models (`RD*`), motion (`PLMOT`) and
+      the sound banks are not
 
 ## Phase 2: Decompilation
 
@@ -54,7 +55,10 @@ texture VRAM.
   `GBR_VDP1_AREA_SIZE` per stage (table `D_0601EB68`: `0x6000` bytes for most, some `0x5000`
   and `0x4000`), and `vdp1_zsort_insert` drops commands once `GBR_VDP1_LEFT0/1` reach zero. That
   allows about 757 commands per CPU per frame, ~1514 in all, which fits under the DS limits with
-  little headroom. 2-player split screen doubles it.
+  little headroom. 2-player split screen doubles it. The slave CPU's list is the terrain
+  ([landscape.md](landscape.md)): 8×8-quad patches with shared vertices, so on the DS a patch can
+  go out as quad strips (81 vertices for 64 quads) and the terrain's vertex cost drops well below
+  4 per quad.
 - **Textures.** VDP1 textures use at most 448 KB of VDP1 VRAM (`0x10000`–`0x7FFFF`), and every
   gameplay format has a direct DS equivalent ([textures.md](textures.md)). The squeeze is the
   VRAM left for the 2D layers once textures take their share: VDP2 has its own 512 KB.
