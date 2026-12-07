@@ -115,12 +115,12 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 
 | Demo | Exact ticks | Draw exact | First divergence |
 |---|---:|---:|---|
-| DEMO00 (Alps) | 1254 | 1255 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
-| DEMO02 (Snow) | 973 | 1841 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
+| DEMO00 (Alps) | 1254 | 1095 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO02 (Snow) | 973 | 951 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
 | DEMO04 (Forest) | 875 | 877 | child triggers a stage object (`pl+30`, course `1`) |
-| DEMO06 (Ocean) | 1491 | 1491 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
+| DEMO06 (Ocean) | 1491 | 1039 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
 | DEMO08 (Rubber) | 939 | 939 | child yaw differs by `0x200` near the Ideya Palace (`pl+4`) |
-| DEMO10 (Magnet) | 1428 | 1429 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO10 (Magnet) | 1428 | 1095 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
@@ -138,11 +138,19 @@ interactive objects (rings, blue chips, Ideya Captures, enemies, currents, cours
 tricks (`D_06024C60`), paraloops, and special camera curve opcodes (`-2..-6` in `func_06031BA4`).
 
 The draw adds: the player's light, form and body (`func_06028904`, `func_06028CC8`), NiGHTS'
-morph buffers (`func_0602AFD4`, `func_0602B0A8`), and the NiGHTS waiting in the Ideya Palace
-(`player_obj_p2`): spawned by the palace when the child comes within 256 units
-(`func_0603D9E8`), set up by `func_060221B0` and `func_06022208`, then turning to watch the child
-and waking up as it comes closer (`.L060222A0`, `func_06022390`..`func_06022564`). Not ported:
-the light manager (`func_0604E2B8`; the replay feeds the port the game's light slots), the
-special draw `func_06029518` (`r12+1` bit 1), and the face textures `func_0602B226` writes.
+morph buffers (`func_0602AFD4`, `func_0602B0A8`), the NiGHTS waiting in the Ideya Palace
+(`player_obj_p2`: spawned by the palace when the child comes within 256 units, `func_0603D9E8`;
+set up by `func_060221B0` and `func_06022208`; then turning to watch the child and waking up as
+it comes closer, `.L060222A0`, `func_06022390`..`func_06022564`), the light manager
+(`func_0604E2B8`) and every light request the demos make (the stage overlay's own preset at
+priority 50 and `func_0602CB08`'s preset 8, the opening's 13, the palace's 6 for whoever is within
+64 units, the trail manager's dash flash), Nightmaren #0 following the player and aiming
+`GBR_LIGHT2_DIR` (`func_060345FA`, `func_06034804`), and the texture picks in
+`model_texture_table`: the face animation (`func_0602B226`) and the dash's blinking slots
+(`func_0602B168`, whose second-frame loop jumps back into the first's, so only the first slot
+blinks; `func_0602B1C6` restores them). Not ported: the special draw `func_06029518`
+(`r12+1` bit 1), Nightmaren #0's other states, and the palace's lifetime: the stage's
+sliding-window spawner frees it once NiGHTS flies away (DEMO00 tick 1094, DEMO02 950,
+DEMO06 1038, DEMO10 1094), after which the port's palace still asks for its light.
 curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
 VBlank's drawing, which only the emulator runs.

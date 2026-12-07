@@ -93,7 +93,11 @@ static bool mount_sd_unchecked(void)
 
 bool plat_init(void)
 {
-    consoleDemoInit();
+    /* The log on the bottom screen, in bank H (32 KB), so bank C is free for
+     * 3D textures (vdp1_gx.c). */
+    videoSetModeSub(MODE_0_2D);
+    vramSetBankH(VRAM_H_SUB_BG);
+    consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
     cpuStartTiming(0);
 
     bool nitro = nitroFSInit(NULL);

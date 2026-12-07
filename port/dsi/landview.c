@@ -22,7 +22,6 @@
 #define LIST0_BASE 0x060DC000u   /* the game's VDP1 list buffers (CMDLINK is relative) */
 #define LIST1_BASE 0x060E2000u
 #define LIST_BUDGET 758          /* GBR_VDP1_LEFT1 for a 0x6000-byte list */
-#define FAR_CLIP 0x03000000      /* GBR_FAR_CLIP_OBJ */
 #define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
 #define DEMO_TICKS 3600
 
@@ -65,6 +64,9 @@ static bool load_demo(unsigned stage)
         files.plmot = load("PLMOT.PRS", &files.plmot_size);
     if (!files.pcomh)
         files.pcomh = load("PCOMH.PRS", &files.pcomh_size);
+    if (!files.pltex)
+        files.pltex = load("PLTEX.PRS", &files.pltex_size);
+    files.vdp1_vram = vram;
     snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
     files.prg = load(name, &files.prg_size);
     snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
@@ -73,7 +75,8 @@ static bool load_demo(unsigned stage)
     files.rd_hdr = load(name, &files.rd_hdr_size);
     files.grd = landtex_land()->grd;
     files.grd_size = (uint32_t)landtex_land()->grd_size;
-    return files.nights && files.plmot && files.pcomh && files.prg && files.demo && files.rd_hdr;
+    return files.nights && files.plmot && files.pcomh && files.pltex && files.prg && files.demo &&
+           files.rd_hdr;
 }
 
 static void restart_demo(void)
@@ -81,8 +84,10 @@ static void restart_demo(void)
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
     tick = 0;
     model_ctx = (struct model_render_ctx){
-        .focal = 0x100, .far_clip = FAR_CLIP, .far_clip_obj = FAR_CLIP,
-        .fog_near = 0x140, .fog_scale = 0x555, .stage = state.stage,
+        .focal = 0x100, .far_clip = play.far_clip, .far_clip_obj = play.far_clip,
+        .fog_near = play.fog_near, .fog_scale = play.fog_scale,
+        .fog_r = play.fog_r, .fog_g = play.fog_g, .fog_b = play.fog_b, .stage = state.stage,
+        .model_tex_table = play.tex.model, .model_tex_count = play.tex.n_model,
     };
     body_draw = (struct player_draw_target){
         .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
@@ -100,17 +105,29 @@ static void enter_stage(void)
     land_load_vram(l, vram);
     terrain_init(&state, (uint8_t)stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
 
-    /* Every tile the stage's table names, in the mode terrain_init chose. */
+    /* The demo first: setting it up loads the bodies' textures into vram. */
+    if (!load_demo(stage))
+        plat_log("Demo %02u: files missing\n", stage);
+    restart_demo();
+
+    /* Every tile the stage's table names, in the mode terrain_init chose,
+     * then the bodies' textures and their animation frames (4-bpp tables). */
     vdp1_gx_upload_begin(vram);
     for (unsigned i = 0; i < l->n_entries; i++) {
         const uint8_t *e = l->grd + 16 + i * 4;
         vdp1_gx_upload_texture((uint16_t)(e[2] << 8 | e[3]), state.cmdsize, state.cmdpmod);
     }
+    unsigned land_used, dropped;
+    vdp1_gx_tex_stats(&land_used, &dropped);
+    for (unsigned i = 0; i < play.tex.n_model; i++)
+        vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
+    for (unsigned i = 0; i < play.tex.n_frames && i < TEX_FRAMES_MAX; i++)
+        vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
     vdp1_gx_upload_end();
+    unsigned used;
+    vdp1_gx_tex_stats(&used, &dropped);
+    plat_log("tex KB: land %u, all %u, dropped %u\n", land_used >> 10, used >> 10, dropped);
 
-    if (!load_demo(stage))
-        plat_log("Demo %02u: files missing\n", stage);
-    restart_demo();
     bool sky = sky_load(stage);
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */
@@ -177,7 +194,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 
     const struct obj_body *pl = &play.pl_obj->b;
     cam_fill_terrain_cam(&play.cam, &cam);
-    cam.far_clip = FAR_CLIP;
+    cam.far_clip = play.far_clip;           /* where the Saturn clips: 672 units */
     cam.player_x = pl->x;                   /* stage hooks read the player */
     cam.player_y = pl->y;
     cam.player_z = pl->z;

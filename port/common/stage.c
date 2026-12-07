@@ -74,8 +74,8 @@ static void draw_body(struct stage_play *sp, const struct obj_node *obj,
     }
     struct player_draw_env env = {
         .mem = &sp->mem,
-        .light_dir = sp->light_dir[slot],
-        .light_ramp = sp->light_ramp[slot],
+        .light_dir = sp->light.dir[slot],
+        .light_ramp = sp->light.ramp[slot],
         .cam_yaw = sp->cam.gbr_yaw,
         .cam_pitch = sp->cam.pitch,
         .stage = sp->gs.stage,
@@ -83,6 +83,53 @@ static void draw_body(struct stage_play *sp, const struct obj_node *obj,
         .two_player = 0,
     };
     player_draw(sp->draw, &env, &sp->ms, obj, ps);
+}
+
+/* func_0604E2B8: the light manager, on draw ticks. */
+static void light_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    if (sp->gs.draw_pass) {
+        light_tick(&sp->light, sp->gs.debug_flags, sp->light2_dir);
+    }
+}
+
+/* What each stage overlay's init sets the view to, per even stage: far clip
+ * (whole units), fog start and scale, fog colour. */
+static const struct {
+    int16_t far_clip, fog_near, fog_scale;
+    uint16_t r, g, b;
+} stage_view[6] = {
+    { 0x02A0, 0x0140, 0x0800, 0x0008, 0x0340, 0x7C00 },
+    { 0x02A0, 0x0180, 0x0555, 0x0000, 0x0000, 0x5C00 },
+    { 0x02A0, 0x0140, 0x0555, 0x0000, 0x0000, 0x0000 },
+    { 0x02A0, 0x0140, 0x0555, 0x0004, 0x0180, 0x4000 },
+    { 0x02A0, 0x0140, 0x0555, 0x000F, 0x03E0, 0x0000 },
+    { 0x02A0, 0x0140, 0x0555, 0x0000, 0x0000, 0x4800 },
+};
+
+/* The stage overlay's light for the dream (PRG1P 0x060B027E, PRG3P 0x060B01CC,
+ * ...), per even stage. */
+static const uint8_t stage_light[6] = { 14, 15, 20, 23, 28, 29 };
+
+/* The stage overlay's per-tick code, as far as the lights: func_0602CB08's
+ * request (while the child waits and the palace's NiGHTS is out), then the
+ * dream's own light. */
+static void stage_lights_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    if (!sp->stage_lights_on) {      /* created during the first tick */
+        sp->stage_lights_on = 1;
+        return;
+    }
+    if (sp->dualized == 0 && sp->p2_spawned) {
+        light_request(&sp->light, 0, 8, 90);
+    }
+    light_request(&sp->light, 0, stage_light[(sp->gs.stage >> 1) % 6u], 50);
 }
 
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -494,6 +541,13 @@ static int near_player(const struct obj_node *pl, int32_t x, int32_t y, int32_t 
     return math_mul_hi(dx, dx) + math_mul_hi(dy, dy) + math_mul_hi(dz, dz) < math_mul_hi(range, range);
 }
 
+/* func_06017440: squared distance (whole units) under limit. */
+static int near_2d(int32_t dx, int32_t dz, int32_t limit)
+{
+    int32_t d2 = math_mul_hi(dx, dx);
+    return d2 < limit && d2 + math_mul_hi(dz, dz) < limit;
+}
+
 static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
@@ -559,7 +613,18 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
                 sp->cam_dist_ease = 1;
             }
             sp->gs.time_left = 0x1C20;
+            /* func_0603E9D0(0): Nightmaren #0 stops following the player. */
+            sp->nightmaren.mgr_mask |= 1u;
+            sp->nightmaren.mgr_cmd = 1;
         }
+    }
+
+    /* Lit by the palace while within 64 units of it (0x0603DFEC). */
+    if (near_2d(px - pl->b.x, pz - pl->b.z, 0x1000)) {
+        light_request(&sp->light, 0, 6, 95);
+    }
+    if (sp->p2.obj && near_2d(px - sp->p2.obj->b.x, pz - sp->p2.obj->b.z, 0x1000)) {
+        light_request(&sp->light, 1, 6, 95);
     }
 
     /* func_0603E4D0: appended to obj_list_stage, so it runs on the same tick
@@ -583,6 +648,10 @@ static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     struct stage_play *sp = user;
     if (sp->pl_obj->b.work0[6] != 0) {
         sp->pl.dash_timer = 0;
+    }
+    /* The player's light flashes while it dashes. */
+    if (sp->gs.freeze == 0 && sp->pl.dash_timer != 0) {
+        light_request(&sp->light, 0, 1, 100);
     }
 }
 
@@ -608,6 +677,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
         sp->opening_state = 2;
         /* fall through */
     case 2: {
+        light_request(&sp->light, 0, 13, 90);   /* .L060328A2 */
         int16_t t = (int16_t)(sp->opening_timer - 1);
         if (t > 0) {
             sp->opening_timer = t;
@@ -628,6 +698,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     }
     case 3: {
         /* func_06032960: after 32 ticks, the Ideya come out. */
+        light_request(&sp->light, 0, 13, 90);
         int16_t t = (int16_t)(sp->opening_timer - 1);
         if (t > 0) {
             sp->opening_timer = t;
@@ -642,6 +713,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     case 4: {
         /* func_060329D6: once the last Ideya flies off, fix the camera on
          * Nightmaren #1 from D_06033928 and lock player input. */
+        light_request(&sp->light, 0, 13, 90);
         if (sp->opening_signal == 0) {
             return;
         }
@@ -696,12 +768,16 @@ static void capture0_pos(const struct stage_play *sp,
     *out_y = (w1 >= 0) ? w1 : -w1;
 }
 
-/* func_06034956: orbit offset around (cx, cy, cz) with radius r_int. */
-static void nightmaren_orbit(struct stage_play *sp, int32_t r_int,
-                             int32_t cx, int32_t cy, int32_t cz)
+struct orbit {
+    uint16_t *ang0, *ang1, *ang2;   /* obj+64..68 */
+    int32_t *x, *y, *z;
+};
+
+/* func_06034956: a Nightmaren bobbing around (cx, cy, cz) at radius r_int. */
+static void orbit_step(const struct orbit *o, int32_t r_int, int32_t cx, int32_t cy, int32_t cz)
 {
-    int16_t a2 = (int16_t)(sp->nightmaren.ang2 + 64u);
-    sp->nightmaren.ang2 = (uint16_t)a2;
+    int16_t a2 = (int16_t)(*o->ang2 + 64u);
+    *o->ang2 = (uint16_t)a2;
     int32_t lim = 0x4000;
     int32_t v = a2;
     if (v > lim) {
@@ -714,41 +790,91 @@ static void nightmaren_orbit(struct stage_play *sp, int32_t r_int,
     int32_t s, c;
     math_sincos((int16_t)v, &s, &c);
     int16_t delta = (int16_t)((uint32_t)s >> 4);
-    uint16_t a0 = (uint16_t)(sp->nightmaren.ang0 + (uint16_t)delta + 32u);
-    sp->nightmaren.ang0 = a0;
+    uint16_t a0 = (uint16_t)(*o->ang0 + (uint16_t)delta + 32u);
+    *o->ang0 = a0;
     math_sincos((int16_t)a0, &s, &c);
     int32_t sx = (int32_t)((uint32_t)s << 2);
     int32_t cx_t = (int32_t)((uint32_t)c << 2);
-    sp->nightmaren.x = cx + (int32_t)((int64_t)sx * (int64_t)r_int);
-    sp->nightmaren.z = cz + (int32_t)((int64_t)cx_t * (int64_t)r_int);
+    *o->x = cx + (int32_t)((int64_t)sx * (int64_t)r_int);
+    *o->z = cz + (int32_t)((int64_t)cx_t * (int64_t)r_int);
 
-    uint16_t a1 = (uint16_t)(sp->nightmaren.ang1 + 0x0400u);
-    sp->nightmaren.ang1 = a1;
+    uint16_t a1 = (uint16_t)(*o->ang1 + 0x0400u);
+    *o->ang1 = a1;
     math_sincos((int16_t)a1, &s, &c);
     int32_t sy = (int32_t)((uint32_t)s << 2);
-    sp->nightmaren.y = cy + (int32_t)((int64_t)sy * (int64_t)r_int);
+    *o->y = cy + (int32_t)((int64_t)sy * (int64_t)r_int);
+}
+
+static void nightmaren_orbit(struct stage_play *sp, int32_t r_int,
+                             int32_t cx, int32_t cy, int32_t cz)
+{
+    struct orbit o = { &sp->nightmaren.ang0, &sp->nightmaren.ang1, &sp->nightmaren.ang2,
+                       &sp->nightmaren.x, &sp->nightmaren.y, &sp->nightmaren.z };
+    orbit_step(&o, r_int, cx, cy, cz);
+}
+
+/* func_060349D0: the unit vector along d (16.16), and |d| in whole units.
+ * At |d| = 0 the divider overflows, as the game's does. */
+static uint32_t unit_vector(int32_t dx, int32_t dy, int32_t dz, int32_t out[3])
+{
+    int64_t sum = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+    uint32_t dist = math_sqrt((uint32_t)((uint64_t)sum >> 32));
+    int32_t dvsr = (int32_t)(dist << 16);
+    out[0] = math_div64((int16_t)((uint32_t)dx >> 16), (uint32_t)dx << 16, dvsr);
+    out[1] = math_div64((int16_t)((uint32_t)dy >> 16), (uint32_t)dy << 16, dvsr);
+    out[2] = math_div64((int16_t)((uint32_t)dz >> 16), (uint32_t)dz << 16, dvsr);
+    return dist;
 }
 
 /* func_060349D0 + func_0603489C: compute velocity toward target and step once. */
 static void nightmaren_launch(struct stage_play *sp)
 {
-    int32_t dx = sp->nightmaren.target_x - sp->nightmaren.x;
-    int32_t dy = sp->nightmaren.target_y - sp->nightmaren.y;
-    int32_t dz = sp->nightmaren.target_z - sp->nightmaren.z;
-    int64_t sum = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
-    uint32_t dist = math_sqrt((uint32_t)((uint64_t)sum >> 32));
-    int32_t dvsr = (int32_t)(dist << 16);
-    int32_t ux = math_div64((int16_t)((uint32_t)dx >> 16), (uint32_t)dx << 16, dvsr);
-    int32_t uy = math_div64((int16_t)((uint32_t)dy >> 16), (uint32_t)dy << 16, dvsr);
-    int32_t uz = math_div64((int16_t)((uint32_t)dz >> 16), (uint32_t)dz << 16, dvsr);
+    int32_t u[3];
+    uint32_t dist = unit_vector(sp->nightmaren.target_x - sp->nightmaren.x,
+                                sp->nightmaren.target_y - sp->nightmaren.y,
+                                sp->nightmaren.target_z - sp->nightmaren.z, u);
     int32_t spd = (int32_t)((uint16_t)sp->nightmaren.speed_w >> 8);
-    sp->nightmaren.vx = spd * ux;
-    sp->nightmaren.vy = spd * uy;
-    sp->nightmaren.vz = spd * uz;
+    sp->nightmaren.vx = spd * u[0];
+    sp->nightmaren.vy = spd * u[1];
+    sp->nightmaren.vz = spd * u[2];
     sp->nightmaren.dist_rem = (int32_t)dist - spd;
     sp->nightmaren.x += sp->nightmaren.vx;
     sp->nightmaren.y += sp->nightmaren.vy;
     sp->nightmaren.z += sp->nightmaren.vz;
+}
+
+/* func_060344F0 for Nightmaren #0, as far as the light: commanded to follow
+ * the player (state 2, func_060345FA) it bobs around it on a widening orbit
+ * and points GBR_LIGHT2_DIR from itself to the player (func_06034804). Its
+ * other states only move it, which nothing ported looks at. */
+static void nightmaren0_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    struct stage_play *sp = user;
+    if (sp->nightmaren.mgr_mask & 1u) {
+        sp->nightmaren.mgr_mask ^= 1u;
+        sp->nm0.state = (uint8_t)sp->nightmaren.mgr_cmd;
+    }
+    if (sp->nm0.state == 0) {        /* func_060347F0 */
+        sp->nm0.orbit_r &= 0x0000FFFF;
+        return;
+    }
+    if (sp->nm0.state != 2) {
+        return;
+    }
+    int32_t r = sp->nm0.orbit_r;
+    if (r > 0x00200000) {
+        r -= 0x4000;
+    } else if (r < 0x00200000) {
+        r += 0x4000;
+    }
+    sp->nm0.orbit_r = r;
+    const struct obj_node *pl = sp->pl_obj;
+    struct orbit o = { &sp->nm0.ang0, &sp->nm0.ang1, &sp->nm0.ang2,
+                       &sp->nm0.x, &sp->nm0.y, &sp->nm0.z };
+    orbit_step(&o, (int32_t)((uint32_t)r >> 16), pl->b.x, pl->b.y, pl->b.z);
+    unit_vector(pl->b.x - sp->nm0.x, pl->b.y - sp->nm0.y, pl->b.z - sp->nm0.z, sp->light2_dir);
 }
 
 /* func_060344F0: Nightmaren #1 (D_060F30B0), which the camera watches. */
@@ -1058,8 +1184,22 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     gmem_add(&sp->mem, 0x06080000u, f->pcomh, f->pcomh_size);
     gmem_add(&sp->mem, 0x06098000u, f->rd_hdr, f->rd_hdr_size);
     gmem_add(&sp->mem, PRG_OVERLAY_BASE, f->prg, f->prg_size);
+    gmem_add(&sp->mem, 0x00280000u, f->pltex, f->pltex_size);
+    gmem_add(&sp->mem, 0x00200000u, f->grd, f->grd_size);
     sp->pw.mem = &sp->mem;
+    {
+        unsigned v = (stage >> 1) % 6u;
+        sp->far_clip = (int32_t)stage_view[v].far_clip << 16;
+        sp->fog_near = stage_view[v].fog_near;
+        sp->fog_scale = stage_view[v].fog_scale;
+        sp->fog_r = stage_view[v].r;
+        sp->fog_g = stage_view[v].g;
+        sp->fog_b = stage_view[v].b;
+    }
     sp->pw.morph = &sp->morph;
+    /* tex_init_tables ran at boot, while the fade colour was still black. */
+    tex_boot(&sp->tex, f->vdp1_vram, &sp->mem, 0);
+    sp->pw.tex = &sp->tex;
     if (stage == 8 && f->grd_mut && f->grd_size >= 8u) {
         sp->land.grd = f->grd_mut;
         sp->land.grd_size = f->grd_size;
@@ -1120,6 +1260,19 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->pl_obj->handler = player_handler;
     sp->pl_obj->handler_id = 0x060225E0u;
 
+    /* The light manager, next on the manager list. Its first run lights
+     * every slot with preset 14 at once (the loader's further runs change
+     * nothing but spinning presets, which no slot shows yet). */
+    struct obj_node *ln = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    ln->handler = light_handler;
+    ln->handler_id = 0x0604E2B8u;
+    light_boot(&sp->light, &sp->mem);
+    light_start(&sp->light);
+    light_tick(&sp->light, gs->debug_flags, sp->light2_dir);
+    ln = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    ln->handler = stage_lights_handler;
+    ln->handler_id = 0x060B0000u;   /* in the stage overlay */
+
     /* lbl_0602E6E4: the dream's time limit (the player's first face step,
      * above, read it as 0); back on the course's start, then the stage's start
      * point (0x0602C0F0), which moves the camera's tracked height too. */
@@ -1153,6 +1306,9 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
 
     /* The stage's managers that touch the player and camera. */
     struct obj_node *n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    n->handler = nightmaren0_handler;
+    n->handler_id = 0x060344F0u;
+    n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = nightmaren_handler;
     n->handler_id = 0x060344F0u;
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);

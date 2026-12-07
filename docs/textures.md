@@ -136,6 +136,10 @@ For 12-byte entries:
     - Bit 27 (`0x08000000`): fade to black (`0x0000`) across 8 steps (`t = 0..168`, step 24).
     - Otherwise: fade toward `GBR_FADE_TARGET_COL` (`+0x8C`) across 8 steps (`t = 0..168`, step 24).
 
+`port/common/tex.c` ports `tex_init_tables` and `tex_load_list`; after loading a stage the game's
+VDP1 VRAM (`0x10000..0x12400` colour tables, `0x19800..0x2B820` pixels), the 212 model and 50
+sprite descriptors and the 57 animation frames match the port's byte for byte.
+
 ### `PLTEX.BIN` coverage
 
 Across `D_06011B94` and `D_06012E00`, `PLTEX.BIN` (102,108 bytes) contains:

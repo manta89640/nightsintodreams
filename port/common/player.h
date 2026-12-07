@@ -11,6 +11,7 @@
 #include "game.h"
 #include "ground.h"
 #include "obj.h"
+#include "tex.h"
 
 /* Where the game loads PRG1P..PRG6P. */
 #define PRG_OVERLAY_BASE 0x060B0000u
@@ -113,6 +114,7 @@ struct player_world {
     uint8_t *dash_stock;         /* play_state[7]: boost bars available */
     const struct gmem *mem;      /* model data: 0NIGHTS, PCOMH, RD*PH, the morph buffers */
     struct anim_morph *morph;    /* NiGHTS' morph buffers, shared by every NiGHTS */
+    struct tex_state *tex;       /* the face animation picks textures in it */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10

@@ -17,7 +17,8 @@
 #define LUT_LAND_END   0x7E800
 
 #define TEX_SLOTS 1024
-#define TEX_VRAM  (128 * 1024)
+#define BANK      (128 * 1024)
+#define TEX_VRAM  (2 * BANK)    /* banks A and C, texture slots 0 and 1 */
 
 struct tex_slot {
     uint32_t key;      /* srca << 16 | size; 0 = empty */
@@ -29,6 +30,7 @@ static struct tex_slot tex[TEX_SLOTS];
 static uint32_t tex_used;      /* bytes of bank A allocated */
 static uint16_t depth;         /* commands drawn this frame: each one nearer */
 static unsigned missing;
+static unsigned dropped;       /* textures that didn't fit */
 
 static int32_t lut_offset(uint16_t colr)
 {
@@ -66,6 +68,7 @@ void vdp1_gx_upload_begin(const uint8_t *image)
     vram = image;
     memset(tex, 0, sizeof tex);
     tex_used = 0;
+    dropped = 0;
 
     vramSetBankE(VRAM_E_LCD);
     unsigned n = 0;
@@ -75,6 +78,7 @@ void vdp1_gx_upload_begin(const uint8_t *image)
         VRAM_E[n++] = be16(vram + a) & 0x7FFF;
     vramSetBankE(VRAM_E_TEX_PALETTE);
     vramSetBankA(VRAM_A_LCD);
+    vramSetBankC(VRAM_C_LCD);
 }
 
 /* Only 4-bpp colour-table textures so far (the terrain's mode). Rows are
@@ -90,15 +94,20 @@ void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod)
     unsigned cw = size_code(w), ch = size_code(h);
     unsigned tw = 8u << cw, th = 8u << ch;
     uint32_t bytes = tw * th / 2;
-    if (tex_used + bytes > TEX_VRAM)
+    if (tex_used < BANK && tex_used + bytes > BANK)
+        tex_used = BANK;                      /* a texture stays in one bank */
+    if (tex_used + bytes > TEX_VRAM) {
+        dropped++;
         return;
+    }
     struct tex_slot *s = find(key, true);
     if (!s)
         return;
 
     static uint8_t row[512];
     const uint8_t *src = vram + (uint32_t)srca * 8;
-    uint16_t *dst = (uint16_t *)((uint8_t *)VRAM_A + tex_used);
+    uint16_t *dst = tex_used < BANK ? (uint16_t *)((uint8_t *)VRAM_A + tex_used)
+                                    : (uint16_t *)((uint8_t *)VRAM_C + tex_used - BANK);
     for (unsigned y = 0; y < th; y++) {
         const uint8_t *in = src + (y < h ? y : h - 1) * (w / 2);
         for (unsigned x = 0; x < tw / 2; x++) {
@@ -117,7 +126,8 @@ void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod)
 
 void vdp1_gx_upload_end(void)
 {
-    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankA(VRAM_A_TEXTURE_SLOT0);
+    vramSetBankC(VRAM_C_TEXTURE_SLOT1);
 }
 
 void vdp1_gx_begin(void)
@@ -137,6 +147,17 @@ static void vertex_colour(uint16_t g)
 {
     unsigned r = g & 31, gr = g >> 5 & 31, b = g >> 10 & 31;
     GFX_COLOR = RGB15(r > 15 ? 31 : r * 2, gr > 15 ? 31 : gr * 2, b > 15 ? 31 : b * 2);
+}
+
+/* A Gouraud polygon's colour: each channel plus (gouraud - 16), saturated. */
+static uint16_t gouraud_add(uint16_t colr, uint16_t g)
+{
+    uint16_t out = 0;
+    for (int sh = 0; sh < 15; sh += 5) {
+        int v = (colr >> sh & 31) + (g >> sh & 31) - 16;
+        out |= (uint16_t)((v < 0 ? 0 : v > 31 ? 31 : v) << sh);
+    }
+    return out;
 }
 
 void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
@@ -166,12 +187,8 @@ void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
             missing++;
         }
     }
-    if (!textured) {
+    if (!textured)
         GFX_TEX_FORMAT = 0;
-        if (kind == 4)
-            for (int i = 0; i < 4; i++)
-                g[i] = c->colr;
-    }
 
     /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
     int16_t u0 = 0, u1 = (int16_t)(w << 4), v0 = 0, v1 = (int16_t)(h << 4);
@@ -182,8 +199,10 @@ void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
 
     glBegin(GL_QUADS);
     for (int i = 0; i < 4; i++) {
-        if (kind == 4 && !(c->pmod & 4))
-            GFX_COLOR = g[i] & 0x7FFF;
+        if (kind == 4 && (c->pmod & 4))
+            GFX_COLOR = gouraud_add(c->colr, g[i]);
+        else if (kind == 4)
+            GFX_COLOR = c->colr & 0x7FFF;
         else
             vertex_colour(g[i]);
         if (textured)
@@ -202,4 +221,10 @@ unsigned vdp1_gx_end(void)
 unsigned vdp1_gx_missing(void)
 {
     return missing;
+}
+
+void vdp1_gx_tex_stats(unsigned *used, unsigned *dropped_out)
+{
+    *used = tex_used;
+    *dropped_out = dropped;
 }

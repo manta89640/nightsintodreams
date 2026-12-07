@@ -102,12 +102,12 @@ Next:
       The VDP2 state comes from `tools/vdp2_snapshot.py` (packed into the ROM) until the game
       code builds it; the sky
       scroll is a stand-in for the game's.
-- [x] The child and NiGHTS on the DSi: the player's draw (`port/common/player_draw.c`) and the
-      palace's NiGHTS, exact to the game's draw in every demo as far as the game state is
-      ([game.md](game.md)); `landview.c` Z-merges their list (list 0) with the terrain's by
-      bucket. Still drawn black and untextured: next are the light manager (`func_0604E2B8`,
-      its slots and the stage code that picks their presets) and the textures
-      (`tex_init_tables` / `tex_load_list` into the VDP1 VRAM image, and the face animation).
+- [x] The child and NiGHTS on the DSi: the player's draw (`port/common/player_draw.c`), the
+      palace's NiGHTS, the light manager (`light.c`) and the textures (`tex.c`), exact to the
+      game's draw in every demo while the game state is ([game.md](game.md)); `landview.c`
+      Z-merges their list (list 0) with the terrain's by bucket, and clips and fogs at each
+      stage's own distance (672 units). Texture VRAM: banks A and C (256 KB; the bottom-screen
+      log moved to bank H), 188–194 KB used with the terrain and the bodies.
 - [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
       code at run time, so black for now), the HUD layers, RBG0 as 3D
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D

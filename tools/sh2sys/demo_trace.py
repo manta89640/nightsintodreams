@@ -10,9 +10,11 @@ Each tick's record holds, as the game's big-endian bytes:
   lists  for each object list, its (pool index, handler) pairs in order
   pl_idx, cam_idx  the pool indices of the player and camera objects
   morph  CRC-32 of NiGHTS' morph buffers (D_06026B00 .. D_060288C4)
-  light  light slots 0 and 1 as the player's and the palace NiGHTS'
-         func_06028904 read them: each a
-         direction (D_060FEAAC + 12 * slot) and 64 colours (D_060FEB0C + 128 * slot)
+  lights CRC-32 of the light manager's slots, directions and ramps
+         (D_060FEA2C .. D_060FEF0C)
+  light2 GBR_LIGHT2_DIR (12 bytes)
+  textab CRC-32 of model_texture_table's first 212 entries, the ones every
+         stage has (the face animation picks their pixels)
   draw   each poly_draw_model call made with the player or the palace's
          NiGHTS (player_obj_p2): the model's address, then the top matrix
   gouraud  CRC-32 of the Gouraud colours their draws wrote
@@ -38,10 +40,10 @@ OBJ_POOL = 0x060D0000
 OBJ_LISTS = 0x060FFFA0
 CACHE_DIR = os.path.join(ROOT, "build", "test_cache")
 MORPH_RAM = (0x06026B00, 0x060288C4)
-LIGHT0_DIR = 0x060FEAAC       # light slot 0: the player's
-LIGHT0_RAMP = 0x060FEB0C
-LIGHT1_DIR = 0x060FEAB8       # slot 1: every other body's
-LIGHT1_RAMP = 0x060FEB8C
+LIGHTS = (0x060FEA2C, 0x060FEF0C)
+LIGHT2_DIR = 0x060FFE28
+MODEL_TEX_TABLE = 0x060ED000
+MODEL_TEX_BOOT = 212
 PLAYER_OBJ_P2 = 0x060F3068
 PLAYER_DRAW = 0x06028904      # func_06028904: the player's light, form and anim step
 POLY_DRAW_MODEL = 0x0601F434
@@ -78,7 +80,6 @@ class DrawWatch:
         s.hooks[POLY_DRAW_MODEL] = self._poly_draw
 
     def reset(self):
-        self.light = bytes(280)
         self.draw = []
         self.ranges = []      # [start, end] of each body's Gouraud colours
 
@@ -87,11 +88,6 @@ class DrawWatch:
 
     def _player_draw(self, s):
         if self._watched(s):
-            # Each body's slot, as it reads it: 0 for the player, 1 for the rest.
-            if s.r[1] == s.rd(PLAYER_OBJ, 4):
-                self.light = _hw(s, LIGHT0_DIR, 12) + _hw(s, LIGHT0_RAMP, 128) + self.light[140:]
-            else:
-                self.light = self.light[:140] + _hw(s, LIGHT1_DIR, 12) + _hw(s, LIGHT1_RAMP, 128)
             g = s.rd(s.r[1] + 28, 2) * 8
             self.ranges.append([g, g])
         return TAP
@@ -112,10 +108,13 @@ def snapshot(s, watch=None):
     cam = s.rd(CAM_OBJ, 4)
     draw = {}
     if watch is not None:
-        draw = {"light": watch.light, "draw": b"".join(watch.draw),
+        draw = {"draw": b"".join(watch.draw),
                 "gouraud": zlib.crc32(watch.gouraud(s)).to_bytes(4, "big")}
         watch.reset()
     return {
+        "lights": zlib.crc32(_hw(s, LIGHTS[0], LIGHTS[1] - LIGHTS[0])).to_bytes(4, "big"),
+        "light2": _hw(s, LIGHT2_DIR, 12),
+        "textab": zlib.crc32(_hw(s, MODEL_TEX_TABLE, MODEL_TEX_BOOT * 8)).to_bytes(4, "big"),
         "morph": zlib.crc32(_hw(s, MORPH_RAM[0], MORPH_RAM[1] - MORPH_RAM[0])).to_bytes(4, "big"),
         **draw,
         "pl": _hw(s, pl, 80) if pl else b"",

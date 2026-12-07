@@ -139,6 +139,8 @@ If culled, `GBR_CULL_PARITY ^= 1` and `obj+30 = (obj+30 & ~1) | 0x80 | GBR_CULL_
 
 ## 5. Lighting, Gouraud Shading, and Fog
 
+- **The light manager (`func_0604E2B8`, ported in `port/common/light.c`):** 8 slots at `D_060FEA2C` (16 bytes: preset wanted, preset shown, request priority, fade ticks left, yaw, pitch), each with a direction (`D_060FEAAC`) and 64-colour ramp (`D_060FEB0C`). Bodies use slot 0 (the player) or 1 (any other). On draw ticks, for each slot: a new preset starts a fade over the preset's length (`D_0604E5B4`: fade ticks, flags, yaw, pitch, spin speed, ramp); yaw, pitch and each 5-bit ramp channel step `1/fade` of the way; the priority is cleared. Then each direction is `(-sin(pitch)·cos(yaw), sin(yaw), cos(pitch)·cos(yaw))`, or `GBR_LIGHT2_DIR` for presets with flag 8 (8–13). Code asks for a preset with a priority (`if (prio > slot.prio) { slot.prio = prio; slot.want = preset; }`), every tick; the highest wins, ties go to the first.
+
 - **`light_set_dir` (`0x0600CC8E`, `src/game/0600C9C8.s`):** Takes colour ramp pointer `r8`, 16.16 direction `(r5, r6, r7)`, and object scale `r4`. If `r4 != 0x10000`, divides each component by `r4` using `DIVU` (`(v << 16) / r4`). Rotates the direction by `GBR_CAM_YAW` (Y-axis) and `-GBR_CAM_PITCH` (X-axis), storing `{ramp, lx, ly, lz}` at `light` (`0x0600CD50`).
 - **`light_shade_model` (`0x0600CF6C`, `src/game/0600CF6C.s`):**
   1. For each vertex normal `n` in `model->normals`: rotates `n` by the top matrix's 3×3 rotation, computes `dot = rx*lx + ry*ly + rz*lz` (`mac.l` + `xtrct`), computes `idx = max(((int16_t)((uint32_t)dot >> 10)) + 62, 0) & 126` (no upper clamp; wraps mod 128), and fetches the RGB555 colour `light.ramp[idx >> 1]` into `light_vertex_colors[i]`.

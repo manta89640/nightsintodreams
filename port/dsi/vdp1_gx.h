@@ -22,5 +22,6 @@ void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud);
 unsigned vdp1_gx_end(void);   /* commands drawn */
 
 unsigned vdp1_gx_missing(void);   /* commands drawn untextured: texture not uploaded */
+void vdp1_gx_tex_stats(unsigned *used, unsigned *dropped);   /* texture VRAM bytes; uploads that didn't fit */
 
 #endif

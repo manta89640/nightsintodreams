@@ -943,6 +943,23 @@ static void face_step(struct player_state *ps, const struct obj_node *obj,
         }
         ps->face[3] = (uint8_t)ticks;
         ps->face[2] = (uint8_t)(step + 1);
+        /* The step's words after its two bytes: for each of the table's
+         * texture slots, a byte offset into tex_vram_addr_table, or < 0 for
+         * the slot's own pixels. Slots are byte offsets from D_060ECFF0. */
+        if (w->tex) {
+            uint32_t tbl = tables[form > 2 ? 2 : form];
+            const uint8_t *st = nights_at(w, script + (uint32_t)step * stride + 2u, stride - 2u);
+            const uint8_t *slots = nights_at(w, tbl + 2u, stride - 2u);
+            for (uint32_t k = 0; st && slots && k < (stride - 2u) / 2u; k++) {
+                int32_t e = ((int16_t)be16(slots + k * 2u) - 16) / 8;
+                int16_t f = (int16_t)be16(st + k * 2u);
+                if (e < 0 || e >= TEX_MODEL_MAX) {
+                    continue;
+                }
+                struct tex_entry *te = &w->tex->model[e];
+                te->srca = (f >= 0 && f / 2 < TEX_FRAMES_MAX) ? w->tex->frames[f / 2] : te->pad;
+            }
+        }
         return;
     }
 }
@@ -984,7 +1001,56 @@ static void set_body_word4(struct obj_node *obj, uint16_t v)
     obj->b.work0[5] = (uint8_t)v;
 }
 
-static void flight_dash_stop(struct player_state *ps)
+/* D_0602B1EC: NiGHTS' texture slots that blink while dashing: per slot, its
+ * byte offset from D_060ECFF8, then two frames' byte offsets into
+ * tex_vram_addr_table; -1 ends. */
+#define DASH_TEX_SLOTS 0x0602B1ECu
+
+/* func_0602B168: while no morph runs, the slots show one frame or the other
+ * by bit 1 of the dash timer. The second frame's loop branches back into the
+ * first's, so only the first slot ever shows its second frame. */
+static void dash_textures_blink(const struct player_state *ps, const struct obj_node *obj,
+                                const struct player_world *w)
+{
+    uint8_t stage = w->gs->stage;
+    if (!w->tex || (obj->b.work0[7] & 1u) || stage == 13 || stage == 15 || ps->anim.morph_timer) {
+        return;
+    }
+    unsigned pick = (ps->dash_timer & 2u) ? 2u : 1u;
+    for (uint32_t a = DASH_TEX_SLOTS;; a += 6u) {
+        const uint8_t *e = nights_at(w, a, 6);
+        if (!e || (int16_t)be16(e) < 0) {
+            return;
+        }
+        int32_t slot = ((int16_t)be16(e) - 8) / 8;
+        unsigned f = be16(e + pick * 2u) / 2u;
+        if (slot < TEX_MODEL_MAX && f < TEX_FRAMES_MAX) {
+            w->tex->model[slot].srca = w->tex->frames[f];
+        }
+        pick = 1;
+    }
+}
+
+/* func_0602B1C6: the slots back to their own pixels. */
+static void dash_textures_restore(const struct obj_node *obj, const struct player_world *w)
+{
+    if (!w->tex || (obj->b.work0[7] & 1u)) {
+        return;
+    }
+    for (uint32_t a = DASH_TEX_SLOTS;; a += 6u) {
+        const uint8_t *e = nights_at(w, a, 6);
+        if (!e || (int16_t)be16(e) < 0) {
+            return;
+        }
+        int32_t slot = ((int16_t)be16(e) - 8) / 8;
+        if (slot < TEX_MODEL_MAX) {
+            w->tex->model[slot].srca = w->tex->model[slot].pad;
+        }
+    }
+}
+
+static void flight_dash_stop(struct player_state *ps, const struct obj_node *obj,
+                             const struct player_world *w)
 {
     ps->dash = 0;
     ps->dash_timer = 0;
@@ -995,6 +1061,7 @@ static void flight_dash_stop(struct player_state *ps)
         ps->anim.morph_id = 0;
         ps->anim.alt_next = 23;
     }
+    dash_textures_restore(obj, w);
 }
 
 static void flight_dash_accel(struct player_state *ps)
@@ -1009,22 +1076,26 @@ static void flight_dash_accel(struct player_state *ps)
 }
 
 /* func_06024172 / func_060242B0: drill dash and normal thrust buildup. */
-static void flight_dash_step(struct player_state *ps, const struct player_world *w)
+static void flight_dash_step(struct player_state *ps, const struct obj_node *obj,
+                             const struct player_world *w)
 {
     uint8_t stock = w->dash_stock ? *w->dash_stock : 0;
     if (ps->dash < 0) {
         /* func_060242B0: forced/no-stock dash countdown */
+        if (!(ps->dash & 2)) {
+            dash_textures_blink(ps, obj, w);
+        }
         uint8_t t = (uint8_t)(ps->dash_timer - 1);
         ps->dash_timer = t;
         if (t == 0) {
             ps->dash_timer = 30;
             if (ps->dash & 2) {
-                flight_dash_stop(ps);
+                flight_dash_stop(ps, obj, w);
                 return;
             }
             ps->dash = (int8_t)(ps->dash & 127);
             if ((int8_t)stock <= 0 || ps->anim.motion_req == 0x0064) {
-                flight_dash_stop(ps);
+                flight_dash_stop(ps, obj, w);
                 return;
             }
         }
@@ -1063,15 +1134,16 @@ static void flight_dash_step(struct player_state *ps, const struct player_world 
     /* Holding dash button */
     uint8_t btns = (uint8_t)(ps->dash & 0x70u);
     if ((ps->held & btns) == 0u) {
-        flight_dash_stop(ps);
+        flight_dash_stop(ps, obj, w);
         return;
     }
+    dash_textures_blink(ps, obj, w);   /* .L060242F0 */
     uint8_t t = (uint8_t)(ps->dash_timer - 1);
     ps->dash_timer = t;
     if (t == 0) {
         ps->dash_timer = 30;
         if ((int8_t)stock <= 0) {
-            flight_dash_stop(ps);
+            flight_dash_stop(ps, obj, w);
             return;
         }
         if (w->dash_stock) {
@@ -1579,7 +1651,7 @@ void player_common(struct player_state *ps, struct obj_node *obj,
 static void flight_move(struct player_state *ps, struct obj_node *obj,
                         const struct player_world *w)
 {
-    flight_dash_step(ps, w);
+    flight_dash_step(ps, obj, w);
 
     /* func_06024606 -> func_06024612 */
     struct player_flight_state pf;

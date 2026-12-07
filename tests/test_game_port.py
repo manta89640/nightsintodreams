@@ -509,6 +509,26 @@ static void print_state(const struct stage_play *sp, const char *tag)
     cam_pack(&sp->cam, cam, gcam);
     printf("%s", tag);
     hex(pl, 80); hex(r12, 64); hex(r13, 64); hex(cam, 80); hex(gcam, 52);
+    static uint8_t lights[0x4E0];
+    light_pack(&sp->light, lights);
+    hex_crc(lights, sizeof lights);
+    uint8_t l2[12];
+    for (int k = 0; k < 3; k++) {
+        uint32_t v = (uint32_t)sp->light2_dir[k];
+        l2[k * 4] = (uint8_t)(v >> 24); l2[k * 4 + 1] = (uint8_t)(v >> 16);
+        l2[k * 4 + 2] = (uint8_t)(v >> 8); l2[k * 4 + 3] = (uint8_t)v;
+    }
+    hex(l2, 12);
+    static uint8_t tt[212 * 8];
+    for (unsigned i = 0; i < 212; i++) {
+        const struct tex_entry *e = &sp->tex.model[i];
+        uint16_t w[4] = { e->srca, e->size, e->colr, e->pad };
+        for (int k = 0; k < 4; k++) {
+            tt[i * 8 + k * 2] = (uint8_t)(w[k] >> 8);
+            tt[i * 8 + k * 2 + 1] = (uint8_t)w[k];
+        }
+    }
+    hex_crc(tt, sizeof tt);
     hex_crc(sp->morph.ram, sizeof sp->morph.ram);
     /* The draw: each part's model address and matrix, then the Gouraud CRC. */
     printf(" ");
@@ -560,23 +580,14 @@ static void cmd_stage(char **a)
     f.demo = slurp(a[4], &f.demo_size);
     f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
     f.pcomh = slurp(a[6], &f.pcomh_size);
-    uint32_t light_size = 0;
-    uint8_t *light = slurp(a[7], &light_size);   /* 280 bytes a tick: 2 x (dir, ramp) */
+    f.pltex = slurp(a[7], &f.pltex_size);
+    f.vdp1_vram = draw_vram;
     int stage = atoi(a[8]), loading = atoi(a[9]), ticks = atoi(a[10]);
     static struct stage_play sp;
     stage_demo_init(&sp, &f, (uint8_t)stage, loading);
     sp.draw = &draw_target;
     print_state(&sp, "S");
     for (int t = 0; t < ticks; t++) {
-        for (int slot = 0; slot < 2; slot++) {
-            if ((uint32_t)(t + 1) * 280u > light_size)
-                break;
-            const uint8_t *l = light + t * 280 + slot * 140;
-            for (int k = 0; k < 3; k++)
-                sp.light_dir[slot][k] = (int32_t)be32(l + k * 4);
-            for (int k = 0; k < 64; k++)
-                sp.light_ramp[slot][k] = be16(l + 12 + k * 2);
-        }
         draw_begin();
         stage_demo_tick(&sp);
         print_state(&sp, "T");
@@ -654,6 +665,8 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "terrain.c"),
         os.path.join(PORT_COMMON, "stage.c"),
         os.path.join(PORT_COMMON, "player_draw.c"),
+        os.path.join(PORT_COMMON, "light.c"),
+        os.path.join(PORT_COMMON, "tex.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
            f"-I{PORT_COMMON}"] + c_files + ["-o", exe]
@@ -1221,9 +1234,9 @@ def test_ground(exe):
 # Byte ranges not compared: the work-block and pose pointers in the player
 # body, and the target pointer in the camera body (game addresses).
 POINTERS = {"pl": (8, 20), "cam": (16, 20)}
-FIELDS = ("pl", "r12", "r13", "cam", "gcam", "morph", "draw", "gouraud")
+FIELDS = ("pl", "r12", "r13", "cam", "gcam", "lights", "light2", "textab", "morph", "draw", "gouraud")
 STATE_FIELDS = ("pl", "r12", "r13", "cam", "gcam")
-DRAW_FIELDS = ("morph", "draw", "gouraud")
+DRAW_FIELDS = ("lights", "light2", "textab", "morph", "draw", "gouraud")
 GRD_STEMS = {0: "ALPS", 2: "SNOW", 4: "FORES", 6: "OCEAN", 8: "RUBBE", 10: "MAGNE"}
 
 
@@ -1267,16 +1280,12 @@ def _first_diff(game, c_parts, fields):
 def replay_one(exe, stage, ticks):
     """Runs the demo in the game (tools/sh2sys, cached) and in the port from
     the same start. Returns (ticks matched, ticks compared, first divergence
-    or None, then the same two for the player's draw: the morph buffers, the
-    parts drawn and their Gouraud colours); the start state counts as tick -1."""
+    or None, then the same two for the player's draw: the light manager, the
+    morph buffers, the parts drawn and their Gouraud colours); the start state
+    counts as tick -1."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     from sh2sys import demo_trace
     start, recs = demo_trace.record(stage, ticks)
-    with tempfile.NamedTemporaryFile(suffix=".light", delete=False) as lf:
-        # The player's light, as the game had it at each tick's draw.
-        for r in recs:
-            lf.write(r.get("light") or bytes(280))
-        light = lf.name
     files = [os.path.join(FILES_DIR, "0NIGHTS"),
              os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
              os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
@@ -1284,13 +1293,10 @@ def replay_one(exe, stage, ticks):
              os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
              os.path.join(PRS_DIR, "RD%dPH.BIN" % (stage // 2 + 1)),
              os.path.join(PRS_DIR, "PCOMH.BIN"),
-             light]
-    try:
-        out = subprocess.check_output(
-            [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
-            text=True).splitlines()
-    finally:
-        os.unlink(light)
+             os.path.join(PRS_DIR, "PLTEX.BIN")]
+    out = subprocess.check_output(
+        [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
+        text=True).splitlines()
     result = []
     for fields in (STATE_FIELDS, DRAW_FIELDS):
         matched, div = 0, None
@@ -1315,9 +1321,11 @@ def replay_one(exe, stage, ticks):
 #  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
 EXACT_TICKS = {0: 1254, 2: 973, 4: 875, 6: 1491, 8: 939, 10: 1428}
 
-# Ticks the player's draw (morph buffers, parts drawn, Gouraud colours) is
-# exact for.
-EXACT_DRAW_TICKS = {0: 1255, 2: 1841, 4: 877, 6: 1491, 8: 939, 10: 1429}
+# Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
+# Gouraud colours) is exact for. In DEMO00, 02, 06 and 10 the lights diverge
+# the tick after the stage's spawner frees the Ideya Palace, which the port
+# keeps (its light requests go on).
+EXACT_DRAW_TICKS = {0: 1095, 2: 951, 4: 877, 6: 1039, 8: 939, 10: 1095}
 
 
 def test_demo_replay(exe, ticks, jobs):

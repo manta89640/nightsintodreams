@@ -12,6 +12,8 @@
 #include "game.h"
 #include "ground.h"
 #include "landscape.h"
+#include "light.h"
+#include "tex.h"
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
@@ -31,6 +33,9 @@ struct stage_files {
     uint32_t rd_hdr_size;
     const uint8_t *pcomh;    /* PCOMH.BIN, at 0x06080000 */
     uint32_t pcomh_size;
+    const uint8_t *pltex;    /* PLTEX.BIN, at 0x00280000 */
+    uint32_t pltex_size;
+    uint8_t *vdp1_vram;      /* the caller's VDP1 VRAM image for the textures, or NULL */
     const uint8_t *plmot;    /* PLMOT.BIN */
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
@@ -50,12 +55,23 @@ struct stage_play {
     struct mtx_stack ms;
     struct gmem mem;         /* the model data and morph buffers at their game addresses */
     struct anim_morph morph; /* NiGHTS' morph buffers, shared by both NiGHTS */
-    /* Set by the caller to draw the player and the palace's NiGHTS on draw
-     * ticks, with the light slots (D_060FEAAC, D_060FEB0C: 0 for the player,
-     * 1 for the rest) until the light manager is ported. */
+    /* Set by the caller to draw the player and the palace's NiGHTS on draw ticks. */
     struct player_draw_target *draw;
-    int32_t light_dir[2][3];
-    uint16_t light_ramp[2][64];
+    struct light_mgr light;  /* func_0604E2B8 */
+    struct tex_state tex;    /* textures in VDP1 VRAM and their tables */
+    /* The view as each stage overlay's init sets it (PRG3P 0x060B0080, ...). */
+    int32_t far_clip;        /* GBR_FAR_CLIP_OBJ, GBR_FAR_CLIP */
+    int16_t fog_near;        /* GBR_FOG_NEAR */
+    int16_t fog_scale;       /* GBR_FOG_SCALE */
+    uint16_t fog_r, fog_g, fog_b; /* GBR_FOG_R/G/B */
+    int32_t light2_dir[3];   /* GBR_LIGHT2_DIR: set by Nightmaren #0 as it follows the player */
+    uint8_t stage_lights_on; /* the overlay's per-tick code runs from the second tick */
+    struct {                 /* Nightmaren #0 (func_060344F0, index 0) */
+        uint8_t state;
+        int32_t orbit_r;     /* obj+72: 16.16 */
+        uint16_t ang0, ang1, ang2; /* obj+64..68 */
+        int32_t x, y, z;
+    } nm0;
     struct {                 /* NiGHTS waiting in the Ideya Palace (player_obj_p2) */
         struct obj_node *obj;
         struct player_state ps; /* work blocks D_06021B8C, D_06021BCC; pose D_06021C0C */
