@@ -1,4 +1,4 @@
-/* asm/game/06028904.s, asm/game/060289B0.s (func_06028CC8) */
+/* asm/game/06028904.s, asm/game/060289B0.s (func_060289B0, func_06028CC8) */
 #include "player_draw.h"
 
 #include "be.h"
@@ -31,23 +31,71 @@ static void model_at(const struct gmem *mem, uint32_t addr, struct model_raw *ou
     out->normals = h ? gmem_at(mem, be32(h + 20), out->num_points * 12u) : NULL;
 }
 
+/* func_06028904: the form's {parts, bones} (D_060288C4; D_060288E4 for player
+ * 2 in stages 13 and 15). */
+static const uint8_t *body_form(const struct gmem *mem, uint8_t stage, const struct obj_node *obj)
+{
+    uint16_t word6 = (uint16_t)(obj->b.work0[6] << 8 | obj->b.work0[7]);
+    uint32_t table = FORM_TABLE;
+    if ((word6 & 1u) && (stage == 13 || stage == 15)) {
+        table = FORM_TABLE_BOSS;
+    }
+    return gmem_at(mem, table + ((word6 & 0x70u) >> 1), 8);
+}
+
+/* The body's place, scale and turn, at (x, y, z): the root translation is
+ * turned by the body's angles, so the pose's root stays where the object is. */
+static void body_root(struct mtx_stack *ms, const struct obj_node *obj,
+                      const struct player_state *ps, int32_t px, int32_t py, int32_t pz)
+{
+    const struct obj_body *o = &obj->b;
+    const struct anim_pose *pose = &ps->anim.pose;
+    int32_t x = pose->trans[0], y = pose->trans[1], z = -pose->trans[2];
+    int32_t s, c, nx;
+    math_sincos_fx(o->rot_x, &s, &c);
+    nx = math_fxmul(c, x) - math_fxmul(s, z);
+    z = math_fxmul(c, z) + math_fxmul(s, x);
+    x = nx;
+    math_sincos_fx(o->rot_z, &s, &c);
+    nx = math_fxmul(c, x) + math_fxmul(s, y);
+    y = math_fxmul(c, y) - math_fxmul(s, x);
+    x = nx;
+    math_sincos_fx((int16_t)-o->rot_y, &s, &c);
+    nx = math_fxmul(c, x) - math_fxmul(s, z);
+    z = math_fxmul(c, z) + math_fxmul(s, x);
+    x = nx;
+    mtx_translate(ms, px - x, py - y, pz - z);
+    mtx_scale(ms, (int32_t)o->gfx, (int32_t)o->gfx, (int32_t)o->gfx);
+    mtx_rot_y(ms, o->rot_y);
+    int16_t bank = (int16_t)(0x4000 + ps->body_turn); /* r13+20, PRG6P 0x060BC568 */
+    mtx_rot_z(ms, (int16_t)(-(o->rot_z + bank) - bank));
+    mtx_rot_y(ms, (int16_t)(o->rot_x - ps->yaw_bank));
+}
+
+/* Places bone k on its parent; roll is added to its z turn. */
+static void bone_place(struct mtx_stack *ms, const struct gmem *mem, uint32_t bones,
+                       const struct anim_pose *pose, unsigned k, int16_t roll)
+{
+    const uint8_t *off = gmem_at(mem, bones + k * 12u, 12);
+    const int16_t *a = &pose->angles[k * 3u];
+    int8_t fmt = pose->axis_format;
+
+    if (off) {
+        mtx_translate(ms, (int32_t)be32(off), (int32_t)be32(off + 4), (int32_t)be32(off + 8));
+    }
+    mtx_rot_z(ms, (int16_t)(a[0] + roll));
+    mtx_rot_y(ms, a[1]);
+    if (k == 0 ? fmt <= 0 : fmt == 0) {   /* GBR_MODEL_FLAG: which axes the keyframes have */
+        mtx_rot_x(ms, a[2]);
+    }
+}
+
 /* One bone: place it on its parent and draw its part. roll is how the body's
  * roll turns it: +1 for the chest and head, -1 for the thighs and shins. */
 static void bone(struct body *b, unsigned k, int roll)
 {
     const struct gmem *mem = b->env->mem;
-    const uint8_t *off = gmem_at(mem, b->bones + k * 12u, 12);
-    const int16_t *a = &b->pose->angles[k * 3u];
-    int8_t fmt = b->pose->axis_format;
-
-    if (off) {
-        mtx_translate(b->ms, (int32_t)be32(off), (int32_t)be32(off + 4), (int32_t)be32(off + 8));
-    }
-    mtx_rot_z(b->ms, (int16_t)(a[0] + roll * b->roll));
-    mtx_rot_y(b->ms, a[1]);
-    if (k == 0 ? fmt <= 0 : fmt == 0) {   /* GBR_MODEL_FLAG: which axes the keyframes have */
-        mtx_rot_x(b->ms, a[2]);
-    }
+    bone_place(b->ms, mem, b->bones, b->pose, k, (int16_t)(roll * b->roll));
 
     const uint8_t *pp = gmem_at(mem, b->parts + k * 4u, 4);
     if (!pp) {
@@ -106,12 +154,7 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
         t->gouraud[t->n_gouraud].start = t->gouraud[t->n_gouraud].end = b.gouraud;
         t->n_gouraud++;
     }
-    uint16_t word6 = (uint16_t)(o->work0[6] << 8 | o->work0[7]);
-    uint32_t table = FORM_TABLE;
-    if ((word6 & 1u) && (env->stage == 13 || env->stage == 15)) {
-        table = FORM_TABLE_BOSS;
-    }
-    const uint8_t *form = gmem_at(env->mem, table + ((word6 & 0x70u) >> 1), 8);
+    const uint8_t *form = body_form(env->mem, env->stage, obj);
     if (!form) {
         return;
     }
@@ -129,28 +172,7 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
     b.roll = ps->roll_bank;
 
     mtx_push(ms);
-    /* The root translation turned by the body's angles, so the pose's root
-     * stays where the object is. */
-    int32_t x = b.pose->trans[0], y = b.pose->trans[1], z = -b.pose->trans[2];
-    int32_t s, c, nx;
-    math_sincos_fx(o->rot_x, &s, &c);
-    nx = math_fxmul(c, x) - math_fxmul(s, z);
-    z = math_fxmul(c, z) + math_fxmul(s, x);
-    x = nx;
-    math_sincos_fx(o->rot_z, &s, &c);
-    nx = math_fxmul(c, x) + math_fxmul(s, y);
-    y = math_fxmul(c, y) - math_fxmul(s, x);
-    x = nx;
-    math_sincos_fx((int16_t)-o->rot_y, &s, &c);
-    nx = math_fxmul(c, x) - math_fxmul(s, z);
-    z = math_fxmul(c, z) + math_fxmul(s, x);
-    x = nx;
-    mtx_translate(ms, o->x - x, o->y - y, o->z - z);
-    mtx_scale(ms, (int32_t)o->gfx, (int32_t)o->gfx, (int32_t)o->gfx);
-    mtx_rot_y(ms, o->rot_y);
-    int16_t bank = (int16_t)(0x4000 + ps->body_turn); /* r13+20, PRG6P 0x060BC568 */
-    mtx_rot_z(ms, (int16_t)(-(o->rot_z + bank) - bank));
-    mtx_rot_y(ms, (int16_t)(o->rot_x - ps->yaw_bank));
+    body_root(ms, obj, ps, o->x, o->y, o->z);
 
     bone(&b, 0, 0);          /* hips */
     mtx_push(ms);
@@ -180,4 +202,34 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
         bone(&b, 14, 0);
     }
     mtx_pop(ms);
+}
+
+void player_hand_pos(const struct gmem *mem, uint8_t stage, const struct obj_node *obj,
+                     const struct player_state *ps, struct vec3 *out)
+{
+    static const struct vec3 origin;   /* D_0602AF54 */
+    out->x = out->y = out->z = 0;
+    const uint8_t *form = body_form(mem, stage, obj);
+    if (!form) {
+        return;
+    }
+    uint32_t bones = be32(form + 4);
+    const struct anim_pose *pose = &ps->anim.pose;
+    struct mtx_stack ms;
+    mtx_init(&ms);
+    mtx_push_identity(&ms);
+    body_root(&ms, obj, ps, 0, 0, 0);
+    /* The head (D_060289A4) and the other hand (D_060F30CC) are worked out on
+     * copies of the matrix that are popped again; only bones 0, 1 and 6..8
+     * lead to this hand. */
+    bone_place(&ms, mem, bones, pose, 0, 0);
+    bone_place(&ms, mem, bones, pose, 1, ps->roll_bank);
+    bone_place(&ms, mem, bones, pose, 6, 0);
+    bone_place(&ms, mem, bones, pose, 7, 0);
+    bone_place(&ms, mem, bones, pose, 8, 0);
+    const uint8_t *off = gmem_at(mem, bones + 8u * 12u, 12);
+    if (off) {   /* the last bone's offset once more, out to the fingertips */
+        mtx_translate(&ms, (int32_t)be32(off), (int32_t)be32(off + 4), (int32_t)be32(off + 8));
+    }
+    mtx_transform_points(&ms, &origin, out, 1);
 }

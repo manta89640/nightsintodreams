@@ -1453,18 +1453,21 @@ def replay_one(exe, stage, ticks):
 # Ticks each demo is exact for, and why the next isn't:
 #  - DEMO00 (Alps): exact to the end.
 #  - DEMO02 (Snow): exact to the end.
-#  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
-#    0x060B10B8; player mode 16, func_06022988, not ported).
+#  - DEMO04 (Forest) tick 3487: the state compared here stays exact to the end,
+#    but from tick 3448 a Forest enemy (PRG3P 0x060BBDDC, not ported) on
+#    NiGHTS' trail moves where a paraloop may start (func_06018B1E), so the
+#    port forms a paraloop at 3487 that the game doesn't (test_sfx_port runs
+#    to this floor).
 #  - DEMO06 (Ocean): exact to the end.
 #  - DEMO08 (Rubber): exact to the end.
 #  - DEMO10 (Magnet) tick 2023: a Magnet enemy (PRG6P 0x060B8B4C / 0x060B920A)
 #    grabs NiGHTS and locks input (PLAYER_INPUT_LOCK).
-EXACT_TICKS = {0: 3600, 2: 3600, 4: 1852, 6: 3600, 8: 3600, 10: 2023}
+EXACT_TICKS = {0: 3600, 2: 3600, 4: 3487, 6: 3600, 8: 3600, 10: 2023}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
 # Gouraud colours) is exact for: every demo now matches at least as far as its
-# state does (Alps, Snow, Ocean, and Rubber to the end).
-EXACT_DRAW_TICKS = {0: 3600, 2: 3600, 4: 1853, 6: 3600, 8: 3600, 10: 2025}
+# state does (Alps, Snow, Forest, Ocean, and Rubber to the end).
+EXACT_DRAW_TICKS = {0: 3600, 2: 3600, 4: 3600, 6: 3600, 8: 3600, 10: 2025}
 
 
 def test_demo_replay(exe, ticks, jobs):

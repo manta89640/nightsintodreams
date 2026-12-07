@@ -31,6 +31,7 @@ SITES = {
     0x06023764, 0x06023790, 0x060237C2,                # a held jump's bounce on landing
     0x060241D2,                                        # NiGHTS' dash
     0x0602427E, 0x0602429C, 0x06024374, 0x06024394,    # its end
+    0x06022AE4,                                        # letting go of a held object
     0x06024B96,                                        # the L+R loop
     0x06032520,                                        # the dream's opening
     0x06033370,                                        # the Ideya closing in

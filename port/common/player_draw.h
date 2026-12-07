@@ -53,4 +53,9 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
                  struct mtx_stack *ms, const struct obj_node *obj,
                  const struct player_state *ps);
 
+/* func_060289B0: where the hand at the end of bones 6..8 is, relative to the
+ * object's position (D_060F30D8), in this tick's pose. */
+void player_hand_pos(const struct gmem *mem, uint8_t stage, const struct obj_node *obj,
+                     const struct player_state *ps, struct vec3 *out);
+
 #endif
