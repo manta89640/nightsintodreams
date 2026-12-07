@@ -594,6 +594,59 @@ static void cmd_stage(char **a)
     }
 }
 
+/* ---- Stage object spawner (func_060111D0, func_06011538, func_0601158C) ---- */
+static void spawn_test_stub(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct spawn_sys *ss = user;
+    spawn_check_despawn(ss, sys, obj);
+}
+
+static void spawn_test_bind(struct obj_node *obj, uint16_t idx, void *user)
+{
+    (void)idx;
+    (void)user;
+    obj->handler = spawn_test_stub;
+}
+
+static void cmd_spawn(const char *nights_path, const char *prg_path, int stage)
+{
+    uint32_t nsz = 0, psz = 0;
+    uint8_t *nights = slurp(nights_path, &nsz);
+    uint8_t *prg = slurp(prg_path, &psz);
+    static struct obj_sys objs;
+    static struct spawn_sys ss;
+    obj_init(&objs);
+    spawn_init(&ss, nights, nsz, prg, psz, (uint8_t)stage, spawn_test_bind, &ss);
+    printf("COUNT %u\n", (unsigned)ss.count);
+    char line[128];
+    while (fgets(line, sizeof(line), stdin)) {
+        long px, pz;
+        if (sscanf(line, "%ld %ld", &px, &pz) != 2) {
+            continue;
+        }
+        /* Run despawns first (simulating obj_list_stage before obj_list_effect),
+         * then spawn_step (obj_list_effect). */
+        obj_run_list(&objs, OBJ_LIST_STAGE, &ss);
+        spawn_step(&ss, &objs, (int16_t)px, (int16_t)pz);
+        int32_t i = objs.lists[OBJ_LIST_STAGE].head_idx;
+        int first = 1;
+        while (i >= 0) {
+            struct obj_node *n = &objs.pool[i];
+            if (!first) putchar(' ');
+            first = 0;
+            printf("%u:%08x:%d:%d:%d:%d:%d:%d:%d:%d",
+                   (unsigned)(n->spawn_slot - 1u), (unsigned)n->handler_id,
+                   (int)(n->b.x >> 16), (int)(n->b.y >> 16), (int)(n->b.z >> 16),
+                   (int)n->b.course, (int)(n->b.course_pos >> 16),
+                   (int)n->b.rot_x, (int)n->b.rot_y, (int)n->b.rot_z);
+            i = n->next_idx;
+        }
+        putchar('\n');
+    }
+    free(nights);
+    free(prg);
+}
+
 /* ---- Ground heights (func_0601030C, func_06010348) ---- */
 static void cmd_ground(const char *grd_path, const char *rd_hdr_path, int stage)
 {
@@ -638,6 +691,8 @@ int main(int argc, char **argv)
         cmd_stage(argv + 2);
     } else if (strcmp(argv[1], "ground") == 0 && argc >= 5) {
         cmd_ground(argv[2], argv[3], atoi(argv[4]));
+    } else if (strcmp(argv[1], "spawn") == 0 && argc >= 5) {
+        cmd_spawn(argv[2], argv[3], atoi(argv[4]));
     } else {
         return 1;
     }
@@ -646,29 +701,18 @@ int main(int argc, char **argv)
 """
 
 
+# The port's game code the harnesses build (test_sfx_port uses it too).
+PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
+    "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
+    "spawn", "stage", "player_draw", "light", "tex", "sfx")]
+
+
 def build_harness(tmpdir):
     src = os.path.join(tmpdir, "harness.c")
     exe = os.path.join(tmpdir, "harness")
     with open(src, "w") as f:
         f.write(HARNESS_C)
-    c_files = [
-        src,
-        os.path.join(PORT_COMMON, "obj.c"),
-        os.path.join(PORT_COMMON, "game.c"),
-        os.path.join(PORT_COMMON, "anim.c"),
-        os.path.join(PORT_COMMON, "player.c"),
-        os.path.join(PORT_COMMON, "camera.c"),
-        os.path.join(PORT_COMMON, "mtx.c"),
-        os.path.join(PORT_COMMON, "model.c"),
-        os.path.join(PORT_COMMON, "sprite.c"),
-        os.path.join(PORT_COMMON, "ground.c"),
-        os.path.join(PORT_COMMON, "terrain.c"),
-        os.path.join(PORT_COMMON, "stage.c"),
-        os.path.join(PORT_COMMON, "player_draw.c"),
-        os.path.join(PORT_COMMON, "light.c"),
-        os.path.join(PORT_COMMON, "tex.c"),
-        os.path.join(PORT_COMMON, "sfx.c"),
-    ]
+    c_files = [src] + PORT_SOURCES
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
            f"-I{PORT_COMMON}"] + c_files + ["-o", exe]
     subprocess.run(cmd, check=True)
@@ -1214,6 +1258,99 @@ def _ground_points(stage):
     return pts, out
 
 
+def test_spawn(exe, nights_bytes):
+    """Differential check of spawn_init / spawn_step (func_060111D0, 06011538,
+    0601158C) against the original SH-2 code across all 6 normal stages."""
+    rng = random.Random(0x5A0A5A0A)
+    total_steps = 0
+    total_objs = 0
+    for stage, name, prg_file, _demo in NORMAL_STAGES:
+        prg_path = os.path.join(PRS_DIR, prg_file)
+        with open(prg_path, "rb") as f:
+            prg_bytes = f.read()
+        s = make_sys(nights_bytes)
+        s.load_bin(ADDR_PRG_OVERLAY, prg_bytes)
+        s.call(ADDR_OBJ_INIT)
+        s.wr(ADDR_GBR + 20, 1, stage)
+        s.wr(ADDR_GBR + 30, 1, 0)  # 1P mode
+        s.call(0x060111D0)
+        sh2_count = s.rd(ADDR_GBR + 912, 4)
+
+        # Build a 25-step walk covering the stage's start area and moving forward/back.
+        px, pz = 0x1100, 0x0B00
+        steps = []
+        for k in range(25):
+            steps.append((px, pz))
+            px = max(0x0100, min(0x2200, px + rng.randint(-0x180, 0x180)))
+            pz = max(0x0100, min(0x1800, pz + rng.randint(-0x180, 0x180)))
+
+        c_lines = subprocess.check_output(
+            [exe, "spawn", os.path.join(FILES_DIR, "0NIGHTS"), prg_path, str(stage)],
+            input="".join(f"{x} {z}\n" for x, z in steps),
+            text=True,
+        ).splitlines()
+        assert c_lines[0] == f"COUNT {sh2_count}", f"spawn count {name}: C={c_lines[0]} SH2={sh2_count}"
+
+        PL_ADDR = 0x060F4000
+        SPAWNER_OBJ = 0x060F4100
+        s.wr(0x060F3064, 4, PL_ADDR)  # player_obj
+        # Allocate a dummy node for func_06011538/158C; player_trail is at 0x060DE000?
+        # Read player_trail and player_trail_head addresses directly from func_060115C0's pool!
+        trail_addr = s.rd(0x06011600, 4)
+        trail_head_addr = s.rd(0x06011604, 4)
+        s.wr(trail_head_addr, 2, 16)  # (head - 16) & 0xFF0 == 0
+        s.wr(trail_addr + 0, 2, steps[0][0] & 0xFFFF)
+        s.wr(trail_addr + 8, 2, steps[0][1] & 0xFFFF)
+
+        OBJ_LIST_STAGE = 0x060FFFB0
+        SLOTS_BASE = 0x060FD7FC
+        for k, (x, z) in enumerate(steps):
+            # Simulate despawn on obj_list_stage (0x06011A08) before spawner runs
+            node = s.rd(OBJ_LIST_STAGE, 4)
+            while node and not (node & 0x80000000):
+                nxt = s.rd(node, 4)
+                slot = s.rd(node + 8, 4)
+                if slot and _s8(s.rd(slot + 1, 1)) < 0:
+                    s.wr(slot + 1, 1, 1)
+                    s.call(ADDR_OBJ_FREE, r1=node + 16)
+                node = nxt
+
+            s.wr(PL_ADDR + 48, 4, (x << 16) & 0xFFFFFFFF)
+            s.wr(PL_ADDR + 56, 4, (z << 16) & 0xFFFFFFFF)
+            if k == 0:
+                s.call(0x06011538, r1=SPAWNER_OBJ + 16)
+            else:
+                s.call(0x0601158C, r1=SPAWNER_OBJ + 16)
+            s.wr(trail_addr + 0, 2, x & 0xFFFF)
+            s.wr(trail_addr + 8, 2, z & 0xFFFF)
+
+            # Collect obj_list_stage from SH-2
+            sh2_items = []
+            node = s.rd(OBJ_LIST_STAGE, 4)
+            while node and not (node & 0x80000000):
+                slot = s.rd(node + 8, 4)
+                ridx = (slot - SLOTS_BASE) // 4
+                hid = s.rd(node + 12, 4)
+                b = node + 16
+                ox = _s16(s.rd(b + 48, 2))
+                oy = _s16(s.rd(b + 52, 2))
+                oz = _s16(s.rd(b + 56, 2))
+                crs = _s8(s.rd(b + 31, 1))
+                cpos = _s16(s.rd(b + 60, 2))
+                rx = _s16(s.rd(b + 22, 2))
+                ry = _s16(s.rd(b + 24, 2))
+                rz = _s16(s.rd(b + 26, 2))
+                sh2_items.append(f"{ridx}:{hid:08x}:{ox}:{oy}:{oz}:{crs}:{cpos}:{rx}:{ry}:{rz}")
+                node = s.rd(node, 4)
+            sh2_line = " ".join(sh2_items)
+            assert c_lines[k + 1] == sh2_line, (
+                f"spawn {name} step {k} ({x:#x},{z:#x}):\n  C  : {c_lines[k+1][:200]}\n  SH2: {sh2_line[:200]}"
+            )
+            total_steps += 1
+            total_objs += len(sh2_items)
+    return total_steps, total_objs
+
+
 def test_ground(exe):
     total = 0
     for stage, name, _prg, _demo in NORMAL_STAGES:
@@ -1234,7 +1371,7 @@ def test_ground(exe):
 # ---------------------------------------------------------------------------
 # Byte ranges not compared: the work-block and pose pointers in the player
 # body, and the target pointer in the camera body (game addresses).
-POINTERS = {"pl": (8, 20), "cam": (16, 20)}
+POINTERS = {"pl": (8, 20), "r12": (32, 36), "cam": (16, 20)}
 FIELDS = ("pl", "r12", "r13", "cam", "gcam", "lights", "light2", "textab", "morph", "draw", "gouraud")
 STATE_FIELDS = ("pl", "r12", "r13", "cam", "gcam")
 DRAW_FIELDS = ("lights", "light2", "textab", "morph", "draw", "gouraud")
@@ -1314,19 +1451,22 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00 (Alps) tick 1254, DEMO10 (Magnet) tick 1428: NiGHTS hits a stage
-#    object (Ideya Capture / ring, flags=0x30, motion 0x48); stage objects not ported.
-#  - DEMO02 (Snow) tick 973: NiGHTS touches a stage object (r12+18 = 0x753e).
-#  - DEMO04 (Forest) tick 875: child touches a course-trigger stage object (crs=1).
-#  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
-#  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
-EXACT_TICKS = {0: 1254, 2: 973, 4: 875, 6: 1491, 8: 939, 10: 1428}
+#  - DEMO00 (Alps) tick 2519: NiGHTS brings the Ideya back to the Palace
+#    and the next mare starts (func_0603D9E8 .L0603DE18, not ported).
+#  - DEMO02 (Snow): exact to the end.
+#  - DEMO04 (Forest) tick 1852: NiGHTS takes hold of a pole (PRG3P
+#    0x060B10B8; player mode 16, func_06022988, not ported).
+#  - DEMO06 (Ocean): exact to the end.
+#  - DEMO08 (Rubber) tick 3066: the child lands on a Rubber spring object
+#    (PRG5P 0x060BD200, not ported), which puts it on course 9.
+#  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
+#    NiGHTS' body (r13+20).
+EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3066, 10: 1709}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
-# Gouraud colours) is exact for. In DEMO00, 02, 06 and 10 the lights diverge
-# the tick after the stage's spawner frees the Ideya Palace, which the port
-# keeps (its light requests go on).
-EXACT_DRAW_TICKS = {0: 1095, 2: 951, 4: 877, 6: 1039, 8: 939, 10: 1095}
+# Gouraud colours) is exact for. Each demo's lights diverge where a stage
+# object the port has (or doesn't) asks for a light preset not ported yet.
+EXACT_DRAW_TICKS = {0: 1549, 2: 1360, 4: 1853, 6: 1753, 8: 2279, 10: 1699}
 
 
 def test_demo_replay(exe, ticks, jobs):
@@ -1368,6 +1508,8 @@ def main():
 
         n_ground = test_ground(exe)
         print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
+        n_sp_steps, n_sp_objs = test_spawn(exe, nights_bytes)
+        print(f"  [PASS] stage spawner (func_060111D0, func_06011538/158C): {n_sp_steps} steps ({n_sp_objs} stage objs) exact")
 
         for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
             name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]

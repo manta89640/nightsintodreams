@@ -1,110 +1,220 @@
 /*
- * The Saturn shows NBG0 at 352x224; here the same window is resampled to
- * 256x192 into a direct-colour bitmap background, so the framing matches. A
- * tiled DS background can't hold it: an 8-bpp 512x1024 layer has far more
- * than the 1024 distinct 8x8 tiles a DS background can address. The decoded
- * layer stays in main RAM (up to 1 MB).
+ * The stage's VDP2 background layers behind the 3D layer. The Saturn shows
+ * them at 352x224; here each is resampled to 256x192 into a direct-colour
+ * bitmap background, so the framing matches. A tiled DS background can't
+ * hold them: an 8-bpp 512x1024 layer has far more than the 1024 distinct 8x8
+ * tiles a DS background can address. The decoded layers stay in main RAM.
  *
- * The 256x256 bitmap is a wrapping ring: DS column u always shows layer
+ * Each 256x256 bitmap is a wrapping ring: DS column u always shows layer
  * column u * 352/256 and row v layer row v * 224/192, so a scroll moves the
  * background in hardware and only the newly exposed columns and rows are
  * resampled.
+ *
+ * Two layers at most: the back one in bank B (BG3), the front one in bank D
+ * (BG2), drawn over it either plainly, its colour 0 transparent where the
+ * layer's transparency is on, or added to it, which the DS's alpha blending
+ * does with both weights at 16 (VDP2 colour calculation in add mode).
  */
 #include <nds.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include "platform/platform.h"
 #include "common/vdp2.h"
 #include "sky.h"
 
 #define SAT_W 352
 #define SAT_H 224
+#define RING_BYTES (256 * 256 * 2)
 
-static int bg = -1;
-static uint16_t *layer;
-static unsigned layer_w, layer_h;
-static bool drawn;
-static int cur_u, cur_v;          /* DS column and row at the window's top left */
+struct ring {
+    int bg;
+    uint16_t *gfx;
+    uint16_t *layer;          /* the decoded layer, RGB555, bit 15 opaque */
+    unsigned w, h;
+    bool drawn;
+    int cur_u, cur_v;         /* DS column and row at the window's top left */
+};
+
+static struct ring back = { .bg = -1 }, front = { .bg = -1 };
+static bool front_adds;
+static bool shown;
+
+/* Which layers each normal stage shows, back to front, and how (the stage's
+ * PRINA/PRIR priorities and CCCTL; Alps' NBG1 rainbows have no room). */
+static const struct {
+    enum vdp2_layer back, front;
+    bool has_front, adds;
+} stage_layers[6] = {
+    { VDP2_NBG0, VDP2_RBG0, true, false },   /* Alps: the mountains and lake over the sky */
+    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Snow */
+    { VDP2_NBG0, VDP2_NBG1, true, true },    /* Forest: the canopy added */
+    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Ocean */
+    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Rubber */
+    { VDP2_RBG0, VDP2_NBG0, true, true },    /* Magnet: the storm added over the clouds */
+};
+static unsigned stage_index;
+
+static void compose_capture(uint16_t *pixels);
 
 void sky_init(void)
 {
     vramSetBankB(VRAM_B_MAIN_BG_0x06000000);
-    bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    bgWrapOn(bg);
-    bgSetPriority(bg, 3);
+    vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
+    back.bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
+    front.bg = bgInit(2, BgType_Bmp16, BgSize_B16_256x256, 8, 0);   /* 0x06020000 */
+    back.gfx = bgGetGfxPtr(back.bg);
+    front.gfx = bgGetGfxPtr(front.bg);
+    bgWrapOn(back.bg);
+    bgWrapOn(front.bg);
+    bgSetPriority(back.bg, 3);
+    bgSetPriority(front.bg, 2);
     bgSetPriority(0, 0);      /* the 3D layer in front */
-    BG_PALETTE[0] = 0;        /* backdrop where the sky is transparent */
+    BG_PALETTE[0] = 0;        /* the back screen: black in every stage */
+    plat_set_capture_compose(compose_capture);
     sky_show(false);
+}
+
+static bool decode(struct ring *r, const struct vdp2 *v, enum vdp2_layer layer)
+{
+    r->layer = vdp2_layer_image(v, layer, &r->w, &r->h);
+    r->drawn = false;
+    if (r->layer && ((r->w & (r->w - 1)) || (r->h & (r->h - 1)))) {
+        free(r->layer);       /* fill() wraps with masks */
+        r->layer = NULL;
+    }
+    return r->layer != NULL;
+}
+
+static void clear(struct ring *r)
+{
+    free(r->layer);
+    r->layer = NULL;
+    r->drawn = false;
 }
 
 bool sky_load(unsigned vdp2_stage)
 {
     struct vdp2 v;
-    free(layer);
-    layer = NULL;
-    drawn = false;
+    stage_index = (vdp2_stage >> 1) % 6;
+    clear(&back);
+    clear(&front);
     if (!vdp2_load_snapshot(&v, vdp2_stage))
         return false;
-    layer = vdp2_layer_image(&v, VDP2_NBG0, &layer_w, &layer_h);
+    bool ok = decode(&back, &v, stage_layers[stage_index].back);
+    if (stage_layers[stage_index].has_front)
+        decode(&front, &v, stage_layers[stage_index].front);
+    front_adds = stage_layers[stage_index].adds;
     vdp2_free(&v);
-    if (layer && ((layer_w & (layer_w - 1)) || (layer_h & (layer_h - 1)))) {
-        free(layer);          /* fill() wraps with masks */
-        layer = NULL;
-    }
-    return layer != NULL;
+    return ok;
 }
 
 void sky_show(bool on)
 {
-    if (bg < 0)
+    if (back.bg < 0)
         return;
-    if (on && layer)
-        bgShow(bg);
+    shown = on;
+    if (on && back.layer)
+        bgShow(back.bg);
     else
-        bgHide(bg);
+        bgHide(back.bg);
+    if (on && front.layer)
+        bgShow(front.bg);
+    else
+        bgHide(front.bg);
+    REG_BLDCNT = on && front.layer && front_adds
+                 ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP : BLEND_NONE;
+    REG_BLDALPHA = 16 | 16 << 8;
 }
 
-/* Resample DS columns [u0, u1) of DS rows [v0, v1) into the ring. The
- * layers are 512 or 1024 pixels a side, so wrapping is a mask. */
-static void fill(int u0, int u1, int v0, int v1)
+/* Resample DS columns [u0, u1) of DS rows [v0, v1) into a ring. The layers
+ * are 512 or 1024 pixels a side, so wrapping is a mask. */
+static void fill(const struct ring *r, int u0, int u1, int v0, int v1)
 {
     static uint16_t col_of[SCREEN_WIDTH];
     if (u1 <= u0 || v1 <= v0)
         return;
     for (int u = u0; u < u1; u++)
-        col_of[u - u0] = (uint16_t)((int)((int64_t)u * SAT_W / SCREEN_WIDTH) & (int)(layer_w - 1));
-    uint16_t *dst = bgGetGfxPtr(bg);
+        col_of[u - u0] = (uint16_t)((int)((int64_t)u * SAT_W / SCREEN_WIDTH) & (int)(r->w - 1));
     for (int v = v0; v < v1; v++) {
-        const uint16_t *src = layer + (size_t)((int)((int64_t)v * SAT_H / SCREEN_HEIGHT) & (int)(layer_h - 1)) * layer_w;
-        uint16_t *row = dst + (v & 255) * 256;
+        const uint16_t *src = r->layer + (size_t)((int)((int64_t)v * SAT_H / SCREEN_HEIGHT) & (int)(r->h - 1)) * r->w;
+        uint16_t *row = r->gfx + (v & 255) * 256;
         for (int u = u0; u < u1; u++)    /* 16-bit writes: VRAM takes no byte writes */
             row[u & 255] = src[col_of[u - u0]];
     }
 }
 
-void sky_draw(int x, int y)
+static void scroll(struct ring *r, int x, int y)
 {
-    if (!layer)
+    if (!r->layer)
         return;
     /* x, y: the Saturn window's top left in layer pixels. */
     int u = (int)((int64_t)x * SCREEN_WIDTH / SAT_W), v = (int)((int64_t)y * SCREEN_HEIGHT / SAT_H);
-    int du = u - cur_u, dv = v - cur_v;
-    if (!drawn || du <= -SCREEN_WIDTH || du >= SCREEN_WIDTH || dv <= -SCREEN_HEIGHT || dv >= SCREEN_HEIGHT) {
-        fill(u, u + SCREEN_WIDTH, v, v + SCREEN_HEIGHT);
+    int du = u - r->cur_u, dv = v - r->cur_v;
+    if (!r->drawn || du <= -SCREEN_WIDTH || du >= SCREEN_WIDTH || dv <= -SCREEN_HEIGHT || dv >= SCREEN_HEIGHT) {
+        fill(r, u, u + SCREEN_WIDTH, v, v + SCREEN_HEIGHT);
     } else {
         /* Rows the window moved onto, whole; then the new columns of the rest. */
-        int keep0 = dv > 0 ? v : cur_v, keep1 = dv > 0 ? cur_v + SCREEN_HEIGHT : v + SCREEN_HEIGHT;
+        int keep0 = dv > 0 ? v : r->cur_v, keep1 = dv > 0 ? r->cur_v + SCREEN_HEIGHT : v + SCREEN_HEIGHT;
         if (dv > 0)
-            fill(u, u + SCREEN_WIDTH, cur_v + SCREEN_HEIGHT, v + SCREEN_HEIGHT);
+            fill(r, u, u + SCREEN_WIDTH, r->cur_v + SCREEN_HEIGHT, v + SCREEN_HEIGHT);
         else if (dv < 0)
-            fill(u, u + SCREEN_WIDTH, v, cur_v);
+            fill(r, u, u + SCREEN_WIDTH, v, r->cur_v);
         if (du > 0)
-            fill(cur_u + SCREEN_WIDTH, u + SCREEN_WIDTH, keep0, keep1);
+            fill(r, r->cur_u + SCREEN_WIDTH, u + SCREEN_WIDTH, keep0, keep1);
         else if (du < 0)
-            fill(u, cur_u, keep0, keep1);
+            fill(r, u, r->cur_u, keep0, keep1);
     }
-    drawn = true;
-    cur_u = u;
-    cur_v = v;
-    bgSetScroll(bg, u & 255, v & 255);
+    r->drawn = true;
+    r->cur_u = u;
+    r->cur_v = v;
+    bgSetScroll(r->bg, u & 255, v & 255);
+}
+
+void sky_draw(const struct sky_scroll *s)
+{
+    int32_t pos[3][2] = {
+        { s->nbg0_x, s->nbg0_y }, { s->nbg1_x, s->nbg1_y }, { s->rbg0_x, s->rbg0_y },
+    };
+    enum vdp2_layer b = stage_layers[stage_index].back, f = stage_layers[stage_index].front;
+    scroll(&back, pos[b][0] >> 16, pos[b][1] >> 16);
+    scroll(&front, pos[f][0] >> 16, pos[f][1] >> 16);
     bgUpdate();
+}
+
+static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)
+{
+    if (!r->layer)
+        return 0;
+    return r->gfx[((r->cur_v + (int)y) & 255) * 256 + ((r->cur_u + (int)x) & 255)];
+}
+
+/* The background layers under a 3D-only capture, as the DS's compositor
+ * draws them (the capture can't include bank D's layer: it writes there). */
+static void compose_capture(uint16_t *pixels)
+{
+    if (!shown || (!back.layer && !front.layer))
+        return;
+    for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
+        for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
+            uint16_t *p = &pixels[y * SCREEN_WIDTH + x];
+            if (*p & 0x8000)
+                continue;             /* the 3D layer drew here */
+            uint16_t b = ring_at(&back, x, y), f = ring_at(&front, x, y);
+            uint16_t out = b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
+            if (f & 0x8000) {
+                if (front_adds) {
+                    uint16_t sum = 0;
+                    for (int sh = 0; sh < 15; sh += 5) {
+                        unsigned c = (out >> sh & 31) + (f >> sh & 31);
+                        sum |= (uint16_t)((c > 31 ? 31 : c) << sh);
+                    }
+                    out = sum | 0x8000;
+                } else {
+                    out = f;
+                }
+            }
+            *p = out;
+        }
+    }
 }

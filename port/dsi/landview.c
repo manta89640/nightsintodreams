@@ -164,7 +164,8 @@ static void step(void)
     }
     stage_demo_tick(&play);
     if (tick > 0)       /* the game's sky starts a tick after the camera */
-        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x);
+        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
+                          play.gs.tick_count - 1);   /* as the tick saw it */
     tick++;
 }
 
@@ -186,7 +187,7 @@ void landview_advance(unsigned ticks)
 
 static void draw_sky(void)
 {
-    sky_draw(sky_pos.nbg0_x >> 16, sky_pos.nbg0_y >> 16);
+    sky_draw(&sky_pos);
 }
 
 /* Like the Saturn, the game runs at 60 ticks a second and is drawn every

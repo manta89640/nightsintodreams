@@ -62,5 +62,9 @@ void plat_set_result(bool ok);
 /* Captures the next displayed frame of the main screen for the test harness,
  * which saves it as <label>.png. Keeps the first 8; labels up to 11 characters. */
 void plat_capture_screen(const char *label);
+/* Set by whatever keeps a background in the capture's VRAM bank: the capture
+ * then takes the 3D layer alone and this draws the backgrounds under it
+ * (pixels with bit 15 clear are where the 3D layer is transparent). */
+void plat_set_capture_compose(void (*compose)(uint16_t *pixels));
 
 #endif

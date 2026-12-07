@@ -100,9 +100,11 @@ What the game does for a normal-stage demo (traced in `tools/sh2sys/stage.py`):
 `tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
 the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
 (`path_eval`, `path_place_obj`), `math_atan2`, `math_dist2d` (`0x06007D4A`), and angle stepping,
-flight velocity (`func_06024612`), the chase camera (`func_06030344`) on made-up inputs, and the
-floor, ceiling and surface type under a point (`func_0601030C`, `func_06010BA0`, and Snow's
-overhangs `func_06010348`, `func_06010BA4`).
+flight velocity (`func_06024612`), the chase camera (`func_06030344`) and per-stage height curves
+(`func_06031298`, `func_06031BA4`), the floor, ceiling and surface type under a point
+(`func_0601030C`, `func_06010BA0`, and Snow's overhangs `func_06010348`, `func_06010BA4`), and the
+`PRG*P.BIN` stage object placement loader and sliding-window spawner (`func_060111D0`,
+`func_06011538`, `func_0601158C`, `D_060118B4[0..9]`).
 
 It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
 with its own frame and all its objects; the port sets the stage up its own way
@@ -115,12 +117,12 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 
 | Demo | Exact ticks | Draw exact | First divergence |
 |---|---:|---:|---|
-| DEMO00 (Alps) | 1254 | 1095 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
-| DEMO02 (Snow) | 973 | 951 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
-| DEMO04 (Forest) | 875 | 877 | child triggers a stage object (`pl+30`, course `1`) |
-| DEMO06 (Ocean) | 1491 | 1039 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
-| DEMO08 (Rubber) | 939 | 939 | child yaw differs by `0x200` near the Ideya Palace (`pl+4`) |
-| DEMO10 (Magnet) | 1428 | 1095 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO00 (Alps) | 2519 | 1549 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
+| DEMO02 (Snow) | 3600 | 1360 | (exact to the end) |
+| DEMO04 (Forest) | 1852 | 1853 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
+| DEMO06 (Ocean) | 3600 | 1753 | (exact to the end) |
+| DEMO08 (Rubber) | 3066 | 2279 | The child lands on a spring object (`PRG5P 0x060BD200`), which puts it on course 9 (`pl+31`) |
+| DEMO10 (Magnet) | 1709 | 1699 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
@@ -133,9 +135,20 @@ floor (`PRG5P 0x060BF22A..0x060BF5DA` + `terrain_rubber_step`), the full opening
 height `func_0603EF88`, Nightmaren #1 `func_060344F0`), and NiGHTS' normal flight (`func_06022774`,
 `func_060238E4`, `func_06024172`, `func_060242B0`, `func_06024612`, `func_06023A8A`,
 `func_06023C40`, `func_060248A2`, `func_06024826`, `func_06024530`, `func_06024952`,
-`func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`). Not ported: the stage's
-interactive objects (rings, blue chips, Ideya Captures, enemies, currents, course triggers),
-tricks (`D_06024C60`), paraloops, and special camera curve opcodes (`-2..-6` in `func_06031BA4`).
+`func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`), NiGHTS touching the stage
+objects on the touch list (`D_060FB7F8`, `func_06016824`, `func_060268F8`: dashing through,
+rolling toward, or taking hold), paraloops (the trail manager `func_06017F80` and the paraloop
+`func_06018720`, `func_06018910`, `func_06017C90`; not the ribbon it draws), laps through the
+Ideya Palace bringing collected items back (`func_0603D9E8`, `func_0603E6C4`), blue chips and
+yellow stars (`func_06042880`, `0x06042B70`),
+Ideya Capture #0 taking chips (`func_0603F238`, `func_0603F5CC`, `func_0603F714`), solid models
+(`func_060176FC`), Ocean's geyser (`PRG4P 0x060B0554`) and launchers (`PRG4P 0x060B0C7C`,
+`func_060243A8`), boosters (`0x0604053C`, `func_0602441C`), and Snow's hopping snowman while it hops
+(`PRG2P 0x060BD0A0`). Not ported: most other stage objects (rings, enemies, currents, course
+triggers), holding on to an object (player mode 16, `func_06022988`), tricks (`D_06024C60`),
+special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
+random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
+ticks, and the slave SH-2's and VBlank's drawing, which only the emulator runs.
 
 The draw adds: the player's light, form and body (`func_06028904`, `func_06028CC8`), NiGHTS'
 morph buffers (`func_0602AFD4`, `func_0602B0A8`), the NiGHTS waiting in the Ideya Palace
@@ -149,8 +162,4 @@ priority 50 and `func_0602CB08`'s preset 8, the opening's 13, the palace's 6 for
 `model_texture_table`: the face animation (`func_0602B226`) and the dash's blinking slots
 (`func_0602B168`, whose second-frame loop jumps back into the first's, so only the first slot
 blinks; `func_0602B1C6` restores them). Not ported: the special draw `func_06029518`
-(`r12+1` bit 1), Nightmaren #0's other states, and the palace's lifetime: the stage's
-sliding-window spawner frees it once NiGHTS flies away (DEMO00 tick 1094, DEMO02 950,
-DEMO06 1038, DEMO10 1094), after which the port's palace still asks for its light.
-curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
-VBlank's drawing, which only the emulator runs.
+(`r12+1` bit 1) and Nightmaren #0's movement in its other states.
