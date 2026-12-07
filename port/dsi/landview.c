@@ -164,7 +164,8 @@ static void step(void)
     }
     stage_demo_tick(&play);
     if (tick > 0)       /* the game's sky starts a tick after the camera */
-        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x);
+        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
+                          play.gs.tick_count - 1);   /* as the tick saw it */
     tick++;
 }
 

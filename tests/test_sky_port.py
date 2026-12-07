@@ -21,6 +21,9 @@ TICKS = 400
 STAGES = {0: "Alps", 2: "Snow", 4: "Forest", 6: "Ocean", 8: "Rubber", 10: "Magnet"}
 GBR = 0x060FFC00
 PLAYER_OBJ = 0x060F3064
+RBG0_PARAMS = 0x060F68F8      # RBG0's rotation parameters in RAM (Mx at +0x44, My at +0x48)
+# The layers each stage's overlay scrolls besides NBG0.
+LAYERS = {0: ("nbg1", "rbg0"), 4: ("nbg1",), 10: ("rbg0",)}
 CACHE_DIR = os.path.join(ROOT, "build", "test_cache")
 
 HARNESS = r"""
@@ -34,14 +37,16 @@ int main(int argc, char **argv)
     struct cam_state cam;
     memset(&s, 0, sizeof s);
     memset(&cam, 0, sizeof cam);
-    long x, y, z, sn, cs, p, yw, px, odd;
-    while (scanf("%ld %ld %ld %ld %ld %ld %ld %ld %ld", &x, &y, &z, &sn, &cs, &p, &yw, &px, &odd) == 9) {
+    long x, y, z, sn, cs, p, yw, px, odd, tick;
+    while (scanf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld", &x, &y, &z, &sn, &cs, &p, &yw, &px, &odd, &tick) == 10) {
         cam.x = (int32_t)x; cam.y = (int32_t)y; cam.z = (int32_t)z;
         cam.sin_yaw = (int16_t)sn; cam.cos_yaw = (int16_t)cs;
         cam.pitch = (int16_t)p; cam.gbr_yaw = (int16_t)yw;
-        sky_scroll_update(&s, &cam, stage, odd != 0, (int32_t)px);
-        printf("%d %d %d %d %d %d\n", (int)s.travel_x, (int)s.travel_y, (int)s.pitch_y,
-               (int)s.yaw_x, (int)s.nbg0_x, (int)s.nbg0_y);
+        /* recorded after the frame's increment */
+        sky_scroll_update(&s, &cam, stage, odd != 0, (int32_t)px, (uint32_t)tick - 1);
+        printf("%d %d %d %d %d %d %d %d %d %d\n", (int)s.travel_x, (int)s.travel_y, (int)s.pitch_y,
+               (int)s.yaw_x, (int)s.nbg0_x, (int)s.nbg0_y, (int)s.nbg1_x, (int)s.nbg1_y,
+               (int)s.rbg0_x, (int)s.rbg0_y);
     }
     return 0;
 }
@@ -85,8 +90,10 @@ def record(stage):
         w = lambda a: s16(s.rd(a, 2))  # noqa: E731
         pl = s.rd(PLAYER_OBJ, 4)
         inputs = (l(GBR + 0xA0), l(GBR + 0xA4), l(GBR + 0xA8), w(GBR + 0xAC), w(GBR + 0xB0),
-                  w(GBR + 0xC0), w(GBR + 0xC2), l(pl + 48) if pl else 0, s.rd(GBR + 0x6E, 1))
-        outputs = tuple(l(GBR + 0x200 + 4 * i) for i in range(4)) + (l(GBR + 0x150), l(GBR + 0x154))
+                  w(GBR + 0xC0), w(GBR + 0xC2), l(pl + 48) if pl else 0, s.rd(GBR + 0x6E, 1),
+                  s.rd(GBR + 0x0C, 4))
+        outputs = (tuple(l(GBR + 0x200 + 4 * i) for i in range(4)) + (l(GBR + 0x150), l(GBR + 0x154))
+                   + (l(GBR + 0x160), l(GBR + 0x164), l(RBG0_PARAMS + 0x44), l(RBG0_PARAMS + 0x48)))
         recs.append((inputs, outputs))
     s.play(on_tick, TICKS)
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -96,7 +103,14 @@ def record(stage):
     return recs
 
 
-NAMES = ("travel_x", "travel_y", "pitch_y", "yaw_x", "nbg0_x", "nbg0_y")
+NAMES = ("travel_x", "travel_y", "pitch_y", "yaw_x", "nbg0_x", "nbg0_y",
+         "nbg1_x", "nbg1_y", "rbg0_x", "rbg0_y")
+
+
+def compared(stage):
+    """The outputs the stage's overlay writes."""
+    used = LAYERS.get(stage, ())
+    return [k for k, n in enumerate(NAMES) if k < 6 or n[:4] in used]
 
 
 def main():
@@ -113,7 +127,7 @@ def main():
         ok = True
         for stage, name in STAGES.items():
             recs = traces[stage]
-            if recs[0][1] != (0,) * 6:
+            if recs[0][1][:6] != (0,) * 6:
                 print("test_sky_port: %s: the game's sky ran on tick 0" % name)
                 ok = False
                 continue
@@ -121,10 +135,11 @@ def main():
             out = subprocess.run([exe, str(stage)], input=feed, capture_output=True,
                                  text=True, check=True).stdout.splitlines()
             bad = None
+            keys = compared(stage)
             for t, ((_, game), line) in enumerate(zip(recs[1:], out), 1):
                 c = tuple(int(v) for v in line.split())
-                if c != game:
-                    k = next(i for i in range(6) if c[i] != game[i])
+                if any(c[k] != game[k] for k in keys):
+                    k = next(k for k in keys if c[k] != game[k])
                     bad = "tick %d %s: game %08x, C %08x" % (t, NAMES[k], game[k] & 0xFFFFFFFF,
                                                              c[k] & 0xFFFFFFFF)
                     break

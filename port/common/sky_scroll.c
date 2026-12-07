@@ -46,7 +46,7 @@ static int32_t over_len(int32_t v, int32_t len)
 }
 
 void sky_scroll_update(struct sky_scroll *s, const struct cam_state *cam, unsigned stage,
-                       bool odd, int32_t player_x)
+                       bool odd, int32_t player_x, uint32_t tick_count)
 {
     if (stage == 2 && !odd)
         return;
@@ -79,4 +79,24 @@ void sky_scroll_update(struct sky_scroll *s, const struct cam_state *cam, unsign
         return;     /* Forest: the sky stays put under the trees */
     s->nbg0_x = s->yaw_x + tx;
     s->nbg0_y = s->pitch_y + ty + height[i];
+
+    if (stage == 0) {
+        /* PRG1P 0x060B070C: the mountains (RBG0) with the sky; the rainbows
+         * (NBG1) a quarter faster across. */
+        s->rbg0_x = s->nbg0_x;
+        s->rbg0_y = s->nbg0_y;
+        s->nbg1_x = s->nbg0_x + (s->nbg0_x >> 2);
+        s->nbg1_y = s->nbg0_y;
+    } else if (stage == 4) {
+        /* PRG3P 0x060B08F4: NBG1 at twice the sky's travel, drifting. */
+        s->nbg1_x = (s->travel_x >> 2) + s->yaw_x + (int32_t)(tick_count << 14);
+        s->nbg1_y = (s->travel_y >> 2) + s->pitch_y + 0x05000000;
+    } else if (stage == 10) {
+        /* PRG6P 0x060B02AA: the clouds below (RBG0), held between two heights. */
+        s->rbg0_x = (s->travel_x >> 3) + s->yaw_x;
+        int32_t y = (s->travel_y >> 3) + s->pitch_y + 0x03000000;
+        if (y >= 0x07100000)
+            y = 0x07100000;
+        s->rbg0_y = y >= 0x04000000 ? y : 0;
+    }
 }
