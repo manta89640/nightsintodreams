@@ -2400,6 +2400,274 @@ static void rubber_spring_init_handler(struct obj_sys *sys, struct obj_node *obj
     obj->handler_id = 0x060BD200u;
 }
 
+/* ---- Magnet (stage 10): body-turn manager & magnet objects (PRG6P) ---- */
+
+/* PRG6P 0x060BC51C / 0x060BC5B4: ease obj->rot_x 1/8 toward target,
+ * writing (next - pl->rot_z) >> 1 into player r13+20 (body_turn). */
+static int magnet_ease_angle(struct obj_node *obj, const struct obj_node *pl,
+                             struct player_state *ps, int16_t tgt16)
+{
+    int32_t cur = obj->b.rot_x;
+    int32_t tgt = tgt16;
+    int32_t diff = tgt - cur;
+    if (diff < 0) {
+        diff = -diff;
+    }
+    if (diff > 0x8000) {
+        tgt = (uint16_t)tgt;
+        cur = (uint16_t)cur;
+    }
+    int32_t next = ((int32_t)(int16_t)cur * 7 + tgt) >> 3;
+    obj->b.rot_x = (int16_t)next;
+    int32_t rem = tgt - next;
+    if (rem <= 0) {
+        rem = -rem;
+    }
+    ps->body_turn = (int16_t)((next - (int32_t)pl->b.rot_z) >> 1);
+    return rem <= 0x400;
+}
+
+/* PRG6P 0x060BC4E4: Magnet manager on obj_list_effect. */
+static void magnet_mgr_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (sp->mare == 2) {
+        obj_free(sys, obj);
+        return;
+    }
+    const struct obj_node *pl = sp->pl_obj;
+    switch (sp->mag.state) {
+    case 0: /* 0x060BC50C: idle */
+        obj->b.rot_x = (int16_t)(pl->b.rot_z + sp->pl.body_turn);
+        break;
+    case 1: /* 0x060BC51C: turning toward magnet target */
+        if (magnet_ease_angle(obj, pl, &sp->pl, sp->mag.target)) {
+            sp->mag.state = 2; /* 0x060BC580 */
+        }
+        break;
+    case 2: /* 0x060BC580: holding */
+        sp->pl.body_turn = (int16_t)(((int32_t)obj->b.rot_x - (int32_t)pl->b.rot_z) >> 1);
+        if (--sp->mag.timer < 0) {
+            sp->mag.state = 3; /* 0x060BC5B4 */
+            sp->mag.timer = 0;
+        }
+        break;
+    case 3: /* 0x060BC5B4: returning to pl->rot_z */
+        if (magnet_ease_angle(obj, pl, &sp->pl, pl->b.rot_z)) {
+            sp->mag.state = 0; /* 0x060BC50C */
+        }
+        break;
+    }
+}
+
+/* PRG6P 0x060BBB90[0..7]: rotate (course_delta, dy) into magnet-local space. */
+static void magnet_local(uint8_t dir, int32_t *io_x, int32_t *io_y)
+{
+    int32_t x = *io_x, y = *io_y, t;
+    switch (dir & 7u) {
+    case 0: /* 0x060BC16E */
+        y += (int32_t)0xFF920000;
+        break;
+    case 1: /* 0x060BC1A8 */
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = t;
+        break;
+    case 2: /* 0x060BC188 */
+        t = x;
+        x = -y;
+        y = t + (int32_t)0xFF810000;
+        break;
+    case 3: /* 0x060BC1D4 */
+        y = -y;
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    case 4: /* 0x060BC178 */
+        y = -(y + 0x007B0000);
+        x = -x;
+        break;
+    case 5: /* 0x060BC200 */
+        t = fxmul(0xB504, x - y);
+        y = -fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    case 6: /* 0x060BC198 */
+        t = x;
+        x = y;
+        y = -t + (int32_t)0xFF810000;
+        break;
+    case 7: /* 0x060BC22C */
+        x = -x;
+        t = fxmul(0xB504, x - y);
+        y = fxmul(0xB504, x + y) + (int32_t)0xFF880000;
+        x = -t;
+        break;
+    }
+    *io_x = x;
+    *io_y = y;
+}
+
+/* PRG6P 0x060BBC14: Magnet stage object (attracts same polarity, repels opposite). */
+static void magnet_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (obj->b.work0[0] == 0u && spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0u) {
+        /* Child branch (0x060BC134): solid model only. */
+        solid_collide(sp, obj, (uint32_t)obj->b.vz, 0x00010000,
+                      obj->b.x, obj->b.y, obj->b.z, 4,
+                      obj->b.rot_y, obj->b.rot_z, NULL);
+        return;
+    }
+    uint8_t m = obj->b.work0[12];
+    if (m != (uint8_t)sp->mare && !(m == 4u && (sp->mare == 1 || sp->mare == 3))) {
+        return;
+    }
+
+    int32_t r14 = obj->b.y - pl->b.y;
+    int32_t r13 = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
+                            pl->b.course, pl->b.course_pos);
+    magnet_local(obj->b.work0[8], &r13, &r14);
+
+    if (r14 > 0 && r14 <= 0x012C0000 &&
+        r13 <= 0x00500000 && r13 >= -0x00500000) {
+        sp->pl.vel_extra = 0;
+        sp->pl.grav_y = 0;
+        int far;
+        if (obj->b.work0[1] != sp->mag.polarity) {
+            /* Repel (0x060BBD1A). */
+            far = (r14 > 0x00140000);
+            int push_away = 0;
+            if (sp->mag.state != 2u) {
+                sp->mag.state = 1u;
+                sp->mag.target = (int16_t)(-obj->b.rot_z + 0x8000);
+                push_away = 1;
+            } else {
+                sp->mag.timer = 5;
+                int16_t rz = obj->b.rot_z;
+                int16_t pa = w0_s16(pl, 4);
+                int in_cone;
+                if (rz == (int16_t)0x8000) {
+                    in_cone = (pa > (int16_t)0xD556 && (int32_t)pa <= 0x2AAA);
+                } else {
+                    int32_t lo = (uint16_t)(-rz + 0x8000 - 0x2AAA);
+                    int32_t upa = (uint16_t)pa;
+                    in_cone = (upa > lo && upa <= lo + 0x5554);
+                }
+                if (in_cone && sp->pl.thrust > 0x00025000) {
+                    push_away = 1;
+                } else {
+                    if (obj->b.work0[13] != 1u) {
+                        int16_t nr = (int16_t)(-obj->b.rot_z);
+                        w0_set16(pl, 4, nr);
+                        sp->pl.inertia_ang = nr;
+                        sp->pl.pitch_ang = nr;
+                        pl->b.vy = -pl->b.vy;
+                        sp->pl.inertia = (int32_t)((uint32_t)(0x012C0000 - r14) >> 3);
+                        obj->b.work0[13] = 1u;
+                    }
+                    r13 = 0;
+                    r14 = 0;
+                }
+            }
+            if (push_away) {
+                obj->b.work0[13] = 2u;
+                r13 = 0;
+                r14 = -(0x00083400 - fxmul(0x700, r14));
+            }
+        } else {
+            /* Attract (0x060BBDF4). */
+            sp->mag.target = (int16_t)(-obj->b.rot_z);
+            sp->mag.state = 1u;
+            r13 = fxmul(0x800, r13);
+            int32_t r4 = fxmul(0x800, 0x005C0000);
+            if (r13 < 0) {
+                r4 = -r4;
+            }
+            r4 -= r13;
+            if (r4 > r13) {
+                r13 = r4;
+            }
+            r13 = -r13;
+            far = (r14 > 0x00140000);
+            r14 = fxmul(0x1000, r14);
+            int32_t r3 = fxmul(0x1000, 0x01901000) - r14;
+            if (r3 > 0x00038000) {
+                r3 = 0x00038000;
+            }
+            r14 = r3;
+        }
+        if (!far) {
+            obj->b.work0[0] = 1u;
+        }
+        int32_t s, c;
+        math_sincos(obj->b.rot_z, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        sp->push_vy = fxmul(c, r14) + fxmul(s, r13);
+        sp->push_vx = fxmul(c, r13) + fxmul(-s, r14);
+    } else {
+        obj->b.work0[13] = 0u;
+    }
+
+    /* Solid collision (0x060BBEA8..0x060BBF3E). */
+    int hit = 0;
+    int r = solid_collide(sp, obj, (uint32_t)obj->b.vz, 0x00010000,
+                          obj->b.x, obj->b.y, obj->b.z, 4,
+                          obj->b.rot_y, obj->b.rot_z, &hit);
+    if (r >= 0) {
+        if (hit & 1) {
+            int16_t nr = (int16_t)(-obj->b.rot_z);
+            w0_set16(pl, 4, nr);
+            pl->b.rot_z = nr;
+            sp->pl.inertia_ang = nr;
+            sp->pl.pitch_ang = nr;
+            if ((nr & 0x7FFF) == 0) {
+                pl->b.course_pos = obj->b.vx;
+            } else {
+                pl->b.y = obj->b.vy;
+            }
+        } else if ((obj->b.rot_z & 0x7FFF) != 0) {
+            pl->b.course_pos = obj->b.vx;
+        }
+    }
+    obj->b.vx = pl->b.course_pos;
+    obj->b.vy = pl->b.y;
+
+    if (sp->gs.draw_pass == 0u && obj->b.work0[0] != 0u) {
+        int16_t t = (int16_t)(w0_s16(obj, 2) + 1);
+        if (t == 60) {
+            sfx_play(3, 3, 8);          /* PRG6P 0x060BBFEC */
+            /* Knockback if within 190 units (0x060BBFFA..0x060BC06E) not ported. */
+            stage_collect_free(sp, sys, obj);
+            return;
+        }
+        w0_set16(obj, 2, t);
+    }
+}
+
+/* PRG6P 0x060BBBB0 (polarity 4) / 0x060BBBB6 (polarity 0): Magnet init. */
+static void magnet_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.work0[1] = (obj->handler_id == 0x060BBBB0u) ? 4u : 0u;
+    obj->b.vz = (w0_s16(obj, 2) != 0) ? (int32_t)0x060BC270u : (int32_t)0x060BC258u;
+    obj->b.work0[12] = (uint8_t)((uint16_t)obj->b.rot_x >> 12);
+    obj->b.work0[0] = 0u;
+    w0_set16(obj, 2, 0);
+    obj->b.work0[13] = 1u;
+    w0_set16(obj, 6, 1);
+    obj->b.work0[8] = (uint8_t)((uint16_t)obj->b.rot_z >> 13);
+    obj->handler = magnet_handler;
+    obj->handler_id = 0x060BBC14u;
+}
+
 /* 0x0604053C: a booster: flying within 40 units of it sends NiGHTS dashing
  * along its rot_z (func_0602441C). */
 static void booster_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -2473,6 +2741,11 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
          obj->handler_id == 0x060BE8A4u || obj->handler_id == 0x060BE8C0u ||
          obj->handler_id == 0x060BE8F6u)) {
         obj->handler = rubber_solid_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 10 &&
+        (obj->handler_id == 0x060BBBB0u || obj->handler_id == 0x060BBBB6u)) {
+        obj->handler = magnet_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -3306,6 +3579,11 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
         n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
         n->handler = rubber_ripple_handler;
         n->handler_id = 0x060BF584u;
+    }
+    if (stage == 10) {
+        n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
+        n->handler = magnet_mgr_handler;
+        n->handler_id = 0x060BC4E4u;
     }
     n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
     n->handler = ideya_handler;

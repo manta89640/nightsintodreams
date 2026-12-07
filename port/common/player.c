@@ -2197,6 +2197,7 @@ void player_pack(const struct player_state *ps, uint8_t r12[64], uint8_t r13[64]
     put16(r13 + 14, (uint16_t)ps->yaw_bank);
     put16(r13 + 16, (uint16_t)ps->prev_roll);
     put16(r13 + 18, (uint16_t)ps->roll_bank);
+    put16(r13 + 20, (uint16_t)ps->body_turn);
     for (int k = 0; k < 4; k++) {
         put16(r13 + 24 + 2 * k, (uint16_t)ps->hold_pos[k]);
     }

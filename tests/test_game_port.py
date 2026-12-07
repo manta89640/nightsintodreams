@@ -1458,14 +1458,14 @@ def replay_one(exe, stage, ticks):
 #    0x060B10B8; player mode 16, func_06022988, not ported).
 #  - DEMO06 (Ocean): exact to the end.
 #  - DEMO08 (Rubber): exact to the end.
-#  - DEMO10 (Magnet) tick 1709: a Magnet manager (PRG6P 0x060BC568) turns
-#    NiGHTS' body (r13+20).
-EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3600, 10: 1709}
+#  - DEMO10 (Magnet) tick 2023: a Magnet enemy (PRG6P 0x060B8B4C / 0x060B920A)
+#    grabs NiGHTS and locks input (PLAYER_INPUT_LOCK).
+EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3600, 10: 2023}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
 # Gouraud colours) is exact for: every demo now matches at least as far as its
 # state does (Snow, Ocean, and Rubber to the end).
-EXACT_DRAW_TICKS = {0: 2520, 2: 3600, 4: 1853, 6: 3600, 8: 3600, 10: 1711}
+EXACT_DRAW_TICKS = {0: 2520, 2: 3600, 4: 1853, 6: 3600, 8: 3600, 10: 2025}
 
 
 def test_demo_replay(exe, ticks, jobs):
