@@ -116,6 +116,15 @@ Next:
       projections, `sdiv.h`), drawing 3.0 ms, the sky 0.9 ms (a wrapping ring that only
       resamples what scrolls in), two game ticks 4.6 ms; the per-polygon loops run from ITCM
       (`PORT_HOT`). The music renderer is the largest cost left (~13.6 ms a picture).
+- [x] Hardware voices on the DSi ([sound.md](sound.md#hardware-voices-the-dsis-hybrid)): the
+      music's and effects' ordinary voices play on 14 of the DS's channels through calico's
+      ARM7 sound driver, timed to the frame by an ARM9 thread; the renderer keeps the driver,
+      envelopes, FM (at half rate) and the effect (at half rate). 169-279 ms of ARM9 a second
+      for the songs (fast renderer 248-386), within 0.2 dB of the exact player's level at the
+      median, 2-3 dB more above 4 kHz (no interpolation).
+- [ ] Sound under 150 ms of ARM9 a second: FM (75 ms/s in ALPS) and the blocks' bookkeeping
+      (62) are what is left; a lower rate for FM or for the renderer's own output would trade
+      what lies above 8 kHz.
 - [x] The second background layer: Alps' far mountains and lake (RBG0, plain over the sky),
       Forest's canopy (NBG1, added), Magnet's storm added over its clouds (NBG0 over RBG0), as
       each stage's priorities and colour calculation (CCCTL) set them. RBG0 is flat in the normal
