@@ -257,7 +257,7 @@
 .L0602B1A0:
 	.long D_060ECFF8
 .L0602B1A4:
-	.long D_060F0400
+	.long tex_vram_addr_table
 .L0602B1A8:
 	.long D_0602B1EC
 .L0602B1AC:

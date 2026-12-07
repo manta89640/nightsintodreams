@@ -971,7 +971,7 @@
 .L06044F34:
 	.long 0x00019800
 .L06044F38:
-	.long func_0601EC94
+	.long tex_init_tables
 .L06044F3C:
 	.long func_0601EB14
 .L06044F40:

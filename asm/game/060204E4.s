@@ -61,7 +61,7 @@
 	nop
 	mov.l	@(56,r1),r6
 	mov.w	@(6,r2),r0
-	bsr	func_06020A7C
+	bsr	spr_set_cmdcolr
 	mov.w	r0,@(4,r3)
 	mov.w	@(28,r1),r0
 	mov.w	r0,@(28,r3)
@@ -149,7 +149,7 @@
 	nop
 	mov.l	@(56,r1),r6
 	mov.w	@(6,r2),r0
-	bsr	func_06020A7C
+	bsr	spr_set_cmdcolr
 	mov.w	r0,@(4,r3)
 	mov.w	@(28,r1),r0
 	mov.w	r0,@(28,r3)
@@ -677,7 +677,7 @@
 	mov.l	@(768,gbr),r0
 	mov	r0,r6
 	mov.w	@(6,r2),r0
-	bsr	func_06020A7C
+	bsr	spr_set_cmdcolr
 	mov.w	r0,@(4,r3)
 	mov.w	@(28,r1),r0
 	mov.w	r0,@(28,r3)
@@ -710,7 +710,7 @@
 	.byte 0x85, 0x92, 0x30, 0xEC, 0x00, 0x0B, 0x81, 0x33
 	endlabel func_06020912
 
-	glabel func_06020A7C
+	glabel spr_set_cmdcolr
 	tst	#8,r0
 	bt	.L06020AAA
 	mov.b	@(8,r2),r0
@@ -780,7 +780,7 @@
 	mov.w	r0,@(6,r3)
 	dlabel D_06020AF2
 	.byte 0x01, 0x02
-	endlabel func_06020A7C
+	endlabel spr_set_cmdcolr
 
 	.section .data.06020AF4,"aw",@progbits
 	.p2align 2

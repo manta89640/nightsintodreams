@@ -4,7 +4,7 @@
 	.section .text.0600EE48,"ax",@progbits
 	.p2align 2
 
-	glabel func_0600EE48
+	glabel landscape_init
 	sts.l	pr,@-r15
 	mov.b	@(60,gbr),r0
 	tst	r0,r0
@@ -282,7 +282,7 @@
 	dlabel D_0600F0C4
 	.byte 0xE0, 0x01, 0x21, 0x00, 0xC4, 0x14, 0xD2, 0x0E, 0x40, 0x08, 0x00, 0x2E, 0x11, 0x01, 0xC7, 0x01
 	.byte 0x21, 0x06, 0x71, 0x04
-	endlabel func_0600EE48
+	endlabel landscape_init
 
 	glabel func_0600F0D8
 	sts.l	pr,@-r15

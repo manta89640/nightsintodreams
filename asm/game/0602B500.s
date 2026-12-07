@@ -311,7 +311,7 @@
 .L0602B73C:
 	.long VDP2_VRAM + 0x503FC
 .L0602B740:
-	.long func_0601EBA8
+	.long tex_load_stage
 .L0602B744:
 	.long func_060114EC
 .L0602B748:
@@ -383,7 +383,7 @@
 .L0602B7C0:
 	.long load_landscape
 .L0602B7C4:
-	.long func_0600EE48
+	.long landscape_init
 .L0602B7C8:
 	.long D_060D9074
 .L0602B7CC:

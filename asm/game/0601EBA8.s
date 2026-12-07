@@ -4,7 +4,7 @@
 	.section .text.0601EBA8,"ax",@progbits
 	.p2align 2
 
-	glabel func_0601EBA8
+	glabel tex_load_stage
 	sts.l	pr,@-r15
 	mov.l	.L0601EBEC,r2
 	mov.b	@(20,gbr),r0
@@ -17,7 +17,7 @@
 	mov.l	.L0601EBF0,r8
 	mov.l	@(844,gbr),r0
 	mov	r0,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov	r9,r0
 	mov.l	r0,@(852,gbr)
@@ -27,7 +27,7 @@
 	mov.l	@(r0,r2),r2
 	mov.l	@(848,gbr),r0
 	mov	r0,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov	r9,r0
 	mov.l	r0,@(856,gbr)
@@ -45,7 +45,7 @@
 	.long VDP1_VRAM
 .L0601EBF4:
 	.long D_06011B2C
-	endlabel func_0601EBA8
+	endlabel tex_load_stage
 
 	glabel func_0601EBF8
 	sts.l	pr,@-r15
@@ -60,7 +60,7 @@
 	mov.l	.L0601EC20,r8
 	mov.l	@(852,gbr),r0
 	mov	r0,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	lds.l	@r15+,pr
 	rts
@@ -82,7 +82,7 @@
 	mov.l	.L0601EC44,r8
 	mov.l	@(840,gbr),r0
 	mov	r0,r7
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	lds.l	@r15+,pr
 	rts
@@ -111,7 +111,7 @@
 	mov.l	.L0601EC8C,r8
 	mov.l	@(844,gbr),r0
 	mov	r0,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov.l	.L0601EC90,r2
 	mov.b	@(20,gbr),r0
@@ -125,7 +125,7 @@
 	mov.l	@(848,gbr),r0
 	mov	r0,r9
 	lds.l	@r15+,pr
-	bra	func_0601ED20
+	bra	tex_load_list
 	nop
 	.byte 0x00, 0x00
 .L0601EC88:
@@ -136,7 +136,7 @@
 	.long D_060C2EF4
 	endlabel func_0601EC48
 
-	glabel func_0601EC94
+	glabel tex_init_tables
 	sts.l	pr,@-r15
 	mov.l	.L0601ECC8,r0
 	mov.l	r0,@(832,gbr)
@@ -145,13 +145,13 @@
 	mov.l	.L0601ECD4,r7
 	mov.l	.L0601ECD8,r8
 	mov.l	.L0601ECDC,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov	r9,r0
 	mov.l	r0,@(844,gbr)
 	mov.l	.L0601ECE0,r2
 	mov.l	.L0601ECE4,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov	r9,r0
 	mov.l	r0,@(848,gbr)
@@ -164,7 +164,7 @@
 	nop
 	.byte 0x00, 0x00
 .L0601ECC8:
-	.long D_060F0400
+	.long tex_vram_addr_table
 .L0601ECCC:
 	.long D_06011B94
 .L0601ECD0:
@@ -179,7 +179,7 @@
 	.long D_06012E00
 .L0601ECE4:
 	.long sprite_texture_table
-	endlabel func_0601EC94
+	endlabel tex_init_tables
 
 	glabel func_0601ECE8
 	sts.l	pr,@-r15
@@ -195,7 +195,7 @@
 	mov.l	.L0601ED1C,r8
 	mov.l	@(848,gbr),r0
 	mov	r0,r9
-	bsr	func_0601ED20
+	bsr	tex_load_list
 	nop
 	mov	r9,r0
 	mov.l	r0,@(848,gbr)
@@ -212,7 +212,7 @@
 	.long VDP1_VRAM
 	endlabel func_0601ECE8
 
-	glabel func_0601ED20
+	glabel tex_load_list
 	sts.l	pr,@-r15
 .L0601ED22:
 	mov.l	@r2+,r0
@@ -535,7 +535,7 @@
 	add	#8,r9
 .L0601EF5A:
 	.short 0xFFE0
-	endlabel func_0601ED20
+	endlabel tex_load_list
 
 	.section .data.0601EF5C,"aw",@progbits
 	.p2align 2
