@@ -1,0 +1,210 @@
+/* DSi backend for port/platform/platform.h (libnds 2 / calico). */
+#include <nds.h>
+#include <fat.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "platform/platform.h"
+
+/* The user copies extracted/<region>/files/ here (see `make dsi-sd`).
+ * "fat:" is a flashcart's card slot, which only matters if someone runs the
+ * build there in DSi mode through a loader that passes it on. */
+static const char *const roots[] = { "sd:/nights/", "fat:/nights/" };
+static const char *data_root;
+
+static uint32_t pad_held, pad_pressed;
+
+/* Provisional layout: A/B/Y are the Saturn's three main buttons. */
+static uint32_t map_keys(uint32_t k)
+{
+    uint32_t p = 0;
+    if (k & KEY_RIGHT)  p |= PAD_RIGHT;
+    if (k & KEY_LEFT)   p |= PAD_LEFT;
+    if (k & KEY_DOWN)   p |= PAD_DOWN;
+    if (k & KEY_UP)     p |= PAD_UP;
+    if (k & KEY_START)  p |= PAD_START;
+    if (k & KEY_A)      p |= PAD_A;
+    if (k & KEY_B)      p |= PAD_B;
+    if (k & KEY_Y)      p |= PAD_C;
+    if (k & KEY_X)      p |= PAD_X;
+    if (k & KEY_SELECT) p |= PAD_Z;
+    if (k & KEY_L)      p |= PAD_L;
+    if (k & KEY_R)      p |= PAD_R;
+    return p;
+}
+
+static void path_for(char *buf, size_t n, const char *root, const char *name)
+{
+    snprintf(buf, n, "%s%s", root, name);
+}
+
+/* melonDS's emulated DSi SD card reports 240 MB whatever the image size, so the
+ * partition it formats runs past the end of the card and the volume manager's
+ * partition probe rejects it. Same card through an interface with an unknown
+ * size: the probe has nothing to check the partition against. */
+static bool sd_startup(void)     { return blkDevInit(BlkDevice_TwlSdCard); }
+static bool sd_inserted(void)    { return blkDevIsPresent(BlkDevice_TwlSdCard); }
+/* The driver DMAs straight into the buffer, so it has to be cache-line
+ * aligned; the FAT layer's own buffers aren't always. */
+static u8 bounce[512] ALIGN(32);
+
+static bool sd_read(sec_t first, sec_t n, void *buf)
+{
+    if (((uintptr_t)buf & 31) == 0)
+        return blkDevReadSectors(BlkDevice_TwlSdCard, buf, first, n);
+    for (sec_t i = 0; i < n; i++) {
+        if (!blkDevReadSectors(BlkDevice_TwlSdCard, bounce, first + i, 1))
+            return false;
+        memcpy((u8 *)buf + i * 512, bounce, 512);
+    }
+    return true;
+}
+static bool sd_write(sec_t first, sec_t n, const void *buf)
+{
+    if (((uintptr_t)buf & 31) == 0)
+        return blkDevWriteSectors(BlkDevice_TwlSdCard, buf, first, n);
+    for (sec_t i = 0; i < n; i++) {
+        memcpy(bounce, (const u8 *)buf + i * 512, 512);
+        if (!blkDevWriteSectors(BlkDevice_TwlSdCard, bounce, first + i, 1))
+            return false;
+    }
+    return true;
+}
+static bool sd_nop(void) { return true; }
+
+static const DISC_INTERFACE sd_unchecked = {
+    .ioType = 0x4B434E55, /* "UNCK" */
+    .features = FEATURE_MEDIUM_CANREAD | FEATURE_MEDIUM_CANWRITE,
+    .startup = sd_startup,
+    .isInserted = sd_inserted,
+    .readSectors = sd_read,
+    .writeSectors = sd_write,
+    .clearStatus = sd_nop,
+    .shutdown = sd_nop,
+};
+
+static bool mount_sd_unchecked(void)
+{
+    return dvmProbeMountDiscIface("sd", &sd_unchecked, 0, 0) != 0;
+}
+
+bool plat_init(void)
+{
+    consoleDemoInit();
+    cpuStartTiming(0);
+
+    if (!fatInitDefault() && !(isDSiMode() && mount_sd_unchecked())) {
+        plat_log("No SD card or flashcart found.\n");
+        return false;
+    }
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+        char path[64];
+        struct stat st;
+        path_for(path, sizeof path, roots[i], "0NIGHTS");
+        if (stat(path, &st) == 0) {
+            data_root = roots[i];
+            return true;
+        }
+    }
+    plat_log("Game files not found.\nCopy extracted/usa/files/\nto sd:/nights/ (make dsi-sd).\n");
+    return false;
+}
+
+const char *plat_data_root(void)
+{
+    return data_root ? data_root : "(none)";
+}
+
+long plat_file_size(const char *name)
+{
+    char path[64];
+    struct stat st;
+    if (!data_root)
+        return -1;
+    path_for(path, sizeof path, data_root, name);
+    return stat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+long plat_file_read(const char *name, void *dst, size_t max)
+{
+    char path[64];
+    if (!data_root)
+        return -1;
+    path_for(path, sizeof path, data_root, name);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t got = fread(dst, 1, max, f);
+    bool err = ferror(f);
+    fclose(f);
+    return err ? -1 : (long)got;
+}
+
+uint32_t plat_pad_held(void)    { return pad_held; }
+uint32_t plat_pad_pressed(void) { return pad_pressed; }
+
+bool plat_frame_end(void)
+{
+    if (!pmMainLoop())
+        return false;
+    swiWaitForVBlank();
+    scanKeys();
+    pad_held = map_keys(keysHeld());
+    pad_pressed = map_keys(keysDown());
+    return true;
+}
+
+/* cpuGetTiming wraps every ~128 s; called more often than that, the
+ * difference since the last call is always right. */
+uint64_t plat_time_us(void)
+{
+    static uint64_t total;
+    static uint32_t last;
+    uint32_t now = cpuGetTiming();
+    total += now - last;
+    last = now;
+    return total * 1000000ull / BUS_CLOCK;
+}
+
+/* Everything logged, plus the self-check result, for tools/dsi_run.py to read
+ * over melonDS's GDB stub. It finds this by symbol in nights.elf. */
+enum { REPORT_RUNNING, REPORT_OK, REPORT_FAILED };
+struct report {
+    char magic[8] __attribute__((nonstring));
+    uint32_t status;
+    uint32_t len;
+    char text[4096];
+};
+struct report dsi_report = { "NIGHTSLG", REPORT_RUNNING, 0, "" };
+
+/* The harness reads RAM, not the ARM9's write-back data cache. */
+static void report_sync(void)
+{
+    DC_FlushRange(&dsi_report, sizeof dsi_report);
+}
+
+void plat_log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+
+    size_t room = sizeof dsi_report.text - dsi_report.len;
+    if (room > 1) {
+        va_start(ap, fmt);
+        int n = vsnprintf(dsi_report.text + dsi_report.len, room, fmt, ap);
+        va_end(ap);
+        if (n > 0)
+            dsi_report.len += (size_t)n < room ? (size_t)n : room - 1;
+        report_sync();
+    }
+}
+
+void plat_set_result(bool ok)
+{
+    dsi_report.status = ok ? REPORT_OK : REPORT_FAILED;
+    report_sync();
+}

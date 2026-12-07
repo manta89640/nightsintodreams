@@ -18,6 +18,7 @@
 *.o
 *.elf
 *.3dsx
+*.nds
 *.cia
 *.smdh
 

@@ -39,10 +39,27 @@ Other targets:
 
 | Target | What it does |
 |---|---|
-| `make test` | Tool tests: SH-2 disassembler round trip (all 65536 opcodes), the SHC translation, and [c2asm](docs/c2asm.md) (every game unit lifted to the C dialect and recompiled byte for byte) |
+| `make test` | Tool tests: SH-2 disassembler round trip (all 65536 opcodes), the SHC translation, [c2asm](docs/c2asm.md) (every game unit lifted to the C dialect and recompiled byte for byte), and the port's C PRS decompressor against all 128 archives |
 | `make report` | objdiff progress report in `build/usa/report.json` |
 | `make upload` | Upload that report to [bytematch.dev](https://bytematch.dev/manta89640/nightsintodreams). Needs `BYTEMATCH_TOKEN`. |
 | `make ghidra` | Headless Ghidra project with the Saturn memory map, in `build/ghidra/` |
+
+## DSi port
+
+Work in progress under `port/` (see [docs/ROADMAP.md](docs/ROADMAP.md#dsi-port)). It needs
+devkitPro with `nds-dev` (`sudo dkp-pacman -S nds-dev`), and runs in DSi mode only, for the
+16 MB of RAM. The ROM holds no game data: it reads your extracted files from the SD card.
+
+```sh
+make dsi                              # build/dsi/nights.nds
+make dsi-sd DSI_SD=/Volumes/SDCARD    # copies extracted/usa/files/ to <card>/nights/
+python3 tools/dsi_run.py --bios-dir <dumps>   # boots it in melonDS (DSi mode), prints its log
+```
+
+`tools/dsi_run.py` runs a separate melonDS instance, so it never changes your melonDS settings. It needs your own DS
+and DSi BIOS, firmware and NAND dumps (named as in your melonDS config) and a
+[ds-bug-lab](https://github.com/manta89640/ds-bug-lab) checkout next to this repo for its
+GDB client.
 
 ## How the split works
 

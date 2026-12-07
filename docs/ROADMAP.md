@@ -43,6 +43,38 @@
 - The round trip (split `0NIGHTS`, rebuild with sh-elf binutils, same SHA-1) already works
   for the main program. It's the regression check for every C function that replaces asm.
 
+## DSi port
+
+Runs in DSi mode only: 16 MB of RAM and the 133 MHz ARM9 remove the memory and CPU limits a
+plain DS would hit. It also runs on a 3DS in DSi mode. The GPU is the same as the DS's, so the
+limits that matter are the 3D engine's 2048 polygons / 6144 vertices per frame and 512 KB of
+texture VRAM.
+
+- **Polygon budget.** The game caps its own VDP1 list. `func_0601EB14` sets
+  `GBR_VDP1_AREA_SIZE` per stage (table `D_0601EB68`: `0x6000` bytes for most, some `0x5000`
+  and `0x4000`), and `vdp1_zsort_insert` drops commands once `GBR_VDP1_LEFT0/1` reach zero. That
+  allows about 757 commands per CPU per frame, ~1514 in all, which fits under the DS limits with
+  little headroom. 2-player split screen doubles it.
+- **Textures.** VDP1 textures use at most 448 KB of VDP1 VRAM (`0x10000`–`0x7FFFF`), and every
+  gameplay format has a direct DS equivalent ([textures.md](textures.md)). The squeeze is the
+  VRAM left for the 2D layers once textures take their share: VDP2 has its own 512 KB.
+- **Input.** D-pad. The Saturn pad's three main buttons map to A/B/Y.
+
+Done:
+
+- [x] Toolchain (devkitPro libnds 2 / calico), `make dsi`, a DSi-enhanced ROM with no game data
+- [x] Platform interface (`port/platform/platform.h`) and DSi backend (`port/dsi/`)
+- [x] Game files read from `sd:/nights/` (`make dsi-sd`)
+- [x] Headless test runner (`tools/dsi_run.py`): melonDS in DSi mode, result read over GDB
+- [x] PRS decompressor in portable C (`port/common/prs.c`)
+
+Next:
+
+- [ ] Landscape viewer: a stage's `GRD`/`GTX` geometry and textures on the DS 3D engine, with
+      real polygon counts per frame
+- [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
+- [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
+
 ## Phase 3: 3DS port
 
 This needs a working native build of the game logic plus a 3DS backend:

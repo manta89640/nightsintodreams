@@ -18,7 +18,7 @@ BUILD   := build/$(REGION)
 MAIN    := 0NIGHTS
 MAIN_CFG := config/$(REGION)/$(MAIN).toml
 
-.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain clean distclean
+.PHONY: all setup extract unpack verify ghidra split check report upload test refc export-asm toolchain dsi dsi-sd clean distclean
 
 all: check
 
@@ -143,6 +143,18 @@ upload: report
 		-H "Authorization: Bearer $$BYTEMATCH_TOKEN" -H "Content-Encoding: gzip" \
 		--data-binary @- \
 		"$(BYTEMATCH)?version=$(REGION)&commit=$$(git rev-parse HEAD)&commit_message=$$(git log -1 --format=%s | tr -d "\n" | jq -sRr @uri)"
+
+# DSi port (port/dsi/), built with devkitPro nds-dev. The ROM contains no game data:
+# `make dsi-sd DSI_SD=<SD card root>` copies your extracted files to <root>/nights/.
+DEVKITPRO ?= /opt/devkitpro
+
+dsi:
+	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO)
+
+dsi-sd: $(EXTRACT)/manifest.txt
+	@test -n "$(DSI_SD)" || (echo "set DSI_SD to the SD card root (or melonDS's DSi SD folder)"; exit 1)
+	mkdir -p "$(DSI_SD)/nights"
+	rsync -a --exclude EXTRA $(EXTRACT)/files/ "$(DSI_SD)/nights/"
 
 clean:
 	rm -rf build
