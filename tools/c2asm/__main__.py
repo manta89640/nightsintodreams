@@ -23,11 +23,18 @@ REGION = os.environ.get("REGION", "usa")
 
 
 def game_units():
-    """the game units the current split links (build/<region>/units.mk)"""
+    """the game units the current split generates as assembly and links
+    (build/<region>/units.mk); units kept in src/ (SRC_UNITS) are linked from
+    there and never generated, so they are left out"""
+    units = src = None
     for line in open(os.path.join(ROOT, "build", REGION, "units.mk")):
         if line.startswith("UNITS :="):
-            return [u for u in line.split()[2:] if u.startswith("game/")]
-    raise SystemExit("no UNITS in units.mk; run make check first")
+            units = [u for u in line.split()[2:] if u.startswith("game/")]
+        elif line.startswith("SRC_UNITS :="):
+            src = set(line.split()[2:])
+    if units is None:
+        raise SystemExit("no UNITS in units.mk; run make check first")
+    return [u for u in units if u not in (src or set())]
 
 
 def read_source(path):
