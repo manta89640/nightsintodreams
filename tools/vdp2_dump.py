@@ -156,8 +156,8 @@ def fill_map_2w(mem, vram, src, dst, base, w, h, rows):
     if w == 0 or h == 0 or rows == 0:
         return
     voff = dst - VDP2_VRAM_BASE
-    # func_0602C258 adds r6 (low16 << 16) to word0 and r7 to word1, or r6 as u32.
-    # For 2W stages (4P Ocean, 5P Rubber), r6 is 0x00300000 (palette 3 in word0 bits 6..4).
+    # base's high half is added to word 0 (palette) and its low half to word 1
+    # (character); Ocean and Rubber pass 0x00300000, palette 3.
     pal_add = (base >> 16) & 0xFFFF
     chr_add = base & 0xFFFF
     for r in range(rows):
@@ -170,6 +170,8 @@ def fill_map_2w(mem, vram, src, dst, base, w, h, rows):
 
 
 def run_prg_map_calls(mem, vram, prg_data, prg_base, start_pc):
+    """Replay the stage's map callback: track constants loaded into registers
+    and perform its calls to the two map-fill routines."""
     regs = {}
     map_writes = []
     for i in range(140):
@@ -402,22 +404,22 @@ def dump_stage(stage, out_root, bin0):
     vram = bytearray(0x80000)
     cram = bytearray(0x1000)
 
-    # Run D_0602BA58 upload table
+    # Per-stage upload tables at D_0602BA58
     tbl = 0x0602BA58
     off = mem.u16(tbl + stage * 2)
-    uploads, cb = run_upload_table(mem, vram, cram, tbl + off)
+    uploads, callback = run_upload_table(mem, vram, cram, tbl + off)
     if stage == 12:
         # PRG7P embeds its own upload table at 0x060C0048
         u2, _ = run_upload_table(mem, vram, cram, 0x060C0048)
         uploads.extend(u2)
         run_prg_map_calls(mem, vram, prg_data, prg_base, 0x060C0090)
     else:
-        run_prg_map_calls(mem, vram, prg_data, prg_base, cb)
+        run_prg_map_calls(mem, vram, prg_data, prg_base, callback)
 
     out_dir = os.path.join(out_root, STAGE_NAMES[stage])
     os.makedirs(out_dir, exist_ok=True)
 
-    # Read D_0602D298 config
+    # Per-stage VDP2 register values at D_0602D298
     cfg = mem.u32(0x0602D298 + stage * 4)
     bgon = mem.u16(cfg + 0x12)
     chctla = mem.u16(cfg + 0x1A)
@@ -428,7 +430,7 @@ def dump_stage(stage, out_root, bin0):
     mpn = [mem.read_bytes(cfg + 0x32 + i, 1)[0] for i in range(16)]
     mpr = [mem.read_bytes(cfg + 0x42 + i, 1)[0] for i in range(16)]
 
-    # Dump each uploaded character bank as a tile sheet (picking first non-empty 256-col CRAM bank)
+    # Draw each uploaded character bank, with a guessed 256-colour palette.
     first_pal = 0x800
     for cand in (0x800, 0x200, 0x600, 0xA00, 0xC00, 0xE00):
         if any(cram[cand:cand + 512]):
@@ -447,8 +449,7 @@ def dump_stage(stage, out_root, bin0):
                              cell_2x2=True)
         dumped += 1
 
-    # Render assembled NBG0, NBG1, RBG0 layers where maps were filled
-    # For RBG0, check both plane A (mpr[0..3]) and plane B (mpr[4..7]) if distinct
+    # If RBG0's plane A is one page, show plane B (mpr[4..7]) below it.
     rbg_pages = mpr[0:4]
     if rbg_pages[0] == rbg_pages[1] == rbg_pages[2] and mpr[4] != rbg_pages[0]:
         rbg_pages = [mpr[0], mpr[0], mpr[4], mpr[4]]
@@ -480,11 +481,10 @@ def dump_title(out_root, bin0):
             mem.add(base, open(fpath, "rb").read())
     vram = bytearray(0x80000)
     cram = bytearray(0x1000)
-    # Title upload table at 0x06045328
     uploads, _ = run_upload_table(mem, vram, cram, 0x06045328)
     out_dir = os.path.join(out_root, "title")
     os.makedirs(out_dir, exist_ok=True)
-    # Title palette lives in TITLE.BIN; use grayscale if CRAM is empty
+    # The title's palette isn't known here, so draw in grayscale.
     for i in range(256):
         v = i >> 3
         struct.pack_into(">H", cram, i * 2, 0x8000 | (v << 10) | (v << 5) | v)
