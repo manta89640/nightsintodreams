@@ -16,8 +16,6 @@
 #define SND_FAST_BUSES    4         /* left, right, and what is sent to the echo and to the tone filter */
 #define SND_FAST_DELAY    16384     /* echo memory, in output frames */
 #define SND_FAST_PAST     4         /* samples back that FM can listen */
-#define SND_FAST_WAVES    4         /* FM samples kept in the machine's byte order */
-#define SND_FAST_WAVE     3072      /* the longest of them, in samples, with FM's reach either side */
 
 /* The stage's effect program (docs/sound.md), recognised and rebuilt for the
  * output rate: an echo with two taps, each fed back through a low-pass... */
@@ -42,7 +40,7 @@ struct snd_fast_tone {
 
 /* An ordinary slot as its mixing loop takes it and leaves it. */
 struct snd_fast_voice {
-    const uint8_t *data;        /* the sample */
+    const void *data;           /* the sample: bytes, or 16-bit words in the machine's byte order */
     uint32_t pos, step;         /* read position and its step per frame, 15 bits of fraction */
     uint32_t owed;              /* steps' lost bits added up: 15 more bits of position */
     uint16_t step_rest;         /* the 15 bits of the step below its last */
@@ -54,6 +52,7 @@ struct snd_fast_voice {
 
 struct snd_fast {
     struct snd_song song;       /* the driver, and the slots' registers and envelopes */
+    const int16_t *words;       /* the *SND file as 16-bit words in the machine's byte order */
     uint32_t rate;
     uint32_t pitch_scale;       /* SCSP samples per output frame, 8.24 */
     uint32_t per_rate;          /* (1 << 28) / rate */
@@ -63,6 +62,7 @@ struct snd_fast {
     int32_t level[SND_SLOTS];   /* each slot's level where the last block left it */
     struct snd_fast_voice voice[SND_SLOTS];
     uint32_t plain;             /* the slots the last block mixed as ordinary voices and left playing */
+    uint32_t faded;             /* released notes the last block faded out */
     /* Slots rendered at the SCSP's rate, FM and what it listens to: which they
      * were in the last block (bit per slot) and how many samples it had, their
      * outputs then after the few before, and their sum after its last before. */
@@ -70,22 +70,26 @@ struct snd_fast {
     uint8_t careful_samples;
     int16_t past[SND_SLOTS][SND_FAST_PAST + 88];
     int32_t careful_last[SND_FAST_BUSES];
-    const uint8_t *copied[SND_FAST_WAVES];      /* the samples in wave[], and where they end */
-    uint16_t copied_end[SND_FAST_WAVES];
     struct snd_fast_echo echo;
     struct snd_fast_tone tone;
     /* frames rendered and not yet taken */
     unsigned out_at, out_left;
     int16_t out[SND_FAST_FRAMES * 2];
     int16_t delay[SND_FAST_DELAY];
-    int16_t wave[SND_FAST_WAVES][SND_FAST_WAVE];
 };
 
-/* As snd_song_start, for output at `rate` frames a second. */
-bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,
-                    unsigned nparts, const uint8_t *playlist, unsigned rate);
+/* The *SND file as the mixing loops read 16-bit samples from it: every two
+ * bytes a word in the machine's byte order. words has room for size / 2. */
+void snd_fast_words(const uint8_t *snd, size_t size, int16_t *words);
 
-/* Renders frames of interleaved stereo at the rate it was started with. */
+/* As snd_song_start, for output at `rate` frames a second. words is the file by
+ * snd_fast_words, and has to stay; without it (NULL) 16-bit samples still
+ * play, but slowly. */
+bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,
+                    unsigned nparts, const uint8_t *playlist, unsigned rate, const int16_t *words);
+
+/* Renders frames of interleaved stereo at the rate it was started with.
+ * song.mute and song.no_effect, for tools, are to be set before the first. */
 void snd_fast_render(struct snd_fast *f, int16_t *out, unsigned frames);
 
 #endif

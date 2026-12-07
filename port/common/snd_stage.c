@@ -54,10 +54,12 @@ bool snd_stage_load(struct snd_stage *st, const char *stem, unsigned variant)
     snprintf(name, sizeof name, "%sSEQ.PRS", stem);
     st->seq = asset_load(name, &st->seq_size);
     st->tsk = asset_load("SDDRVS.TSK", &st->tsk_size);
-    if (!st->snd || !st->seq || !st->tsk || !snd_banks_parse(&st->banks, st->snd, st->snd_size)) {
+    st->words = st->snd ? malloc(st->snd_size) : NULL;
+    if (!st->snd || !st->seq || !st->tsk || !st->words || !snd_banks_parse(&st->banks, st->snd, st->snd_size)) {
         snd_stage_free(st);
         return false;
     }
+    snd_fast_words(st->snd, st->snd_size, st->words);
 
     uint32_t off[SND_PARTS * 4];
     unsigned n = find_banks(st->seq, st->seq_size, off, SND_PARTS * 4);
@@ -75,6 +77,7 @@ void snd_stage_free(struct snd_stage *st)
     free(st->snd);
     free(st->seq);
     free(st->tsk);
+    free(st->words);
     memset(st, 0, sizeof *st);
 }
 
@@ -87,5 +90,5 @@ bool snd_stage_start(const struct snd_stage *st, struct snd_song *song)
 bool snd_stage_start_fast(const struct snd_stage *st, struct snd_fast *fast, unsigned rate)
 {
     snd_driver(st->tsk, st->tsk_size);
-    return snd_fast_start(fast, &st->banks, st->parts, st->nparts, st->playlist, rate);
+    return snd_fast_start(fast, &st->banks, st->parts, st->nparts, st->playlist, rate, st->words);
 }

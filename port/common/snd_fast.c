@@ -25,7 +25,7 @@
 #define FULL      0x7FFFFFFF    /* a level of 1 */
 #define BUS_SHIFT 13            /* buses hold 16-bit samples times this */
 #define ATTACK_SAMPLES 22       /* a block with a note starting is cut here, so the attack stays sharp */
-#define FADED     (FULL >> 8)   /* a released note is dropped below this level, 48 dB down */
+#define FADED     (1 << 22)     /* what a released note adds to the mix when it is let go: 48 dB below full */
 
 enum { BUS_LEFT, BUS_RIGHT, BUS_ECHO, BUS_TONE };
 
@@ -84,8 +84,11 @@ static void envelope_advance(struct snd_slot *t, uint32_t sc, unsigned n)
 {
     while (n) {
         if (t->eg_phase != EG_ATTACK) {
-            unsigned base = t->rate[t->eg_phase], rate = base + snd_key_scale(t);
-            unsigned level = t->eg_level + (base ? decay_rise(rate > 31 ? 31 : rate, sc, n) : 0);
+            unsigned base = t->rate[t->eg_phase], level = t->eg_level;
+            if (base) {
+                unsigned rate = base + snd_key_scale(t);
+                level += decay_rise(rate > 31 ? 31 : rate, sc, n);
+            }
             if (t->eg_phase != EG_DECAY1 || (unsigned)t->eg_level >> 5 > t->dl || level >> 5 < t->dl) {
                 t->eg_level = (uint16_t)(level > 0x3FF ? 0x3FF : level);
                 return;
@@ -155,16 +158,25 @@ static int32_t part(int32_t whole, int32_t fraction)
     return (int32_t)(((int64_t)whole * fraction) >> 16);
 }
 
-/* The slot's sample in the file, if it lies inside it with `reach` samples to
- * spare at either end. */
-static const uint8_t *sample_data(const struct snd_fast *f, const struct snd_slot *t, uint32_t reach)
+void snd_fast_words(const uint8_t *snd, size_t size, int16_t *words)
+{
+    for (size_t i = 0; i + 1 < size; i += 2)
+        words[i / 2] = (int16_t)(snd[i] << 8 | snd[i + 1]);
+}
+
+/* The slot's sample for the quick loops, if it lies inside the file with
+ * `reach` samples to spare at either end: bytes, or for a 16-bit sample the
+ * words of f->words. */
+static const void *sample_data(const struct snd_fast *f, const struct snd_slot *t, uint32_t reach)
 {
     const struct snd_banks *b = f->song.banks;
     uint32_t bytes = t->pcm8 ? 1 : 2;
     uint32_t start = (t->pcm8 ? t->sa & 0xFFFFF : (t->sa >> 1 & 0x7FFFF) << 1) - SND_RAM_SND;
     if (start >= b->snd_size || start < reach * bytes || (t->lea + 1u + reach) * bytes > b->snd_size - start)
         return NULL;
-    return b->snd + start;
+    if (t->pcm8)
+        return b->snd + start;
+    return f->words ? f->words + start / 2 : NULL;
 }
 
 /* What a slot adds to the buses per unit of its sound, 1.14: left, right, and
@@ -201,7 +213,8 @@ static inline __attribute__((always_inline)) unsigned
 mix_loop(int32_t (*bus)[SND_FAST_BUSES], unsigned frames, struct snd_fast_voice *m, const bool wide,
          const unsigned send, const bool ends)
 {
-    const uint8_t *data = m->data;
+    const int8_t *bytes = m->data;
+    const int16_t *words = m->data;
     uint32_t pos = m->pos;
     const uint32_t step = m->step, end = m->end, loop_len = m->loop_len;
     int32_t level = m->level;
@@ -209,17 +222,18 @@ mix_loop(int32_t (*bus)[SND_FAST_BUSES], unsigned frames, struct snd_fast_voice 
     const int16_t left = m->left, right = m->right, sent = m->sent;
     int32_t *out = bus[0], *const stop = bus[frames];
     while (out != stop) {
-        uint32_t at = pos >> POS_BITS;
         int32_t a, b, v;
         if (wide) {
+            const int16_t *at = words + (pos >> POS_BITS);
             int16_t fraction = (int16_t)(pos << (32 - POS_BITS) >> (32 - POS_BITS));
-            a = (int16_t)(data[at * 2] << 8 | data[at * 2 + 1]);
-            b = (int16_t)(data[at * 2 + 2] << 8 | data[at * 2 + 3]);
+            a = at[0];
+            b = at[1];
             v = a + (((int16_t)((b - a) >> 1) * fraction) >> 14);
         } else {
+            const int8_t *at = bytes + (pos >> POS_BITS);
             int16_t fraction = (int16_t)(pos << (32 - POS_BITS) >> (32 - POS_BITS + 1));
-            a = (int8_t)data[at];
-            b = (int8_t)data[at + 1];
+            a = at[0];
+            b = at[1];
             v = a * 256 + (((int16_t)(b - a) * fraction) >> 6);
         }
         v = ((level >> 16) * (int16_t)v) >> 16;         /* 15 bits */
@@ -304,7 +318,7 @@ static bool plain_voice(struct snd_fast *f, unsigned n, bool starts, bool was_pl
     }
     if (!same) {
         struct shares shares = slot_shares(f, t);
-        const uint8_t *data = sample_data(f, t, 0);
+        const void *data = sample_data(f, t, 0);
         if (t->noise || t->silent || !t->lea || t->lsa > t->lea || !data)
             return false;
         m->data = data;
@@ -360,8 +374,8 @@ struct careful {
     uint8_t fm_shift;           /* FM: 16 - MDL; 0: none */
     bool heard;                 /* directly or through the effect; an FM modulator often isn't */
     uint32_t sources;           /* the other slots it listens to, bit per slot */
-    const int16_t *wave;        /* FM: the sample, copied for the quick FM loops */
-    const uint8_t *data;        /* no FM: the sample, for the quick loops */
+    const int16_t *wave;        /* FM: the sample, for the quick FM loops */
+    const void *data;           /* no FM: the sample, for the quick loops */
     uint32_t pos, step;         /* 14 bits of fraction */
     uint32_t end, loop_len;
     int32_t level, ramp;        /* its level and what each sample adds */
@@ -427,29 +441,6 @@ FM_LOOP(fm_two_unheard, true, false)
 typedef void fm_fn(int32_t (*bus)[SND_FAST_BUSES], struct careful *c, unsigned from, unsigned to);
 static fm_fn *const fm_loops[2][2] = { { fm_one, fm_one_unheard }, { fm_two, fm_two_unheard } };
 
-/* The slot's sample for the FM loops: in the machine's own byte order, with
- * what lies around it in the file as far as FM reaches. Copied the first time;
- * NULL if it won't go in a copy, or the copies are all taken. */
-static const int16_t *fm_wave(struct snd_fast *f, const struct snd_slot *t)
-{
-    const uint8_t *data = t->pcm8 ? NULL : sample_data(f, t, FM_REACH);
-    unsigned samples = t->lea + 1u + 2 * FM_REACH;
-    if (!data || samples > SND_FAST_WAVE)
-        return NULL;
-    for (unsigned i = 0; i < SND_FAST_WAVES; i++) {
-        if (!f->copied[i]) {
-            const uint8_t *from = data - 2 * FM_REACH;
-            for (unsigned k = 0; k < samples; k++)
-                f->wave[i][k] = (int16_t)(from[k * 2] << 8 | from[k * 2 + 1]);
-            f->copied[i] = data;
-            f->copied_end[i] = t->lea;
-        }
-        if (f->copied[i] == data && f->copied_end[i] == t->lea)
-            return f->wave[i] + FM_REACH;
-    }
-    return NULL;
-}
-
 /* Samples k of a careful slot without FM for from <= k < to; returns where it
  * stopped, short of `to` if the sample ended. Constant in each loop below:
  * 16-bit samples or 8-bit, heard or only listened to. */
@@ -457,7 +448,8 @@ static inline __attribute__((always_inline)) unsigned
 careful_loop(int32_t (*bus)[SND_FAST_BUSES], struct careful *c, unsigned from, unsigned to, const bool wide,
              const bool heard)
 {
-    const uint8_t *data = c->data;
+    const int8_t *bytes = c->data;
+    const int16_t *words = c->data;
     int16_t *out = c->out;
     uint32_t pos = c->pos;
     const uint32_t step = c->step, end = c->end, loop_len = c->loop_len;
@@ -471,12 +463,12 @@ careful_loop(int32_t (*bus)[SND_FAST_BUSES], struct careful *c, unsigned from, u
         int16_t fraction = (int16_t)(pos & 0x3FFF);
         int32_t a, b, v;
         if (wide) {
-            a = (int16_t)(data[at * 2] << 8 | data[at * 2 + 1]);
-            b = (int16_t)(data[at * 2 + 2] << 8 | data[at * 2 + 3]);
+            a = words[at];
+            b = words[at + 1];
             v = a + (((int16_t)((b - a) >> 1) * fraction) >> 13);
         } else {
-            a = (int8_t)data[at];
-            b = (int8_t)data[at + 1];
+            a = bytes[at];
+            b = bytes[at + 1];
             v = a * 256 + (((int16_t)(b - a) * fraction) >> 6);
         }
         v = (level >> 16) * (int16_t)v;
@@ -654,8 +646,8 @@ static void mix_careful(struct snd_fast *f, uint32_t slots, const int32_t *from,
         if (c->fm_shift) {
             fm_input(f, c, 0, t->mdxsl, slots);
             fm_input(f, c, 1, t->mdysl, slots);
-            if (ordinary && t->loop)
-                c->wave = fm_wave(f, t);
+            if (ordinary && t->loop && !t->pcm8)
+                c->wave = sample_data(f, t, FM_REACH);
         } else if (ordinary) {
             c->data = sample_data(f, t, 0);
         }
@@ -728,13 +720,16 @@ static SND_FAST_CODE void run_echo(struct snd_fast *f, unsigned frames)
     int16_t *const delay = f->delay;
     uint32_t at = e->at;
     int32_t low0 = e->low[0], low1 = e->low[1], next = e->held;
+    /* the word after each tap is the tap of the frame before */
+    int32_t a1 = delay[(at + tap0 + 1) & mask], b1 = delay[(at + tap1 + 1) & mask];
     for (int32_t *out = block_bus[0], *const stop = block_bus[frames]; out != stop; out += SND_FAST_BUSES) {
         int32_t in = next;
         next = clamp16(out[BUS_ECHO] >> BUS_SHIFT);
-        int32_t a0 = delay[(at + tap0) & mask], a1 = delay[(at + tap0 + 1) & mask];
-        int32_t b0 = delay[(at + tap1) & mask], b1 = delay[(at + tap1 + 1) & mask];
+        int32_t a0 = delay[(at + tap0) & mask], b0 = delay[(at + tap1) & mask];
         low0 = (damp_a * low0 + damp_b * (a0 + a1)) >> 12;
         low1 = (damp_a * low1 + damp_b * (b0 + b1)) >> 12;
+        a1 = a0;
+        b1 = b0;
         delay[at] = (int16_t)clamp16((gain * in + feedback * (low0 + low1)) >> 12);
         at = (at - 1) & mask;
         out[BUS_LEFT] += a0 * wet_l0 + b0 * wet_l1 + in * dry_l;
@@ -992,18 +987,17 @@ static unsigned segment(struct snd_fast *f, int16_t *out, unsigned samples, unsi
         }
         if (t->eg_level >= EG_SILENT && !t->egbypass)
             t->playing = false;
+        unsigned before = t->eg_level;
+        bool still = !t->touched && !t->alfos && t->eg_phase != EG_ATTACK && !(fresh >> n & 1);
         if (t->eg_phase == EG_ATTACK) {
             attacks.slots |= 1u << n;
             attacks.level[n] = t->eg_level;
         }
         if (t->eg_level < 0x3FF || t->eg_phase != EG_RELEASE)
             envelope_advance(t, s->sample + skip, samples - skip);
-        if (t->playing) {
-            to[n] = level_now(s, t);
-            /* the SCSP lets a release ring on to 90 dB down; nobody hears the last of it */
-            if (t->eg_phase == EG_RELEASE && to[n] < FADED)
-                t->playing = false;
-        }
+        /* a level that nothing has moved is the last block's */
+        if (t->playing)
+            to[n] = still && t->eg_level == before ? f->level[n] : level_now(s, t);
     }
     /* a note that has been careful stays so: the two kinds of slot keep time differently */
     careful |= f->careful & ~fresh;
@@ -1035,6 +1029,40 @@ static unsigned segment(struct snd_fast *f, int16_t *out, unsigned samples, unsi
             careful |= 1u << n;
         } else {
             careful |= 1u << n;
+        }
+    }
+
+    /* The SCSP lets a released note ring on to 90 dB down. Nobody hears the last
+     * of it: once it adds little enough to the mix, it fades out over a block. */
+    uint32_t faded = f->faded & ~fresh;
+    f->faded = 0;
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (!t->playing || t->eg_phase != EG_RELEASE)
+            continue;
+        if (faded >> n & 1) {
+            t->playing = false;
+            plain &= ~(1u << n);
+            careful &= ~(1u << n);
+            continue;
+        }
+        int32_t most = 0x4000;                  /* a slot that is only listened to: its level alone */
+        if (plain >> n & 1) {
+            const struct snd_fast_voice *m = &f->voice[n];
+            most = m->left > m->right ? m->left : m->right;
+            if (m->sent >> 1 > most)
+                most = m->sent >> 1;
+        } else {
+            struct shares shares = slot_shares(f, t);
+            if (shares.left || shares.right || shares.sent) {
+                most = shares.left > shares.right ? shares.left : shares.right;
+                if (shares.sent >> 1 > most)
+                    most = shares.sent >> 1;
+            }
+        }
+        if ((to[n] >> 15) * most < FADED) {
+            to[n] = 0;
+            f->faded |= 1u << n;
         }
     }
 
@@ -1142,7 +1170,7 @@ static unsigned block(struct snd_fast *f, int16_t *out)
 }
 
 bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const struct snd_part *parts,
-                    unsigned nparts, const uint8_t *playlist, unsigned rate)
+                    unsigned nparts, const uint8_t *playlist, unsigned rate, const int16_t *words)
 {
     if (rate < SND_FAST_RATE_MIN || rate > SND_FAST_RATE_MAX)
         return false;
@@ -1150,6 +1178,7 @@ bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const str
         return false;
     memset((char *)f + sizeof f->song, 0, sizeof *f - sizeof f->song);
     lfo_tables();
+    f->words = words;
     f->rate = rate;
     f->pitch_scale = (uint32_t)((((uint64_t)SND_RATE << 24) + rate / 2) / rate);
     f->per_rate = (1u << 28) / rate;

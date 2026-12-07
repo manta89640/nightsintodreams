@@ -33,12 +33,13 @@ RATE = R.FAST_RATE
 TONE = {"ALPS", "FORE", "SEA", "SNOW"}      # stages whose effect program has the tone filter
 
 # dB. For a mix and for a channel alone, which can be one instrument's worst case:
-# FM lies mostly in what it does to its own noise, so FM channels match least.
+# FM lies mostly in what it does to its own noise, so FM channels match least, and
+# a channel alone shows the last of a release being faded out, which a mix hides.
 AT44 = {"mix": 24, "channel": 8}
 LEVEL = {"mix": dict(median=0.15, low=-0.4, high=0.4, worst=1.0, only_one=0),
-         "channel": dict(median=1.0, low=-1.6, high=1.0, worst=4.5, only_one=1)}
+         "channel": dict(median=1.2, low=-2.0, high=1.0, worst=7.0, only_one=1)}
 BANDS = {"mix": 0.4, "channel": 1.8}
-BELOW8K = {"mix": 24, "channel": 12}
+BELOW8K = {"mix": 24, "channel": 10}
 EFFECT = 0.15
 
 

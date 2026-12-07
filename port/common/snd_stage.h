@@ -8,6 +8,7 @@
 
 struct snd_stage {
     uint8_t *snd, *seq, *tsk;
+    int16_t *words;             /* snd for the fast renderer (snd_fast_words) */
     size_t snd_size, seq_size, tsk_size;
     struct snd_banks banks;
     struct snd_part parts[SND_PARTS];

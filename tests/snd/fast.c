@@ -10,8 +10,9 @@
  *            (it plays everything one sample late):
  *            how far below the signal the difference is (dB), for the mix with and
  *            without the effect and for each channel alone
- *   level    at `rate`: level in 100 ms windows, fast - exact (dB): median, 5th and
- *            95th percentile, largest, windows where only one sounds, windows
+ *   level    at `rate`: level in 100 ms windows that aren't all but silent, fast - exact
+ *            (dB): median, 5th and 95th percentile, largest, windows where only one
+ *            sounds, windows
  *   bands    at `rate`: level below 500 Hz, from there to 4 kHz and from there to
  *            12 kHz, fast - exact (dB)
  *   below8k  at `rate`, resampled to the exact player's: the difference below 8 kHz
@@ -49,6 +50,7 @@ static unsigned nparts;
 static uint8_t playlist[64];
 static struct snd_song exact;
 static struct snd_fast fast;
+static int16_t *words;
 
 static int16_t *render_exact(unsigned frames, unsigned mute, bool dry)
 {
@@ -64,7 +66,7 @@ static int16_t *render_exact(unsigned frames, unsigned mute, bool dry)
 static int16_t *render_fast(unsigned frames, unsigned rate, unsigned mute, bool dry)
 {
     int16_t *out = malloc(frames * 2 * sizeof *out);
-    if (!out || !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate))
+    if (!out || !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate, words))
         exit(2);
     fast.song.mute = (uint16_t)mute;
     fast.song.no_effect = dry;
@@ -113,9 +115,11 @@ static void levels(const char *name, const int16_t *a, unsigned rate_a, const in
         size_t a0 = (size_t)w * rate_a / 10, a1 = (size_t)(w + 1) * rate_a / 10;
         size_t b0 = (size_t)w * rate_b / 10, b1 = (size_t)(w + 1) * rate_b / 10;
         double pa = sqrt(power(a + a0 * 2, (unsigned)(a1 - a0))), pb = sqrt(power(b + b0 * 2, (unsigned)(b1 - b0)));
-        if (pa > 8 && pb > 8)
+        /* a window 60 dB below full scale says nothing; one is silent in one of the two if
+         * it is twice that in the other */
+        if (pa > 33 && pb > 33)
             d[count++] = 2 * db(pb / pa);
-        else if ((pa > 30) != (pb > 30))
+        else if ((pa > 66) != (pb > 66))
             only_one++;
     }
     qsort(d, count, sizeof *d, by_value);
@@ -226,7 +230,7 @@ static void compare_state(unsigned frames, unsigned rate)
     unsigned worst = 0;
     int16_t one[2], sink[SND_FAST_FRAMES * 2];
     if (!snd_song_start(&exact, &banks, parts, nparts, playlist) ||
-        !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate))
+        !snd_fast_start(&fast, &banks, parts, nparts, playlist, rate, words))
         exit(2);
     while (fast.song.sample < frames) {
         block(&fast, sink);
@@ -303,6 +307,10 @@ int main(int argc, char **argv)
         parts[nparts++].size = seq_size - off;
     }
     snd_banks_parse(&banks, snd, snd_size);
+    words = malloc(snd_size);
+    if (!words)
+        return 2;
+    snd_fast_words(snd, snd_size, words);
 
     unsigned frames = (unsigned)(seconds * SND_RATE), fast_frames = (unsigned)(seconds * rate);
     compare_state(frames, rate);

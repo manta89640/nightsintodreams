@@ -122,7 +122,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "snd_render: --trace and --passes are the exact player's\n");
         return 2;
     }
-    if (fast ? !snd_fast_start(&f, &banks, parts, nparts, playlist, rate)
+    int16_t *words = malloc(snd_size);
+    if (!words)
+        return 1;
+    snd_fast_words(snd, snd_size, words);
+    if (fast ? !snd_fast_start(&f, &banks, parts, nparts, playlist, rate, words)
              : !snd_song_start(s, &banks, parts, nparts, playlist)) {
         fprintf(stderr, "snd_render: cannot start the song\n");
         return 1;
