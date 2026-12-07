@@ -1,0 +1,840 @@
+#include "terrain.h"
+
+#include <string.h>
+
+#include "be.h"
+
+#define GRD_LOAD_ADDR   0x00200000u
+#define VDP1_GRDA_BASE  0x05C7E800u
+#define MAX_VIS_PATCHES 121
+#define PATCH_BYTES     0x24Cu
+
+static inline int32_t dmuls_hi(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * (int64_t)b) >> 32);
+}
+
+static inline uint32_t dmulu_hi(uint32_t a, uint32_t b)
+{
+    return (uint32_t)(((uint64_t)a * (uint64_t)b) >> 32);
+}
+
+static inline int32_t fx_mul16(int32_t a, int32_t b)
+{
+    /* Matches dmuls.l a,b; sts mach; sts macl; xtrct mach,macl */
+    return (int32_t)(((int64_t)a * (int64_t)b) >> 16);
+}
+
+/* SH7604 DIVU 64/32 signed division with overflow saturation. */
+static int32_t divu_64_32(int64_t num, int32_t den)
+{
+    if (den == 0)
+        return num >= 0 ? INT32_MAX : INT32_MIN;
+    int64_t q = num / (int64_t)den;
+    if (q > INT32_MAX)
+        return INT32_MAX;
+    if (q < INT32_MIN)
+        return INT32_MIN;
+    return (int32_t)q;
+}
+
+static inline void put_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static inline void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+/* Exact match for math_sqrt (06007CF0) used by func_06010204 (Alps re-lighting). */
+static uint32_t sh2_isqrt(uint32_t x)
+{
+    if (x == 0)
+        return 0;
+    uint32_t r = 0;
+    uint32_t bit = 1u << 30;
+    while (bit > x)
+        bit >>= 2;
+    while (bit != 0) {
+        if (x >= r + bit) {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return r;
+}
+
+struct vis_patch {
+    uint32_t ptr;   /* LWRAM address of patch (0x0020xxxx), or 0xFFFFFFFF if culled */
+    int32_t x;      /* rotated patch origin X (16.16) */
+    int32_t z;      /* rotated patch origin Z (16.16) */
+};
+
+struct xform_vert {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+    uint32_t raw;   /* original u32 from patch (high16 = Gouraud RGB555), or 0xFFFFFFFF if culled */
+};
+
+/* ---------- Per-stage terrain hooks ---------- */
+
+static void hook_snow(struct terrain_state *st, struct land *land,
+                      const struct terrain_cam *cam,
+                      struct vis_patch *vis, unsigned n_vis,
+                      int16_t *grid1_winding)
+{
+    (void)st;
+    /* func_0600FB98: if (uint32_t)player_y <= 0x0B800000, swap/cull patches with alt_patch != 0. */
+    if ((uint32_t)cam->player_y > 0x0B800000u)
+        return;
+
+    int16_t w = -1;
+    for (unsigned i = 0; i < n_vis; i++) {
+        uint32_t p = vis[i].ptr;
+        if (p == 0 || (p & 0x80000000u))
+            continue;
+        uint32_t off = p - GRD_LOAD_ADDR;
+        if (off + 4 > land->grd_size)
+            continue;
+        uint32_t alt = be32(land->grd + off);
+        if (alt != 0) {
+            vis[i].ptr = alt;
+            w = 0;
+        }
+    }
+    *grid1_winding = w;
+}
+
+/* func_06010204: 7x7 finite-difference normal & Gouraud re-lighting kernel (Alps). */
+static void alps_relight_7x7(uint8_t *grd, size_t grd_size, uint32_t grid_addr,
+                             uint32_t ramp_idx_addr, uint32_t light_addr,
+                             uint32_t ramp_col_addr, uint16_t flag_55c)
+{
+    uint32_t r3_a = grid_addr;
+    uint32_t r4_a = grid_addr + 72;
+    uint32_t r5_a = grid_addr + 144;
+    if (light_addr < GRD_LOAD_ADDR || ramp_idx_addr < GRD_LOAD_ADDR || ramp_col_addr < GRD_LOAD_ADDR)
+        return;
+    int32_t lx = (int32_t)be32(grd + (light_addr - GRD_LOAD_ADDR));
+    int32_t ly = (int32_t)be32(grd + (light_addr - GRD_LOAD_ADDR) + 4);
+    int32_t lz = (int32_t)be32(grd + (light_addr - GRD_LOAD_ADDR) + 8);
+
+    for (int row = 0; row < 7; row++) {
+        for (int col = 0; col < 7; col++) {
+            uint32_t o3 = r3_a - GRD_LOAD_ADDR;
+            uint32_t o4 = r4_a - GRD_LOAD_ADDR;
+            uint32_t o5 = r5_a - GRD_LOAD_ADDR;
+            if (o5 + 24 > grd_size)
+                return;
+
+            int32_t c_val = (int32_t)be32(grd + o4 + 12);
+            if (c_val >= 0) {
+                int32_t left  = (int32_t)be32(grd + o4 + 4);
+                int32_t right = (int32_t)be32(grd + o4 + 20);
+                int32_t up    = (int32_t)be32(grd + o3 + 12);
+                int32_t down  = (int32_t)be32(grd + o5 + 12);
+
+                int32_t nx = (c_val - left) - (c_val - right) + (c_val - left) + (right - c_val);
+                int32_t nz = (c_val - up) - (up - c_val) + (down - c_val) - (c_val - down);
+                nx = (int32_t)(int16_t)((uint32_t)nx >> 16) << 3;
+                nz = (int32_t)(int16_t)((uint32_t)nz >> 16) << 3;
+                int32_t ny = -4096;
+
+                uint32_t len2 = (uint32_t)(int32_t)((int16_t)nx * (int16_t)nx)
+                              + (uint32_t)(int32_t)((int16_t)ny * (int16_t)ny)
+                              + (uint32_t)(int32_t)((int16_t)nz * (int16_t)nz);
+                int32_t len = (int32_t)sh2_isqrt(len2);
+
+                int32_t qx = divu_64_32((int64_t)(nx << 16), len);
+                int32_t qy = divu_64_32((int64_t)(ny << 16), len);
+                int32_t qz = divu_64_32((int64_t)(nz << 16), len);
+
+                int64_t dot = (int64_t)lx * qx + (int64_t)ly * qy + (int64_t)lz * qz;
+                int16_t cur_col = (int16_t)be16(grd + o4 + 8);
+                if (cur_col >= 0) {
+                    int32_t d16 = (int32_t)(dot >> 16);
+                    uint32_t idx = ((uint32_t)(d16 + 0x10000)) >> 9;
+                    int8_t ri = (int8_t)grd[(ramp_idx_addr - GRD_LOAD_ADDR) + idx];
+                    int32_t ofs = (int32_t)ri + (flag_55c ? 64 : 0);
+                    uint16_t col = be16(grd + (ramp_col_addr - GRD_LOAD_ADDR) + ofs);
+                    put_be16(grd + o4 + 8, col);
+                }
+            }
+            r3_a += 8;
+            r4_a += 8;
+            r5_a += 8;
+        }
+        r3_a += 16;
+        r4_a += 16;
+        r5_a += 16;
+    }
+}
+
+static void hook_alps(struct terrain_state *st, struct land *land)
+{
+    uint32_t extra = be32(land->grd + 12);
+    if (extra < GRD_LOAD_ADDR || extra - GRD_LOAD_ADDR + 32 > land->grd_size)
+        return;
+
+    if (!st->hook_inited) {
+        st->hook_inited = true;
+        uint32_t eo = extra - GRD_LOAD_ADDR;
+        for (int i = 0; i < 8; i++)
+            st->hook_ptrs[i] = be32(land->grd + eo + i * 4);
+        for (int i = 0; i < 8; i++)
+            st->alps_timer[i] = -1;
+
+        /* Copy initial heights from grid0 patches into the 8 deformable 9x9 grids,
+         * then snapshot the inner 5x5 block into +0x288. */
+        uint32_t list_off = st->hook_ptrs[7] - GRD_LOAD_ADDR;
+        for (int i = 0; i < 8; i++) {
+            uint32_t buf_addr = be32(land->grd + list_off + i * 4);
+            uint32_t bo = buf_addr - GRD_LOAD_ADDR;
+            int16_t gx0 = (int16_t)be16(land->grd + bo - 4) - 128;
+            int16_t gz0 = (int16_t)be16(land->grd + bo - 2) - 128;
+
+            uint32_t cur = bo;
+            int32_t gz = gz0;
+            for (int r = 0; r < 9; r++) {
+                int32_t gx = gx0;
+                for (int c = 0; c < 9; c++) {
+                    unsigned pr = (unsigned)((uint16_t)gz >> 8);
+                    unsigned pc = (unsigned)((uint16_t)gx >> 8);
+                    const uint8_t *patch = land_patch(land, 0, pr, pc);
+                    if (patch) {
+                        unsigned vr = ((unsigned)gz & 0xE0u) >> 5;
+                        unsigned vc = ((unsigned)gx & 0xE0u) >> 5;
+                        uint16_t h = be16(patch + 8 + (vr * 9 + vc) * 4 + 2);
+                        put_be16(land->grd + cur + 4, h);
+                    }
+                    gx += 32;
+                    cur += 8;
+                }
+                gz += 32;
+            }
+            /* Snapshot inner 5x5 longwords (at cur - 0x1E4) to cur. */
+            uint32_t src = cur - 0x1E4;
+            for (int r = 0; r < 5; r++) {
+                for (int c = 0; c < 5; c++) {
+                    uint32_t v = be32(land->grd + src);
+                    put_be32(land->grd + cur, v);
+                    src += 8;
+                    cur += 4;
+                }
+                src += 32;
+            }
+        }
+    }
+
+    uint32_t list_off = st->hook_ptrs[7] - GRD_LOAD_ADDR;
+    for (int i = 0; i < 8; i++) {
+        int8_t t = st->alps_timer[i];
+        uint32_t buf_addr = be32(land->grd + list_off + i * 4);
+        uint32_t bo = buf_addr - GRD_LOAD_ADDR;
+        if (t < 0) {
+            uint32_t dst = bo + 0x0A4;
+            uint32_t src = bo + 0x288;
+            for (int r = 0; r < 5; r++) {
+                for (int c = 0; c < 5; c++) {
+                    put_be32(land->grd + dst + c * 8, be32(land->grd + src + c * 4));
+                }
+                src += 20;
+                dst += 72;
+            }
+            st->alps_timer[i] = 0;
+        } else {
+            if (t == 0)
+                continue;
+            t--;
+            if (t == 0)
+                continue;
+            st->alps_timer[i] = t;
+            uint32_t dst = bo + 0x0A4;
+            uint32_t src = bo + 0x2EC;
+            for (int r = 0; r < 5; r++) {
+                for (int c = 0; c < 5; c++) {
+                    uint32_t v = be32(land->grd + dst) + be32(land->grd + src);
+                    put_be32(land->grd + dst, v);
+                    src += 4;
+                    dst += 8;
+                }
+                dst += 32;
+            }
+        }
+
+        alps_relight_7x7(land->grd, land->grd_size, buf_addr,
+                         st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], 0);
+
+        int16_t y_hi = (int16_t)be16(land->grd + bo + 0x144);
+        uint32_t dsc = bo + 0x350;
+        for (;;) {
+            uint32_t target = be32(land->grd + dsc);
+            uint16_t tofs = be16(land->grd + dsc + 4);
+            dsc += 6;
+            if (target & 0x80000000u)
+                break;
+            uint32_t to = target - GRD_LOAD_ADDR;
+            int16_t cur_y = (int16_t)be16(land->grd + to);
+            if (cur_y > y_hi)
+                put_be16(land->grd + to, (uint16_t)y_hi);
+            uint32_t dst_v = to + tofs;
+            uint32_t src_v = bo + be16(land->grd + dsc);
+            uint16_t w = be16(land->grd + dsc + 2);
+            uint16_t h = be16(land->grd + dsc + 4);
+            dsc += 6;
+            for (uint16_t r = 0; r < h; r++) {
+                uint32_t dv = dst_v;
+                uint32_t sv = src_v;
+                for (uint16_t c = 0; c < w; c++) {
+                    put_be16(land->grd + dv, be16(land->grd + sv));
+                    put_be16(land->grd + dv + 2, be16(land->grd + sv + 4));
+                    sv += 8;
+                    dv += 4;
+                }
+                dst_v += 36;
+                src_v += 72;
+            }
+        }
+    }
+}
+
+static void forest_write_patches(struct terrain_state *st, struct land *land)
+{
+    uint32_t dsc = st->hook_ptrs[7] - GRD_LOAD_ADDR;
+    const uint32_t *w = st->forest_work;
+    for (int i = 0; i < 20; i++) {
+        uint32_t target = be32(land->grd + dsc);
+        uint16_t tofs = be16(land->grd + dsc + 4);
+        uint16_t stride = be16(land->grd + dsc + 6);
+        uint16_t cols = be16(land->grd + dsc + 8);
+        uint16_t rows = be16(land->grd + dsc + 10);
+        dsc += 12;
+        uint32_t to = target - GRD_LOAD_ADDR;
+        put_be16(land->grd + to, (uint16_t)(w[0] >> 16));
+        put_be16(land->grd + to + 2, (uint16_t)(w[1] >> 16));
+        w += 2;
+        uint32_t dv = to + tofs;
+        for (uint16_t r = 0; r < rows; r++) {
+            for (uint16_t c = 0; c < cols; c++) {
+                put_be16(land->grd + dv, (uint16_t)((*w++) >> 16));
+                dv += 4;
+            }
+            dv += stride;
+        }
+    }
+}
+
+static void hook_forest(struct terrain_state *st, struct land *land,
+                        const struct terrain_cam *cam)
+{
+    uint32_t extra = be32(land->grd + 12);
+    if (extra < GRD_LOAD_ADDR || extra - GRD_LOAD_ADDR + 44 > land->grd_size)
+        return;
+
+    if (!st->hook_inited) {
+        st->hook_inited = true;
+        uint32_t eo = extra - GRD_LOAD_ADDR;
+        for (int i = 0; i < 8; i++)
+            st->hook_ptrs[i] = be32(land->grd + eo + i * 4);
+        /* D_060DB30C = hook_ptrs[8]..[9] in asm; read pointer at eo+32 (table of 3 states) */
+        st->forest_state = -1;
+        st->forest_reset = 0;
+    }
+
+    uint32_t eo = extra - GRD_LOAD_ADDR;
+    uint32_t tbl_addr = be32(land->grd + eo + 36);
+    uint32_t tbl_off = tbl_addr - GRD_LOAD_ADDR;
+
+    if (st->forest_reset == 0) {
+        st->forest_reset = -1;
+        if (st->forest_state != 0) {
+            st->forest_state = 0;
+            uint32_t src = be32(land->grd + tbl_off) - GRD_LOAD_ADDR;
+            for (size_t i = 0; i < 117 * 10 + 1; i++)
+                st->forest_work[i] = be32(land->grd + src + i * 4);
+            st->cam_flags_hi = 0;
+            forest_write_patches(st, land);
+            return;
+        }
+    }
+
+    if (cam->player_x >= 0x0D000000) {
+        if (st->forest_state == 1) {
+            st->forest_state = 2;
+            uint32_t src = be32(land->grd + tbl_off + 8) - GRD_LOAD_ADDR;
+            for (size_t i = 0; i < 117 * 10 + 1; i++)
+                st->forest_work[i] = be32(land->grd + src + i * 4);
+            st->cam_flags_hi = 0;
+            forest_write_patches(st, land);
+        }
+        return;
+    }
+
+    if (st->forest_pause != 0 || st->forest_state == 2)
+        return;
+
+    if (st->forest_state != 1) {
+        if (cam->player_z < 0x05800000)
+            return;
+        st->cam_flags_hi = 0xFF;
+        st->forest_state = 1;
+        st->forest_delay = 0x003C;
+        st->forest_step1 = 0x0186;
+        st->forest_step2 = 0x0008;
+    }
+
+    if (st->forest_delay != 0) {
+        st->forest_delay--;
+        return;
+    }
+
+    int fast = 0;
+    if (st->forest_step1 != 0) {
+        st->forest_step1--;
+        if (st->forest_step1 == 0)
+            st->forest_delay = 30;
+    } else {
+        fast = 1;
+        st->forest_step2--;
+        if (st->forest_step2 == 0) {
+            st->forest_state = 2;
+            st->cam_flags_hi = 127;
+        }
+    }
+
+    uint32_t src = be32(land->grd + tbl_off + 4) - GRD_LOAD_ADDR;
+    for (size_t i = 0; i < 117 * 10; i++) {
+        uint32_t d = be32(land->grd + src + i * 4);
+        if (fast)
+            d <<= 3;
+        st->forest_work[i] += d;
+    }
+    uint32_t last_d = be32(land->grd + src + 117 * 10 * 4);
+    if (fast)
+        last_d <<= 2;
+    st->forest_work[117 * 10] += last_d;
+    forest_write_patches(st, land);
+}
+
+/* ---------- Core terrain renderer (func_0600F2F0) ---------- */
+
+struct zsort_bucket {
+    int16_t head; /* index into out->cmds, or -1 if empty */
+    int16_t tail;
+};
+
+static void render_grid(struct terrain_state *st, struct land *land,
+                        const struct terrain_cam *cam,
+                        unsigned grid_idx, int16_t winding_flag,
+                        int32_t z_far, int16_t fog_scale,
+                        int16_t *grid1_winding_inout,
+                        struct terrain_out *out,
+                        struct zsort_bucket *buckets,
+                        uint16_t *vdp1_left1)
+{
+    const struct land_grid *grid = &land->grid[grid_idx];
+    if (grid->cols == 0 || grid->rows == 0)
+        return;
+
+    /* Yaw rotation step per patch: 256.0 * (sin_yaw, cos_yaw) in 16.16 (512.0 for Reala). */
+    int32_t sin_y = (int32_t)(int16_t)((uint32_t)cam->sin_yaw >> 16) << 2;
+    int32_t cos_y = (int32_t)(int16_t)((uint32_t)cam->cos_yaw >> 16) << 2;
+    int32_t half_patch = 128 << 16;
+    if (st->reala_scale != 0)
+        half_patch <<= 1;
+
+    int32_t dx0 = -cam->x + half_patch;
+    int32_t dz0 = -cam->z + half_patch;
+    int32_t rx = fx_mul16(cos_y, dx0) - fx_mul16(sin_y, dz0);
+    int32_t rz = fx_mul16(cos_y, dz0) + fx_mul16(sin_y, dx0);
+
+    int32_t step_z = sin_y << 8;  /* r4 */
+    int32_t step_x = cos_y << 8;  /* r5 */
+    if (st->reala_scale != 0) {
+        step_z <<= 1;
+        step_x <<= 1;
+    }
+
+    int32_t h6 = step_z >> 1;
+    int32_t h7 = step_x >> 1;
+    int32_t half_off_x = h7 - h6; /* r7 */
+    int32_t half_off_z = h6 + h7; /* r6 */
+
+    int32_t abs_r4 = step_z >= 0 ? step_z : -step_z;
+    int32_t abs_r5 = step_x >= 0 ? step_x : -step_x;
+    uint32_t margin = (uint32_t)(abs_r4 + abs_r5) >> 1;
+
+    int32_t x_lim = st->x_half + (int32_t)margin;
+    int32_t focal_cos = dmuls_hi(((int32_t)cam->focal << 18), cam->cos_pitch);
+    int32_t z_max_base = z_far + focal_cos;
+    int32_t z_max = z_max_base + (int32_t)margin;
+    int32_t z_min_base = focal_cos - st->z_near;
+    int32_t z_min = z_min_base - (int32_t)margin;
+
+    /* Pass 1: coarse 2D patch grid cull into vis[] (D_060DAD1C). */
+    struct vis_patch vis[MAX_VIS_PATCHES];
+    unsigned n_vis = 0;
+
+    int32_t row_x = rx;
+    int32_t row_z = rz;
+    for (unsigned r = 0; r < grid->rows; r++) {
+        int32_t cx = row_x;
+        int32_t cz = row_z;
+        for (unsigned c = 0; c < grid->cols; c++) {
+            uint32_t ptr = be32(grid->cells + (r * grid->cols + c) * 4);
+            if ((int32_t)ptr > 0
+                && cz > z_min && cz < z_max
+                && cx < x_lim && cx >= -x_lim) {
+                if (n_vis < MAX_VIS_PATCHES - 1) {
+                    vis[n_vis].ptr = ptr;
+                    vis[n_vis].x = cx - half_off_x;
+                    vis[n_vis].z = cz - half_off_z;
+                    n_vis++;
+                }
+            }
+            cx += step_x;
+            cz += step_z;
+        }
+        row_x -= step_z;
+        row_z += step_x;
+    }
+
+    /* Per-stage hook (called between Pass 1 and Pass 2). */
+    if (st->stage == 0 && winding_flag == 0) {
+        hook_alps(st, land);
+    } else if (st->stage == 2) {
+        hook_snow(st, land, cam, vis, n_vis, grid1_winding_inout);
+    } else if (st->stage == 4 && winding_flag == 0) {
+        hook_forest(st, land, cam);
+    }
+
+    /* Pass 2: 8-corner 3D AABB frustum cull for each visible patch. */
+    int32_t sin_p = cam->sin_pitch;
+    int32_t cos_p = cam->cos_pitch;
+    int32_t cam_y4 = cam->y << 2;
+
+    for (unsigned i = 0; i < n_vis; i++) {
+        if ((int32_t)vis[i].ptr <= 0)
+            continue;
+        const uint8_t *patch = land->grd + (vis[i].ptr - GRD_LOAD_ADDR);
+        uint32_t y_pair = be32(patch + 4);
+        int32_t y_hi = (int32_t)((y_pair >> 16) << 16) - cam_y4;
+        int32_t y_lo = (int32_t)((y_pair & 0xFFFFu) << 16) - cam_y4;
+
+        int32_t bx = vis[i].x;
+        int32_t bz = vis[i].z;
+        int32_t cx_c[4] = { bx, bx + step_x, bx + step_x - step_z, bx - step_z };
+        int32_t cz_c[4] = { bz, bz + step_z, bz + step_z + step_x, bz + step_x };
+
+        int32_t min_x = INT32_MAX, max_x = INT32_MIN;
+        int32_t min_y = INT32_MAX, max_y = INT32_MIN;
+        int32_t max_z = INT32_MIN;
+
+        for (int corner = 0; corner < 8; corner++) {
+            int ci = corner & 3;
+            int32_t px = cx_c[ci];
+            int32_t py = corner < 4 ? y_hi : y_lo;
+            int32_t pz4 = cz_c[ci] << 2;
+
+            int32_t yr = dmuls_hi(cos_p, py) - dmuls_hi(sin_p, pz4);
+            int32_t zr = dmuls_hi(cos_p, pz4) + dmuls_hi(sin_p, py);
+            if (zr <= 0x00100000)
+                zr = 0x01000000;
+
+            int32_t inv_z = divu_64_32((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t sx = dmuls_hi(inv_z, px);
+            int32_t inv_z_y = inv_z - (inv_z >> 3);
+            int32_t sy = dmuls_hi(inv_z_y, yr);
+
+            if (sx <= min_x) min_x = sx;
+            if (sx >= max_x) max_x = sx;
+            if (sy <= min_y) min_y = sy;
+            if (sy >= max_y) max_y = sy;
+            if (zr >= max_z) max_z = zr;
+        }
+
+        if (max_z <= (32 << 16) || min_x >= 176 || max_x < -176 || min_y >= 112 || max_y < -112) {
+            vis[i].ptr = 0xFFFFFFFFu;
+        }
+    }
+
+    /* Per-quad step = per-patch step / 8; expand clip box by margin / 4. */
+    int32_t qstep_z = step_z >> 3; /* r6 */
+    int32_t qstep_x = step_x >> 3; /* r5 */
+    int32_t qmargin = (int32_t)(margin >> 2);
+    int32_t vx_lim = st->x_half + qmargin;
+    int32_t vz_max = z_max_base + qmargin;
+    int32_t vz_min = z_min_base - qmargin;
+
+    /* Pass 3 & 4: transform 9x9 vertices and emit surviving 8x8 quads. */
+    struct xform_vert verts[81];
+    for (unsigned i = 0; i < n_vis; i++) {
+        if ((int32_t)vis[i].ptr <= 0)
+            continue;
+        const uint8_t *patch = land->grd + (vis[i].ptr - GRD_LOAD_ADDR);
+
+        int32_t vrow_x = vis[i].x;
+        int32_t vrow_z = vis[i].z;
+        for (int vr = 0; vr < 9; vr++) {
+            int32_t vx = vrow_x;
+            int32_t vz = vrow_z;
+            for (int vc = 0; vc < 9; vc++) {
+                uint32_t raw = be32(patch + 8 + (vr * 9 + vc) * 4);
+                struct xform_vert *v = &verts[vr * 9 + vc];
+                if (vz >= vz_max || raw == 0xFFFFFFFFu || vz <= vz_min
+                    || vx < -vx_lim || vx >= vx_lim) {
+                    v->raw = 0xFFFFFFFFu;
+                } else {
+                    v->raw = raw;
+                    v->x = vx;
+                    v->y = (int32_t)((raw & 0xFFFFu) << 16) - cam_y4;
+                    v->z = vz;
+                }
+                vx += qstep_x;
+                vz += qstep_z;
+            }
+            vrow_x -= qstep_z;
+            vrow_z += qstep_x;
+        }
+
+        int surviving = 0;
+        for (int vi = 0; vi < 81; vi++) {
+            struct xform_vert *v = &verts[vi];
+            if (v->raw == 0xFFFFFFFFu)
+                continue;
+            int32_t z4 = v->z << 2;
+            int32_t zr = dmuls_hi(cos_p, z4) + dmuls_hi(sin_p, v->y);
+            if ((uint32_t)zr > 0x0FEF0000u || zr <= 0x00100000) {
+                v->raw = 0xFFFFFFFFu;
+                continue;
+            }
+            int32_t yr = dmuls_hi(cos_p, v->y) - dmuls_hi(sin_p, z4);
+            int32_t inv_z = divu_64_32((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t sx = dmuls_hi(inv_z, v->x);
+            int32_t inv_z_y = inv_z - (inv_z >> 3);
+            int32_t sy = dmuls_hi(inv_z_y, yr);
+            v->x = sx;
+            v->y = sy;
+            v->z = zr;
+            surviving++;
+        }
+
+        if ((surviving >> 2) == 0)
+            continue;
+
+        const uint8_t *qptr = patch + 0x14C;
+        for (int qr = 0; qr < 8; qr++) {
+            for (int qc = 0; qc < 8; qc++, qptr += 4) {
+                const struct xform_vert *v0 = &verts[(qr + 1) * 9 + qc];
+                const struct xform_vert *v1 = &verts[(qr + 1) * 9 + qc + 1];
+                const struct xform_vert *v2 = &verts[qr * 9 + qc + 1];
+                const struct xform_vert *v3 = &verts[qr * 9 + qc];
+
+                if ((v0->raw | v1->raw | v2->raw | v3->raw) == 0xFFFFFFFFu)
+                    continue;
+                uint16_t qw0 = be16(qptr);
+                if (qw0 == 0xFFFFu)
+                    continue;
+
+                /* Screen-space X/Y clip against [-176..+176] x [-112..+112]. */
+                int32_t x0 = v0->x, x1 = v1->x, x2 = v2->x, x3 = v3->x;
+                if (x0 >= 176 && x1 >= 176 && x2 >= 176 && x3 >= 176) continue;
+                if (x0 < -176 && x1 < -176 && x2 < -176 && x3 < -176) continue;
+
+                int32_t y0 = v0->y, y1 = v1->y, y2 = v2->y, y3 = v3->y;
+                if (y0 >= 112 && y1 >= 112 && y2 >= 112 && y3 >= 112) continue;
+                if (y0 < -112 && y1 < -112 && y2 < -112 && y3 < -112) continue;
+
+                int16_t sx0 = (int16_t)(x0 + 176), sy0 = (int16_t)(y0 + 112);
+                int16_t sx1 = (int16_t)(x1 + 176), sy1 = (int16_t)(y1 + 112);
+                int16_t sx2 = (int16_t)(x2 + 176), sy2 = (int16_t)(y2 + 112);
+                int16_t sx3 = (int16_t)(x3 + 176), sy3 = (int16_t)(y3 + 112);
+
+                /* 2D signed-area backface cull (both triangles; reversed for grid1). */
+                bool front;
+                if (winding_flag == 0) {
+                    int32_t c1 = (int32_t)(int16_t)(sx1 - sx0) * (int32_t)(int16_t)(sy2 - sy1)
+                               - (int32_t)(int16_t)(sx2 - sx1) * (int32_t)(int16_t)(sy1 - sy0);
+                    int32_t c2 = (int32_t)(int16_t)(sx3 - sx2) * (int32_t)(int16_t)(sy0 - sy3)
+                               - (int32_t)(int16_t)(sx0 - sx3) * (int32_t)(int16_t)(sy3 - sy2);
+                    front = (c1 >= 0) || (c2 >= 0);
+                } else {
+                    int32_t c1 = (int32_t)(int16_t)(sx1 - sx2) * (int32_t)(int16_t)(sy0 - sy1)
+                               - (int32_t)(int16_t)(sx0 - sx1) * (int32_t)(int16_t)(sy1 - sy2);
+                    int32_t c2 = (int32_t)(int16_t)(sx3 - sx0) * (int32_t)(int16_t)(sy2 - sy3)
+                               - (int32_t)(int16_t)(sx2 - sx3) * (int32_t)(int16_t)(sy3 - sy0);
+                    front = (c1 >= 0) || (c2 >= 0);
+                }
+                if (!front)
+                    continue;
+
+                /* Per-frame VDP1 list-1 command cap (GBR_VDP1_LEFT1). */
+                int16_t left = (int16_t)(*vdp1_left1 - 1);
+                if (left <= 0)
+                    continue;
+                *vdp1_left1 = (uint16_t)left;
+
+                int32_t z_max_q = v0->z;
+                if (v1->z > z_max_q) z_max_q = v1->z;
+                if (v2->z > z_max_q) z_max_q = v2->z;
+                if (v3->z > z_max_q) z_max_q = v3->z;
+
+                uint16_t tile_id = qw0 & 0x07FFu;
+                const uint8_t *te = land->grd + 0x0C + (size_t)tile_id * 4;
+                uint16_t colr = be16(te);
+                uint16_t srca = be16(te + 2);
+
+                int32_t z_fog = z_max_q - ((int32_t)cam->focal << 16);
+                if (z_fog > 0) {
+                    uint32_t f = dmulu_hi((uint32_t)(int32_t)fog_scale, (uint32_t)z_fog);
+                    if (f > 28u) f = 28u;
+                    f &= 28u;
+                    colr = (uint16_t)(colr + f);
+                }
+
+                unsigned cmd_idx = out->count++;
+                struct terrain_cmd *cmd = &out->cmds[cmd_idx];
+                cmd->ctrl = (uint16_t)(0x1002u | ((qw0 >> 8) & 0x30u));
+                cmd->link = 0;
+                cmd->pmod = st->cmdpmod;
+                cmd->colr = colr;
+                cmd->srca = srca;
+                cmd->size = st->cmdsize;
+
+                uint16_t flat_g = be16(qptr + 2);
+                if (qw0 & 0x8000u) {
+                    cmd->xa = sx1; cmd->ya = sy1;
+                    cmd->xb = sx2; cmd->yb = sy2;
+                    cmd->xc = sx3; cmd->yc = sy3;
+                    cmd->xd = sx0; cmd->yd = sy0;
+                    if (qw0 & 0x4000u) {
+                        cmd->gouraud[0] = cmd->gouraud[1] = cmd->gouraud[2] = cmd->gouraud[3] = flat_g;
+                    } else {
+                        cmd->gouraud[0] = (uint16_t)(v1->raw >> 16);
+                        cmd->gouraud[1] = (uint16_t)(v2->raw >> 16);
+                        cmd->gouraud[2] = (uint16_t)(v3->raw >> 16);
+                        cmd->gouraud[3] = (uint16_t)(v0->raw >> 16);
+                    }
+                } else {
+                    cmd->xa = sx0; cmd->ya = sy0;
+                    cmd->xb = sx1; cmd->yb = sy1;
+                    cmd->xc = sx2; cmd->yc = sy2;
+                    cmd->xd = sx3; cmd->yd = sy3;
+                    if (qw0 & 0x4000u) {
+                        cmd->gouraud[0] = cmd->gouraud[1] = cmd->gouraud[2] = cmd->gouraud[3] = flat_g;
+                    } else {
+                        cmd->gouraud[0] = (uint16_t)(v0->raw >> 16);
+                        cmd->gouraud[1] = (uint16_t)(v1->raw >> 16);
+                        cmd->gouraud[2] = (uint16_t)(v2->raw >> 16);
+                        cmd->gouraud[3] = (uint16_t)(v3->raw >> 16);
+                    }
+                }
+
+                cmd->grda = (uint16_t)((VDP1_GRDA_BASE + cmd_idx * 8u) >> 3);
+
+                uint32_t b_idx = ((((uint32_t)z_max_q >> 16) + 16u) & ~7u) >> 3;
+                if (b_idx >= TERRAIN_ZSORT_BUCKETS)
+                    b_idx = TERRAIN_ZSORT_BUCKETS - 1;
+                cmd->z_bucket = (uint16_t)b_idx;
+
+                /* Insert at head of bucket (LIFO within bucket, matching 0600F958..0600F98A). */
+                struct zsort_bucket *bk = &buckets[b_idx];
+                if (bk->head >= 0) {
+                    uint32_t old_addr = st->list1_base + (uint32_t)bk->head * 32u;
+                    cmd->link = (uint16_t)((old_addr - st->list0_base) >> 3);
+                } else {
+                    bk->tail = (int16_t)cmd_idx;
+                }
+                bk->head = (int16_t)cmd_idx;
+            }
+        }
+    }
+}
+
+void terrain_init(struct terrain_state *st, uint8_t stage,
+                  uint32_t list0_base, uint32_t list1_base, uint16_t vdp1_left1)
+{
+    memset(st, 0, sizeof *st);
+    st->stage = stage;
+    st->list0_base = list0_base;
+    st->list1_base = list1_base;
+    st->vdp1_left1 = vdp1_left1;
+
+    if (stage == 7) {
+        st->cmdsize = 0x0630;
+        st->reala_scale = -1;
+        st->x_half = 0x08000000;
+        st->z_near = 0x00800000;
+    } else {
+        st->cmdsize = 0x0318;
+        st->reala_scale = 0;
+        st->x_half = 0x023C0000;
+        st->z_near = 0x01500000;
+    }
+    st->cmdpmod = (stage == 10) ? 0x108Cu : 0x10CCu;
+}
+
+void terrain_render(struct terrain_state *st, struct land *land,
+                    const struct terrain_cam *cam, struct terrain_out *out)
+{
+    out->count = 0;
+    out->gouraud_bytes = 0;
+
+    struct zsort_bucket buckets[TERRAIN_ZSORT_BUCKETS];
+    for (unsigned i = 0; i < TERRAIN_ZSORT_BUCKETS; i++) {
+        buckets[i].head = -1;
+        buckets[i].tail = -1;
+    }
+
+    /* Fog scale computation (func_0600F212 at 0600F23C..0600F274). */
+    int32_t z_far = cam->far_clip - ((int32_t)cam->focal << 16);
+    int32_t fog_div = (int32_t)((uint32_t)z_far >> 19);
+    int16_t fog_scale = (int16_t)divu_64_32(0x00040000, fog_div);
+
+    uint16_t left1 = st->vdp1_left1;
+    int16_t grid1_winding = -1;
+
+    render_grid(st, land, cam, 0, 0, z_far, fog_scale, &grid1_winding, out, buckets, &left1);
+    if (land->grid[1].cols > 0 && land->grid[1].rows > 0) {
+        render_grid(st, land, cam, 1, grid1_winding, z_far, fog_scale, &grid1_winding, out, buckets, &left1);
+    }
+
+    out->vdp1_left1_end = left1;
+    out->gouraud_bytes = out->count * 8u;
+
+    /* Finalize Z-sort links (vdp1_cmdlist_end: walk buckets 511 down to 0, chaining head->tail). */
+    unsigned order_n = 0;
+    int prev_tail = -1;
+    for (int b = TERRAIN_ZSORT_BUCKETS - 1; b >= 0; b--) {
+        if (buckets[b].head < 0)
+            continue;
+        if (prev_tail >= 0) {
+            uint32_t head_addr = st->list1_base + (uint32_t)buckets[b].head * 32u;
+            out->cmds[prev_tail].link = (uint16_t)((head_addr - st->list0_base) >> 3);
+        }
+        /* Walk this bucket's internal chain to record final linked_order. */
+        int cur = buckets[b].head;
+        for (;;) {
+            out->linked_order[order_n++] = (uint16_t)cur;
+            if (cur == buckets[b].tail)
+                break;
+            uint32_t next_addr = st->list0_base + ((uint32_t)out->cmds[cur].link << 3);
+            cur = (int)((next_addr - st->list1_base) / 32u);
+        }
+        prev_tail = buckets[b].tail;
+    }
+    if (prev_tail >= 0) {
+        uint32_t end_addr = st->list1_base + (uint32_t)out->count * 32u;
+        out->cmds[prev_tail].link = (uint16_t)((end_addr - st->list0_base) >> 3);
+    }
+}
