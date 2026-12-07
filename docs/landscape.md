@@ -37,9 +37,9 @@ Every non-empty grid entry points to a fixed-size **8×8 quad (9×9 vertex)** pa
 | Offset | Size | Field | Meaning |
 |---|---:|---|---|
 | `+0x00` | 4 | `u32 alt_patch` | Alternate patch pointer (`0` = none, `0xFFFFFFFF` = hide patch). Used in Frozen Bell (`func_0600FB98`, `0600FB98`–`0600FBCC`) to swap/cull 229 patches when `player_obj->Y < 0x0B800000`. |
-| `+0x04` | 2 | `s16 y_min` | Minimum Y (highest point) of the patch, for AABB frustum culling (`0600F42C`–`0600F438`). |
-| `+0x06` | 2 | `s16 y_max` | Maximum Y (lowest point) of the patch. |
-| `+0x08` | 324 | `u32 verts[9][9]` | 81 vertices (row-major Z, then X). `0xFFFFFFFF` = hole (missing vertex). Otherwise: **high 16 bits** = Saturn RGB555 Gouraud colour (`0x4210` = neutral); **low 16 bits** = signed 16-bit world Y height (smaller Y = higher altitude, matching Saturn screen `+Y` down). |
+| `+0x04` | 2 | `s16 y_min` | Lowest vertex height of the patch, for AABB frustum culling (`0600F42C`–`0600F438`). |
+| `+0x06` | 2 | `s16 y_max` | Highest vertex height of the patch. |
+| `+0x08` | 324 | `u32 verts[9][9]` | 81 vertices (row-major Z, then X). `0xFFFFFFFF` = hole (missing vertex). Otherwise: **high 16 bits** = Saturn RGB555 Gouraud colour (`0x4210` = neutral); **low 16 bits** = signed 16-bit height, **larger = higher**, on the same scale as the 128-unit quads (confirmed by rendering: drawn this way every stage is a coherent landscape, flipped it is not; neighbouring vertices differ by a median 20–48). |
 | `+0x14C` | 256 | `u16 quads[8][8][2]` | 64 quads (4 bytes each, `0600F700`: `patch + 83*4`). |
 
 ### Per-quad entry (4 bytes, `0600F89A`–`0600F940`)

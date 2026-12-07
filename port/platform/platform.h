@@ -60,7 +60,7 @@ void plat_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void plat_set_result(bool ok);
 
 /* Captures the next displayed frame of the main screen for the test harness,
- * which saves it as a PNG. */
-void plat_capture_screen(void);
+ * which saves it as <label>.png. Keeps the first 8; labels up to 11 characters. */
+void plat_capture_screen(const char *label);
 
 #endif

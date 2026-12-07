@@ -4,9 +4,9 @@
     python3 tools/dsi_run.py [build/dsi/nights.nds] [--bios-dir DIR] [--timeout 60] [--keep]
 
 melonDS still opens a window, but nothing is read from it: the ROM keeps its log, a
-result flag and the address of a screen capture in `dsi_report`
+result flag and its labelled screen captures in `dsi_report`
 (port/dsi/platform_dsi.c), and this script reads them over melonDS's GDB stub and
-saves the capture as a PNG. Exit status 0 means the ROM reported success.
+saves each capture as <label>.png. Exit status 0 means the ROM reported success.
 
 The user's own melonDS setup is never touched. The script runs a separate instance:
 an APFS clone of /Applications/melonDS.app in build/dsi/melonds/ with a portable/
@@ -50,6 +50,8 @@ REPORT_MAGIC = b"NIGHTSLG"
 REPORT_STATUS = {0: "running", 1: "ok", 2: "failed"}
 SHOT_W, SHOT_H = 256, 192
 SHOT_BYTES = SHOT_W * SHOT_H * 2
+MAX_SHOTS = 8
+TEXT_OFS = 20 + MAX_SHOTS * 16          # struct report in port/dsi/platform_dsi.c
 
 
 def write_png(path: Path, rgb555: bytes) -> None:
@@ -221,8 +223,8 @@ def main() -> int:
     ap.add_argument("--region", default="usa")
     ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for a result")
     ap.add_argument("--keep", action="store_true", help="leave melonDS running afterwards")
-    ap.add_argument("--shot", default=str(ROOT / "build" / "dsi" / "shot.png"),
-                    help="where to save the screenshot, if the ROM captures one")
+    ap.add_argument("--shots", default=str(ROOT / "build" / "dsi" / "shots"),
+                    help="folder for the screenshots the ROM captures (<label>.png)")
     ap.add_argument("--bios-dir", default=os.environ.get("DSI_BIOS_DIR"),
                     help="folder holding the DS/DSi BIOS, firmware and NAND files named in your melonDS config")
     a = ap.parse_args()
@@ -252,18 +254,23 @@ def main() -> int:
             st = status() if finished else 0
             valid = t.read_bytes(addr, 8) == REPORT_MAGIC
             length = min(t.read32(addr + 12), 4096) if valid else 0
-            text = b"".join(t.read_bytes(addr + 20 + o, min(512, length - o)) for o in range(0, length, 512))
-            shot_addr = t.read32(addr + 16) if valid else 0
-            shot = b"".join(t.read_bytes(shot_addr + o, 512) for o in range(0, SHOT_BYTES, 512)) if shot_addr else b""
+            text = b"".join(t.read_bytes(addr + TEXT_OFS + o, min(512, length - o)) for o in range(0, length, 512))
+            shots = []
+            for i in range(min(t.read32(addr + 16), MAX_SHOTS) if valid else 0):
+                entry = t.read_bytes(addr + 20 + i * 16, 16)
+                shot_addr = struct.unpack_from("<I", entry)[0]
+                label = entry[4:].split(b"\0")[0].decode("ascii", "replace") or f"shot{i}"
+                data = b"".join(t.read_bytes(shot_addr + o, 512) for o in range(0, SHOT_BYTES, 512))
+                shots.append((label, data))
     except gp.RSPError as e:
         die(f"GDB: {e} (log: {INSTANCE / 'melonds.log'})")
     finally:
         if not a.keep:
             stop()
 
-    if shot:
-        out = Path(a.shot)
-        write_png(out, shot)
+    for label, data in shots:
+        out = Path(a.shots) / f"{label}.png"
+        write_png(out, data)
         print(f"[dsi_run] screenshot: {out}")
     sys.stdout.write(text.decode("latin-1"))
     if not text.endswith(b"\n"):

@@ -3,6 +3,7 @@
 #include <fat.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -171,14 +172,19 @@ uint64_t plat_time_us(void)
 /* Everything logged, plus the self-check result, for tools/dsi_run.py to read
  * over melonDS's GDB stub. It finds this by symbol in nights.elf. */
 enum { REPORT_RUNNING, REPORT_OK, REPORT_FAILED };
+#define MAX_SHOTS 8
 struct report {
     char magic[8] __attribute__((nonstring));
     uint32_t status;
     uint32_t len;
-    uint32_t shot;   /* address of a 256x192 RGB555 capture, 0 if none */
+    uint32_t n_shots;
+    struct {
+        uint32_t addr;   /* 256x192 RGB555 capture */
+        char label[12];
+    } shots[MAX_SHOTS];
     char text[4096];
 };
-struct report dsi_report = { "NIGHTSLG", REPORT_RUNNING, 0, 0, "" };
+struct report dsi_report = { .magic = "NIGHTSLG", .status = REPORT_RUNNING };
 
 /* The harness reads RAM, not the ARM9's write-back data cache. */
 static void report_sync(void)
@@ -210,15 +216,29 @@ void plat_set_result(bool ok)
     report_sync();
 }
 
-/* Display capture of the main screen into VRAM bank D, mapped to the CPU, where
- * the harness reads it. The capture runs while the next frame is displayed. */
-void plat_capture_screen(void)
+/* Display capture of the main screen into VRAM bank D, copied to RAM where the
+ * harness reads it. The capture runs while the next frame is displayed. */
+void plat_capture_screen(const char *label)
 {
+    enum { SHOT_BYTES = 256 * 192 * 2 };
+    if (dsi_report.n_shots == MAX_SHOTS)
+        return;
+    uint32_t *copy = malloc(SHOT_BYTES);
+    if (!copy)
+        return;
     vramSetBankD(VRAM_D_LCD);
     REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_SRC_A(DCAP_SRC_A_COMPOSITED) |
                      DCAP_SIZE(3) /* 256x192 */ | DCAP_BANK(3) /* bank D */;
     while (REG_DISPCAPCNT & DCAP_ENABLE)
         swiWaitForVBlank();
-    dsi_report.shot = (uint32_t)VRAM_D;
+    const uint32_t *src = (const uint32_t *)VRAM_D;
+    for (unsigned i = 0; i < SHOT_BYTES / 4; i++)
+        copy[i] = src[i];
+    DC_FlushRange(copy, SHOT_BYTES);
+
+    unsigned n = dsi_report.n_shots;
+    dsi_report.shots[n].addr = (uint32_t)copy;
+    snprintf(dsi_report.shots[n].label, sizeof dsi_report.shots[n].label, "%s", label);
+    dsi_report.n_shots = n + 1;
     report_sync();
 }

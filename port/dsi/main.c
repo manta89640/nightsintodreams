@@ -1,13 +1,16 @@
 /*
  * Development entry point until the game loop is ported: a boot check (DSi
- * mode and its 16 MB, the user's game files, timing a load), then the
- * landscape tile viewer. tools/dsi_run.py reads the result and a screenshot.
+ * mode and its 16 MB, the user's game files, timing a load), a screenshot of
+ * the tile viewer and of each stage's landscape with its polygon counts, then
+ * the viewers. tools/dsi_run.py reads the log and screenshots.
  */
 #include <nds.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "platform/platform.h"
-#include "tileview.h"
+#include "landtex.h"
+#include "view.h"
 
 #define MAIN_PROGRAM      "0NIGHTS"
 #define MAIN_PROGRAM_SIZE 447868 /* USA V1.000, see README.md */
@@ -54,6 +57,42 @@ static bool load_main_program(void)
     return true;
 }
 
+/* Frames for a new scene to reach the screen before it is captured. */
+#define SETTLE_FRAMES 3
+
+static bool self_check(void)
+{
+    view_init();
+    if (!landtex_load(0))
+        return false;
+    tileview_enter();
+    for (int i = 0; i < SETTLE_FRAMES; i++) {
+        tileview_frame(0);
+        plat_frame_end();
+    }
+    plat_capture_screen("tiles");
+
+    plat_log("\nLandscape: patches, quads wanted/drawn,\nDS polygons/vertices\n");
+    for (unsigned s = 0; s < LANDTEX_STAGES; s++) {
+        struct landview_stats st;
+        char label[12];
+        if (!landtex_load(s))
+            return false;
+        landview_enter();
+        for (int i = 0; i < SETTLE_FRAMES; i++) {
+            landview_frame(0, 0, &st);
+            plat_frame_end();
+        }
+        snprintf(label, sizeof label, "land_%s", landtex_name(s));
+        plat_capture_screen(label);
+        plat_log("%-5s %3u %4u/%3u %4u/%4u\n", landtex_name(s), st.patches, st.quads_wanted,
+                 st.quads_drawn, st.ds_polygons, st.ds_vertices);
+    }
+    landtex_load(0);
+    landview_enter();
+    return true;
+}
+
 int main(void)
 {
     bool ok = plat_init();
@@ -72,24 +111,24 @@ int main(void)
         plat_log("Files: %s\n", plat_data_root());
         ok = load_main_program();
     }
-    if (ok) {
-        tileview_init();
-        ok = tileview_open(0);
-        for (int i = 0; ok && i < 3; i++) {   /* let the first frame reach the screen */
-            tileview_frame();
-            plat_frame_end();
-        }
-        if (ok)
-            plat_capture_screen();
-    }
+    if (ok)
+        ok = self_check();
     plat_log("\n%s\n", ok ? "Ready." : "Boot check failed.");
     plat_set_result(ok);
 
-    while (plat_frame_end()) {
-        if (plat_pad_pressed() & PAD_START)
-            break;
-        if (ok)
-            tileview_frame();
+    bool land = true;
+    while (ok && plat_frame_end()) {
+        if (plat_pad_pressed() & PAD_START) {
+            land = !land;
+            if (land)
+                landview_enter();
+            else
+                tileview_enter();
+        }
+        if (land)
+            landview_frame(plat_pad_held(), plat_pad_pressed(), NULL);
+        else
+            tileview_frame(plat_pad_pressed());
     }
     return 0;
 }

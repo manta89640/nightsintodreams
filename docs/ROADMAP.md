@@ -78,8 +78,13 @@ Done:
 
 Next:
 
-- [ ] Landscape viewer: a stage's `GRD`/`GTX` geometry and textures on the DS 3D engine, with
-      real polygon counts per frame
+- [x] Landscape viewer (`port/dsi/landview.c`): every stage's terrain on the DS 3D engine with
+      its tiles, flips, rotations, fog levels and corner shading, culled per quad the way the game
+      does and capped at its 757 quads. From a camera low over each stage: 426–682 DS polygons and
+      1702–2729 vertices per frame, under a third of the DS's 2048 / 6144 for the terrain.
+- [ ] Port the game's camera and terrain culling exactly (`func_0600F2F0`), so counts and fog
+      match frame for frame; the viewer's camera and cull are stand-ins
+- [ ] Sky and backgrounds (VDP2, [vdp2.md](vdp2.md))
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
 
