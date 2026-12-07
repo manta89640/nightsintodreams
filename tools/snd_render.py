@@ -8,6 +8,8 @@
     python3 tools/snd_render.py ALPS --list                # the sequences: part and variant
     python3 tools/snd_render.py ALPS --stems               # one WAV per channel/instrument
     python3 tools/snd_render.py ALPS --dry                 # without the effect DSP (reverb)
+    python3 tools/snd_render.py ALPS --fast                # with the fast renderer, as the DSi plays it
+    python3 tools/snd_render.py ALPS --fast --rate 22050   # the fast renderer at another rate
     python3 tools/snd_render.py ALPS --reference           # by the real driver instead (make snd-ref)
 
 Stage names are the file stems: ALPS, FORE, MAG, RUBB, SEA, SNOW. The music's tone
@@ -27,7 +29,8 @@ DRIVER = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
 OUT = ROOT / "build" / "sound"
 EXE = ROOT / "build" / "host" / "snd_render"
 REF = ROOT / "build" / "snd_ref" / "snd_ref"
-SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c"]
+SOURCES = [ROOT / "tools" / "snd_render.c", ROOT / "port" / "common" / "snd.c", ROOT / "port" / "common" / "snd_fast.c"]
+FAST_RATE = 32728      # the DS mixer's rate, which the DSi build renders at
 
 # Per stage, from the game: the playlist it writes to sound RAM 0x7C0 before starting
 # sequence 0 (func_06032608 and the functions after it), and which of a part's four
@@ -145,6 +148,9 @@ def main() -> int:
     ap.add_argument("--stems", action="store_true",
                     help="one WAV per channel with notes, named after its instrument (program)")
     ap.add_argument("--dry", action="store_true", help="leave out the effect DSP")
+    ap.add_argument("--fast", action="store_true",
+                    help="render with the fast renderer (port/common/snd_fast.c) instead of the exact player")
+    ap.add_argument("--rate", type=int, default=FAST_RATE, help=f"output rate of --fast (default {FAST_RATE})")
     ap.add_argument("--reference", action="store_true",
                     help="render with the real driver on the reference (tools/snd_ref) instead of the port's player")
     a = ap.parse_args()
@@ -171,6 +177,12 @@ def main() -> int:
     extra = ["--dry"] if a.dry else []
     if a.dry:
         name += "_dry"
+    if a.fast:
+        if a.reference:
+            print("snd_render: --fast or --reference", file=sys.stderr)
+            return 2
+        extra += ["--fast", str(a.rate)]
+        name += "_fast" if a.rate == FAST_RATE else f"_fast{a.rate}"
     if a.reference:
         if a.stems:
             print("snd_render: --reference renders the mix or one --channel", file=sys.stderr)

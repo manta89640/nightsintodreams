@@ -3,7 +3,9 @@
 The Saturn plays sound on the SCSP under Sega's 68000 sound driver (`SDDRVS.TSK`, a build
 tagged `Ver-3.1 NIGHTS`, June 1996). The port doesn't run the driver: `port/common/snd.c` is a
 port of the driver's music logic on a software model of the SCSP. Both halves are checked
-against the real driver running on an emulated 68000 and SCSP ([Checking](#checking)).
+against the real driver running on an emulated 68000 and SCSP ([Checking](#checking)). That
+player is exact and slow; what the DSi plays is [the fast renderer](#the-fast-renderer),
+`port/common/snd_fast.c`, on the same driver logic.
 
 The file layouts follow Sega's standard driver formats as implemented by
 [VGMTrans](https://github.com/vgmtrans/vgmtrans) (`src/main/formats/SegSat`); what the driver
@@ -263,6 +265,8 @@ playlist; `snd_render` produces 44.1 kHz stereo. It is integer-only once started
     python3 tools/snd_render.py ALPS --stems        # one WAV per channel
     python3 tools/snd_render.py ALPS --dry          # without the effect DSP
     python3 tools/snd_render.py ALPS --reference    # by the real driver (see Checking) -> ALPS_ref.wav
+    python3 tools/snd_render.py ALPS --fast         # by the fast renderer, as the DSi plays it -> ALPS_fast.wav
+    python3 tools/snd_render.py ALPS --fast --rate 21818    # the same at another output rate
 
 Only the music is played (sequence control number 0). Sound effects are ordinary sequences on
 the other control numbers and would run on the same slots.
@@ -281,9 +285,112 @@ reading samples on average, because release tails ring down to -90 dB; 92 DSP st
   instructions are all counted whenever it runs), but the DSi's ARM9 has 134 M cycles a second
   for everything.
 
-So as it stands this is the reference player for the port, not something the DSi can run: there
-the slots would have to go to the console's own sound channels where they can, and the reverb
-be something cheaper than the SCSP's program.
+Measured on the DSi build in melonDS, a second of ALPS takes it 11.3 s. So this is the
+reference player for the port, and the DSi plays the fast renderer.
+
+## The fast renderer
+
+`port/common/snd_fast.c` keeps the driver and sequencer of the exact player as they are (the
+same code decides what every slot plays) and replaces the sample-at-a-time SCSP. `snd_fast_start`
+takes the output rate, 8000 to 48000 Hz, and the `*SND` file again as 16-bit words in the
+machine's byte order (`snd_fast_words`), which its loops read 16-bit samples from;
+`snd_fast_render` produces stereo at that rate. It is integer-only once started.
+
+It works a **block** at a time, one sequencer period (88 SCSP samples, 2 ms): the driver steps,
+then each playing slot is mixed for the whole block.
+
+- **Envelope and LFO** are brought to the end of the block by counting their clock ticks, so
+  after every block each slot's registers, envelope and LFO are the exact player's, bit for
+  bit. Attacks, which last a few samples, and the stretch where a decay reaches its decay level
+  are stepped a sample at a time.
+- **Level** between two block ends is a straight line. A block in which a note starts is cut in
+  two after 22 samples, so an attack is as sharp as the SCSP's to within half a millisecond.
+- **Ordinary voices** go through one loop each: read, interpolate, scale, add to the left,
+  right and effect buses. The read position has 15 bits of fraction, more than the SCSP's 64ths.
+  A voice is set up when one of its registers is written, not every block.
+- **FM** slots, and the slots they listen to, are rendered at the SCSP's own rate, in the order
+  they listen to each other, with the SCSP's stack delays (a slot hears another's output 0 to 3
+  samples late) and its 64ths, then brought to the output rate between their samples. How FM
+  sounds depends on that rate: the modulators here run far above their samples' own pitch.
+- **The effect** is not run as a DSP program. All sixteen `*SND` files of the game have the
+  same kind (`find_echo`, `find_tone` recognise it by its steps and take its coefficients): an
+  echo, one delay line with two taps of 200 to 280 ms, each fed back through a low-pass,
+  returned left and right; and in four of the six stages a two-pole low-pass on DSP input 5,
+  through which an FM voice is heard. Both are rebuilt for the output rate with the same turning frequencies. A
+  program that isn't recognised gives no effect.
+
+What it does differently from the exact player, and so from the Saturn:
+
+| | |
+|---|---|
+| Pitch refresh | The driver's pitch pass is made at the start of the sequencer period it falls in, up to 2 ms early. An LFO moves pitch and level once a block. |
+| FM | The SCSP places the second of the two samples an FM slot reads by the *next* slot's fraction; that is left out. Between samples at the output rate it is a straight line, which at 32728 Hz takes up to 1.5 dB off an FM sound above 4 kHz. |
+| Releases | A released note fades out over one block once it adds less than -48 dB of full scale to the mix; the SCSP lets it ring to -90 dB. |
+| Effect | The delay memory holds 16-bit words, not the DSP's 16-bit floats. The filter chains on DSP inputs 1-4, which no music voice sends to, are not there. |
+| Time | Everything sounds one SCSP sample (23 us) late: FM needs the sample after to be brought to the output rate. |
+| Not done | As the exact player: reverse and alternating loops. Noise, slots whose loop registers are out of order (the pan bug above writes one) and FM reads that leave the file go through a slow loop that follows the SCSP's rules. |
+
+### How close
+
+`tests/snd/fast.c` plays a song with both and measures; `tests/test_snd_fast.py` holds the
+numbers to limits. Over the first 20 s of each stage's song:
+
+| | ALPS | FORE | MAG | RUBB | SEA | SNOW |
+|---|---|---|---|---|---|---|
+| Slot registers, envelopes, LFOs differing after a block | 0 | 0 | 0 | 0 | 0 | 0 |
+| At 44.1 kHz, sample against sample: the difference below the mix, dB | 35.4 | 32.9 | 37.4 | 32.8 | 36.0 | 29.2 |
+| ...below the worst single channel, dB | 16.1 | 16.2 | 29.4 | 26.0 | 24.4 | 20.8 |
+| At 32728 Hz: level in 100 ms windows, median, dB | -0.02 | -0.01 | -0.01 | -0.02 | 0.00 | 0.00 |
+| ...5th to 95th percentile, dB | -0.10..0.01 | -0.09..0.04 | -0.04..0.02 | -0.12..0.02 | -0.02..0.04 | -0.04..0.01 |
+| ...level from 4 to 12 kHz, dB | -0.09 | -0.19 | -0.12 | -0.29 | -0.10 | -0.09 |
+| ...the difference below 8 kHz, resampled, below the mix, dB | 28.1 | 31.6 | 31.0 | 29.5 | 30.9 | 28.7 |
+
+Level below 4 kHz is within 0.02 dB and the effect adds the same to the level within 0.01 dB
+in every stage. Sample against sample, the timing of every note and its pitch are in the
+figures: a note a sample out or a cent off would show. The channels that match least are FM:
+the percussion in ALPS and FORE is FM driven far into noise, where any difference grows, and
+matches in level and spectrum rather than in waveform. A channel alone also shows the two
+things a mix hides: one FM channel of ALPS is 1 dB down (the fade takes the end of its long
+releases, the straight line some of its top), and the FM lead loses 1.5 dB between 4 and 12 kHz.
+
+### Cost on the DSi
+
+Milliseconds of ARM9 per second of music, mean and busiest second of the first 8 s of each
+song, on the DSi build in melonDS (the boot check prints them):
+
+| Output rate | FORE | ALPS | SEA | RUBB | MAG | SNOW |
+|---|---|---|---|---|---|---|
+| 32728 Hz | 382, 452 | 387, 453 | 359, 424 | 306, 392 | 277, 380 | 252, 300 |
+| 21818 Hz | 328, 390 | 318, 375 | 282, 335 | 244, 322 | 213, 301 | 194, 235 |
+
+That is 30 to 45 times less than the exact player, and 25-39% of the ARM9 at the rate the
+port plays at: **over the 25-30% the music was meant to cost** in every song but MAG and
+SNOW, and in MAG's busiest seconds. This is a known cost. The rate is one constant
+(`MUSIC_TIMER` in `port/dsi/music.h`): two thirds of it, the second row, brings every mean but
+FORE's and ALPS's under 30%, at the price of what lies above 11 kHz and of the DS holding each
+sample of a channel that isn't at its own rate. It stays at the mixer's rate until the game
+loop is on the DSi and what it has to spare is known.
+
+Where it goes, in ALPS, from a build with its parts timed: 17 ordinary voices about 37%, 6 FM
+slots 30%, the echo and tone filter 10%, bringing FM to the output rate 5%, envelopes and
+setting voices up each block 12%. An ordinary voice costs about 34 cycles a frame and an FM
+slot 65 a sample, as melonDS counts: it charges 3 cycles for every access to main RAM and 1
+for the fast memory, so the mixing loops and the buffers they work in are in ITCM and DTCM
+(`SND_FAST_CODE`, `SND_FAST_WORK`), which took a sixth off. A real DSi's caches will count
+differently; that has not been measured.
+
+The renderer's output on the DSi is the host's: the boot check prints a sum of the samples of
+each song's first 8 s, and `tools/snd_render.py <stage> --fast --seconds 8` prints the same.
+
+### On the DSi
+
+`port/dsi/music.c` plays it through two of the DS's 16 sound channels, hard left and hard
+right, each looping over a buffer of 16384 frames at the mixer's own rate, 32728 Hz, at which
+a channel is played sample for sample. Once a frame `music_frame` renders up to an eighth of
+a second ahead of the channels. The hardware doesn't say where they are, but they run off the
+clock the system tick does, 16 ticks to a frame, so it counts. A frame longer than that eighth
+of a second is heard as a skip; the landscape viewer, which plays its stage's song, stops the
+music while it loads another stage.
 
 ## Checking
 
@@ -296,6 +403,7 @@ output and logs every slot register write.
     python3 tools/snd_compare.py ALPS       # one song, in detail
     python3 tools/snd_compare.py --all      # every stage, a line each
     python3 tests/test_snd.py               # also part of make test
+    python3 tests/test_snd_fast.py          # the fast renderer against the player; needs no reference
 
 - **replay** (`tests/snd/replay.c`): the driver's register writes are fed to the player's SCSP,
   whose output must equal the reference's sample for sample, DSP included.

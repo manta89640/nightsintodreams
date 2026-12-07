@@ -1,6 +1,8 @@
 /* Host harness for port/common/snd.c: renders the music to a WAV file.
  *   snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... [--channel N] [--dry]
- *              [--trace FILE [--snap N]] [--passes FILE]
+ *              [--fast RATE] [--trace FILE [--snap N]] [--passes FILE]
+ * --fast: with the fast renderer (port/common/snd_fast.c) at RATE frames a second
+ * instead of the exact player.
  * --passes: run the pitch pass at the sample times listed in FILE instead of on
  * the player's own timer (to follow the reference's, which loses periods).
  * playlist is what the game writes to sound RAM 0x7C0 (comma separated); each
@@ -11,6 +13,7 @@
 #include <string.h>
 
 #include "common/snd.h"
+#include "common/snd_fast.h"
 
 static unsigned char *slurp(const char *path, size_t *size)
 {
@@ -53,13 +56,13 @@ int main(int argc, char **argv)
 {
     if (argc < 8) {
         fprintf(stderr, "usage: snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... "
-                        "[--channel N] [--dry] [--trace FILE [--snap N]] [--passes FILE]\n");
+                        "[--channel N] [--dry] [--fast RATE] [--trace FILE [--snap N]] [--passes FILE]\n");
         return 2;
     }
     size_t snd_size, seq_size, drv_size;
     unsigned char *snd = slurp(argv[1], &snd_size), *seq = slurp(argv[2], &seq_size);
     unsigned char *drv = slurp(argv[3], &drv_size);
-    unsigned frames = (unsigned)(atof(argv[5]) * SND_RATE);
+    unsigned rate = SND_RATE;
     if (!snd || !seq) {
         fprintf(stderr, "snd_render: cannot read input\n");
         return 1;
@@ -79,7 +82,7 @@ int main(int argc, char **argv)
     struct snd_part parts[SND_PARTS];
     unsigned nparts = 0;
     int solo = -1, i = 7;
-    bool dry = false;
+    bool dry = false, fast = false;
     for (; i < argc && argv[i][0] != '-'; i++) {
         unsigned long off = strtoul(argv[i], NULL, 0);
         if (nparts == SND_PARTS || off >= seq_size) {
@@ -94,6 +97,9 @@ int main(int argc, char **argv)
             solo = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--dry")) {
             dry = true;
+        } else if (!strcmp(argv[i], "--fast") && i + 1 < argc) {
+            fast = true;
+            rate = (unsigned)atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--passes") && i + 1 < argc) {
             passes = fopen(argv[++i], "r");
         } else if (!strcmp(argv[i], "--snap") && i + 1 < argc) {
@@ -108,44 +114,60 @@ int main(int argc, char **argv)
     }
 
     static struct snd_banks banks;
-    static struct snd_song s;
+    static struct snd_fast f;
+    struct snd_song *s = &f.song;       /* the exact player uses just this of it */
+    unsigned frames = (unsigned)(atof(argv[5]) * rate);
     snd_banks_parse(&banks, snd, snd_size);
-    if (!snd_song_start(&s, &banks, parts, nparts, playlist)) {
+    if (fast && (trace || passes)) {
+        fprintf(stderr, "snd_render: --trace and --passes are the exact player's\n");
+        return 2;
+    }
+    int16_t *words = malloc(snd_size);
+    if (!words)
+        return 1;
+    snd_fast_words(snd, snd_size, words);
+    if (fast ? !snd_fast_start(&f, &banks, parts, nparts, playlist, rate, words)
+             : !snd_song_start(s, &banks, parts, nparts, playlist)) {
         fprintf(stderr, "snd_render: cannot start the song\n");
         return 1;
     }
     if (solo >= 0)
-        s.mute = (uint16_t)~(1u << solo);
-    s.no_effect = dry;
+        s->mute = (uint16_t)~(1u << solo);
+    s->no_effect = dry;
 
     FILE *out = fopen(argv[4], "wb");
     if (!out)
         return 1;
     fputs("RIFF", out); put32(out, 36 + frames * 4); fputs("WAVEfmt ", out);
-    put32(out, 16); put16(out, 1); put16(out, 2); put32(out, SND_RATE); put32(out, SND_RATE * 4);
+    put32(out, 16); put16(out, 1); put16(out, 2); put32(out, rate); put32(out, rate * 4);
     put16(out, 4); put16(out, 16); fputs("data", out); put32(out, frames * 4);
     int peak = 0;
     unsigned long clipped = 0, total = frames * 2ul;
     long next_pass = -1;
+    uint32_t sum = 0;                   /* of every sample; the DSi's boot check prints the same */
     for (; now < frames; now++) {
         short buf[2];
         if (passes) {
             while (next_pass < (long)now)
                 if (fscanf(passes, "%ld", &next_pass) != 1)
                     next_pass = 0x7FFFFFFF;
-            s.timer_pitch = next_pass == (long)now ? 1 : 0xFFFF;
+            s->timer_pitch = next_pass == (long)now ? 1 : 0xFFFF;
         }
         if (trace && snap && now % snap == 0) {
             fprintf(trace, "%lu snap", now);
             for (unsigned n = 0; n < SND_SLOTS; n++) {
-                fprintf(trace, " %u", s.slot[n].eg_phase);
+                fprintf(trace, " %u", s->slot[n].eg_phase);
                 for (unsigned r = 0; r < 12; r++)
-                    fprintf(trace, ",%04x", s.slot[n].reg[r]);
+                    fprintf(trace, ",%04x", s->slot[n].reg[r]);
             }
             fprintf(trace, "\n");
         }
-        snd_render(&s, buf, 1);
+        if (fast)
+            snd_fast_render(&f, buf, 1);
+        else
+            snd_render(s, buf, 1);
         for (unsigned k = 0; k < 2; k++) {
+            sum = sum * 31 + (unsigned short)buf[k];
             put16(out, (unsigned short)buf[k]);
             int a = buf[k] < 0 ? -buf[k] : buf[k];
             if (a > peak)
@@ -156,7 +178,8 @@ int main(int argc, char **argv)
     fclose(out);
     if (trace)
         fclose(trace);
-    printf("%s: peak %d, clipped %.3f%%, slots up to %u, %u taken while held, %s\n", argv[4], peak,
-           100.0 * clipped / total, s.slots_peak, (unsigned)s.steals, s.ended ? "song ended" : "still playing");
+    printf("%s: peak %d, clipped %.3f%%, slots up to %u, %u taken while held, %s, sum %08lx\n", argv[4], peak,
+           100.0 * clipped / total, s->slots_peak, (unsigned)s->steals, s->ended ? "song ended" : "still playing",
+           (unsigned long)sum);
     return 0;
 }

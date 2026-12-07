@@ -20,6 +20,7 @@ struct landview_stats {
 };
 
 void landview_enter(void);      /* camera over the middle of the stage */
+void landview_music(void);      /* starts the stage's music; it changes with the stage */
 void landview_frame(uint32_t pad_held, uint32_t pad_pressed, struct landview_stats *stats);
 
 #endif

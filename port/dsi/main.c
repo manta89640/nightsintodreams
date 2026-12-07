@@ -11,6 +11,7 @@
 #include "platform/platform.h"
 #include "common/snd_stage.h"
 #include "landtex.h"
+#include "music.h"
 #include "view.h"
 
 #define MAIN_PROGRAM      "0NIGHTS"
@@ -58,34 +59,85 @@ static bool load_main_program(void)
     return true;
 }
 
-/* How long the exact sound player (port/common/snd.c) takes for a second of
- * music, before any DSi-specific backend exists. */
+/* How long the music takes to make: a second of the exact player
+ * (port/common/snd.c), which the DSi can't afford, then the fast renderer on
+ * every stage's song at the DS mixer's rate and at two thirds of it (MUSIC_TIMER
+ * 512 and 768), as milliseconds of ARM9 per second of music: the mean, and the
+ * busiest second. The sum is of the samples at the first rate, and is what
+ * tools/snd_render.py --fast prints for the same sound. */
 static bool sound_check(void)
 {
+    static const char *const stems[] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
+    static const unsigned rates[] = { 16756991 / 512, 16756991 / 768 };
     static struct snd_stage stage;
-    static struct snd_song song;
+    static struct snd_fast fast;
     static int16_t buf[2 * 1024];
-    if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &song)) {
+    enum { SECONDS = 8 };
+
+    if (!snd_stage_load(&stage, "ALPS", 0) || !snd_stage_start(&stage, &fast.song)) {
         plat_log("Sound: can't load ALPS\n");
         return false;
     }
     uint64_t t0 = plat_time_us();
-    for (unsigned done = 0; done < SND_RATE; done += 1024) {
-        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
-        snd_render(&song, buf, n);
-    }
-    uint64_t us = plat_time_us() - t0;
-    song.no_effect = true;
-    t0 = plat_time_us();
-    for (unsigned done = 0; done < SND_RATE; done += 1024) {
-        unsigned n = SND_RATE - done < 1024 ? SND_RATE - done : 1024;
-        snd_render(&song, buf, n);
-    }
-    uint64_t dry = plat_time_us() - t0;
-    plat_log("\nSound: 1 s of ALPS takes %lu ms\n(%lu ms without the DSP)\n",
-             (unsigned long)(us / 1000), (unsigned long)(dry / 1000));
+    for (unsigned done = 0; done < SND_RATE; done += 1024)
+        snd_render(&fast.song, buf, SND_RATE - done < 1024 ? SND_RATE - done : 1024);
+    plat_log("\nSound: 1 s of ALPS takes\n%lu ms played exactly\n", (unsigned long)((plat_time_us() - t0) / 1000));
     snd_stage_free(&stage);
+
+    plat_log("Fast: ms per second, mean and\nworst of %u s, at %u, %u Hz\n", SECONDS, rates[0], rates[1]);
+    for (unsigned i = 0; i < sizeof stems / sizeof stems[0]; i++) {
+        uint32_t sum = 0;
+        if (!snd_stage_load(&stage, stems[i], 0))
+            return false;
+        plat_log("%-4s", stems[i]);
+        for (unsigned r = 0; r < 2; r++) {
+            uint32_t total = 0, worst = 0;
+            if (!snd_stage_start_fast(&stage, &fast, rates[r]))
+                return false;
+            for (unsigned sec = 0; sec < SECONDS; sec++) {
+                uint32_t us = 0;
+                for (unsigned done = 0; done < rates[r]; done += 1024) {
+                    unsigned n = rates[r] - done < 1024 ? rates[r] - done : 1024;
+                    t0 = plat_time_us();
+                    snd_fast_render(&fast, buf, n);
+                    us += (uint32_t)(plat_time_us() - t0);
+                    for (unsigned k = 0; k < n * 2 && !r; k++)
+                        sum = sum * 31 + (uint16_t)buf[k];
+                }
+                total += us;
+                if (us > worst)
+                    worst = us;
+            }
+            plat_log(" %3lu %3lu", (unsigned long)(total / SECONDS / 1000), (unsigned long)(worst / 1000));
+        }
+        plat_log(" %08lx\n", (unsigned long)sum);
+        snd_stage_free(&stage);
+    }
     return true;
+}
+
+/* The music as the viewers play it: a second of a song through the console's
+ * sound channels, rendered a frame at a time. */
+static bool music_check(void)
+{
+    struct music_stats st;
+    unsigned total = 0, worst = 0;
+    enum { FRAMES = 60 };
+    if (!music_play("ALPS"))
+        return false;
+    for (unsigned i = 0; i < FRAMES; i++) {
+        plat_frame_end();
+        music_frame();
+        music_get_stats(&st);
+        total += st.render_us;
+        if (st.render_us > worst)
+            worst = st.render_us;
+    }
+    bool sounding = music_sounding();
+    plat_log("Music: ALPS on two channels,\n%s; %u us a frame,\n%u at most, %u skips\n",
+             sounding ? "playing" : "NOT PLAYING", total / FRAMES, worst, st.skips);
+    music_stop();
+    return sounding && !st.skips;
 }
 
 /* Frames for a new scene to reach the screen before it is captured. */
@@ -121,7 +173,7 @@ static bool self_check(void)
     }
     landtex_load(0);
     landview_enter();
-    return sound_check();
+    return sound_check() && music_check();
 }
 
 int main(void)
@@ -148,14 +200,20 @@ int main(void)
     plat_set_result(ok);
 
     bool land = true;
+    if (ok)
+        landview_music();
     while (ok && plat_frame_end()) {
         if (plat_pad_pressed() & PAD_START) {
             land = !land;
-            if (land)
+            music_stop();
+            if (land) {
                 landview_enter();
-            else
+                landview_music();
+            } else {
                 tileview_enter();
+            }
         }
+        music_frame();
         if (land)
             landview_frame(plat_pad_held(), plat_pad_pressed(), NULL);
         else

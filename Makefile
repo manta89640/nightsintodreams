@@ -128,6 +128,7 @@ test: | $(AS)
 	$(PYTHON) tests/test_c2asm.py
 	$(PYTHON) tests/test_prs_c.py
 	$(PYTHON) tests/test_snd.py
+	$(PYTHON) tests/test_snd_fast.py
 	$(PYTHON) tests/test_terrain_port.py
 	$(PYTHON) tests/test_model_port.py
 	$(PYTHON) tests/test_game_port.py
