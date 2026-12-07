@@ -5,694 +5,1232 @@
 
 #include "be.h"
 
-#define SOUND_RAM_LOAD 0xA000u   /* *SND files load here in sound RAM */
-#define LAYER_BYTES    32
+#define LAYER_BYTES 32
+#define TIMER_SEQ   88      /* samples between sequencer steps: the driver's timer B */
+/* Its main loop passes over 8 slots every timer A period of 179 samples, but
+ * loses about one period in four: the sequencer interrupt clears timer A's flag
+ * along with its own. On the reference the passes average 245-249 samples apart
+ * over the six stage songs. */
+#define TIMER_PITCH 246
 
-/* ---- tables (filled once; libm only at start-up) ------------------------ */
+void (*snd_trace)(const struct snd_song *s, unsigned slot, bool on);
 
-/* SCSP envelope times in ms for a full 96 dB sweep, by effective rate 0-63
- * (MAME's SCSP core, as VGMTrans uses them). 0 means "never". */
-static const float ar_ms[64] = {
-    0, 0, 8100, 6900, 6000, 4800, 4000, 3400, 3000, 2400, 2000, 1700, 1500, 1200, 1000, 860,
-    760, 600, 500, 430, 380, 300, 250, 220, 190, 150, 130, 110, 95, 76, 63, 55,
-    47, 38, 31, 27, 24, 19, 15, 13, 12, 9.4f, 7.9f, 6.8f, 6.0f, 4.7f, 3.8f, 3.4f,
-    3.0f, 2.4f, 2.0f, 1.8f, 1.6f, 1.3f, 1.1f, 0.93f, 0.85f, 0.65f, 0.53f, 0.44f, 0.40f, 0.35f, 0.01f, 0.01f,
-};
-static const float dr_ms[64] = {
-    0, 0, 118200, 101300, 88600, 70900, 59100, 50700, 44300, 35500, 29600, 25300, 22200, 17700, 14800, 12700,
-    11100, 8900, 7400, 6300, 5500, 4400, 3700, 3200, 2800, 2200, 1800, 1600, 1400, 1100, 920, 790,
-    690, 550, 460, 390, 340, 270, 230, 200, 170, 140, 110, 98, 85, 68, 57, 49,
-    43, 34, 28, 25, 22, 18, 14, 12, 11, 8.5f, 7.1f, 6.1f, 5.4f, 4.3f, 3.6f, 3.1f,
-};
-
-/* Headroom for 32 slots summed: the SCSP mixes under a master volume too. */
-#ifndef SND_MIX_SHIFT
-#define SND_MIX_SHIFT 1
-#endif
-
-#define ATT_FULL  (96 * 256)        /* envelope attenuation is in 1/256 dB */
-#define ENV_BLOCK 16                /* samples between envelope updates */
-
-/* SCSP LFO (MAME): frequency by LFOF in Hz, pitch depth by PLFOS in cents,
- * amplitude depth by ALFOS in dB */
-static const float lfo_hz[32] = {
-    0.17f, 0.19f, 0.23f, 0.27f, 0.34f, 0.39f, 0.45f, 0.55f, 0.68f, 0.78f, 0.92f, 1.10f, 1.39f, 1.60f, 1.87f, 2.27f,
-    2.87f, 3.31f, 3.92f, 4.79f, 6.15f, 7.18f, 8.60f, 10.8f, 14.4f, 17.2f, 21.5f, 28.7f, 43.1f, 57.4f, 86.1f, 172.3f,
-};
-static const float plfo_cents[8] = { 0, 7.0f, 13.5f, 27, 55, 112, 230, 494 };
-static const float alfo_db[8] = { 0, 0.4f, 0.8f, 1.5f, 3, 6, 12, 24 };
-static uint32_t lfo_inc_tab[32];          /* phase step per ENV_BLOCK, 0.32 */
-
-static uint32_t ar_step[64], dr_step[64];   /* per ENV_BLOCK, in 1/256 dB (attack: 1/65536 of full) */
-static uint16_t att_gain[ATT_FULL / 16 + 1];/* 1.15 gain per 1/16 dB */
-static uint32_t cents_ratio[1200];          /* 2^(c/1200) as 2.30 */
-static bool tables_ready;
-
-static void init_tables(void)
-{
-    for (int r = 0; r < 64; r++) {
-        float blocks;
-        blocks = ar_ms[r] * SND_RATE / 1000.0f / ENV_BLOCK;
-        ar_step[r] = ar_ms[r] > 0 ? (uint32_t)(65536.0f / (blocks < 1 ? 1 : blocks)) : 0;
-        blocks = dr_ms[r] * SND_RATE / 1000.0f / ENV_BLOCK;
-        dr_step[r] = dr_ms[r] > 0 ? (uint32_t)(ATT_FULL / (blocks < 1 ? 1 : blocks)) + 1 : 0;
-    }
-    for (unsigned i = 0; i < sizeof att_gain / sizeof att_gain[0]; i++)
-        att_gain[i] = (uint16_t)(32767.0 * pow(10.0, -(i / 16.0) / 20.0));
-    for (int c = 0; c < 1200; c++)
-        cents_ratio[c] = (uint32_t)(pow(2.0, c / 1200.0) * (1u << 30));
-    for (int i = 0; i < 32; i++)
-        lfo_inc_tab[i] = (uint32_t)(4294967296.0 * lfo_hz[i] * ENV_BLOCK / SND_RATE);
-    tables_ready = true;
-}
-
-static int32_t gain_of(int32_t att)
-{
-    if (att <= 0)
-        return 32767;
-    if (att >= ATT_FULL)
-        return 0;
-    return att_gain[att >> 4];
-}
-
-/* ---- tone banks ---------------------------------------------------------- */
+/* ---- sound RAM ------------------------------------------------------------ */
 
 bool snd_banks_parse(struct snd_banks *b, const uint8_t *snd, size_t size)
 {
     memset(b, 0, sizeof *b);
+    b->snd = snd;
+    b->snd_size = size;
     for (size_t p = 0; p + 8 <= size; p += 8) {
         const uint8_t *e = snd + p;
         if (e[0] == 0xFF && e[1] == 0xFF)
             return true;
         unsigned type = e[0] >> 4, id = e[0] & 15;
-        uint32_t addr = (uint32_t)e[1] << 16 | e[2] << 8 | e[3];
-        uint32_t len = (uint32_t)e[5] << 16 | e[6] << 8 | e[7];
-        if (type != 0 || addr < SOUND_RAM_LOAD || addr - SOUND_RAM_LOAD >= size)
+        uint32_t addr = be32(e) & 0xFFFFF, len = be32(e + 4) & 0xFFFFF;
+        if (addr < SND_RAM_SND || addr - SND_RAM_SND >= size)
             continue;
-        uint32_t off = addr - SOUND_RAM_LOAD;
-        b->bank[id] = snd + off;
-        b->size[id] = len < size - off ? len : size - off;
+        if (type == 0)
+            b->bank[id] = addr;
+        else if (type == 2 && id == 0 && len >= 0x540)
+            b->effect = addr;
+        else if (type == 3 && id == 0)
+            b->effect_ram_size = len;
     }
     return false;
 }
 
-static unsigned bank_voices(const uint8_t *bank, size_t size)
+/* n bytes of the *SND file at a sound RAM address, or NULL. */
+static const uint8_t *ram(const struct snd_banks *b, uint32_t addr, uint32_t n)
 {
-    unsigned mixer = size >= 2 ? be16(bank) : 0;
-    return mixer >= 8 && mixer <= size ? (mixer - 8) / 2 : 0;
-}
-
-static const uint8_t *bank_voice(const struct snd_banks *b, unsigned id, unsigned prog, unsigned *layers)
-{
-    const uint8_t *bank = id < SND_BANKS ? b->bank[id] : NULL;
-    if (!bank || prog >= bank_voices(bank, b->size[id]))
-        return NULL;
-    unsigned off = be16(bank + 8 + prog * 2);
-    if (off + 4 > b->size[id])
-        return NULL;
-    *layers = bank[off + 2] + 1u;
-    if (off + 4 + *layers * LAYER_BYTES > b->size[id])
-        return NULL;
-    return bank + off;
-}
-
-/* ---- voices -------------------------------------------------------------- */
-
-enum { ENV_ATTACK, ENV_DECAY1, ENV_DECAY2, ENV_RELEASE };
-
-/* 2^(cents/1200) as 8.24: up to 256 source samples per output sample, which
- * covers the driver's octave table (+7 octaves), with fine resolution low down */
-static uint32_t pitch_step(int cents)
-{
-    int oct = cents >= 0 ? cents / 1200 : -((-cents + 1199) / 1200);
-    uint64_t r = cents_ratio[cents - oct * 1200];  /* 2.30 */
-    int shift = 6 - oct;                           /* 2.30 -> 8.24, then the octave */
-    r = shift >= 0 ? r >> shift : r << -shift;
-    return r > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)r;
+    uint32_t off = addr - SND_RAM_SND;
+    return addr >= SND_RAM_SND && off <= b->snd_size && n <= b->snd_size - off ? b->snd + off : NULL;
 }
 
 /* ---- pitch, as the driver computes it (SDDRVS.TSK 0x1486-0x14EE) ---------- */
 
 #define DRV_OCTAVES 0x3FE4      /* 256 bytes: OCT in the high nibble, note in the low */
 #define DRV_FNS     0x40A4      /* 12 x 128 bytes: low byte of FNS */
-static const uint8_t *drv;
-static size_t drv_size;
+
+static uint8_t oct_tab[256];
+static uint16_t fns_tab[2048];
+static bool tables_ready, have_driver;
+
+static void formula_tables(void)
+{
+    for (int i = 0; i < 256; i++) {
+        int semis = i < 192 ? i - 96 : 0, oct = semis >= 0 ? semis / 12 : -((-semis + 11) / 12);
+        oct_tab[i] = (uint8_t)((oct & 15) << 4 | (semis - oct * 12));
+    }
+    for (int i = 0; i < 2048; i++)
+        fns_tab[i] = i < 12 * 128 ? (uint16_t)(1024.0 * (pow(2.0, i / 128.0 / 12.0) - 1.0) + 0.5) : 0;
+}
 
 void snd_driver(const uint8_t *tsk, size_t size)
 {
-    drv = size > DRV_FNS + 12 * 128 ? tsk : NULL;
-    drv_size = size;
-}
-
-static uint8_t drv_byte(size_t off)
-{
-    return off < drv_size ? drv[off] : 0;
-}
-
-/* pitch: 8.8 semitones from bend and fine tune. Index arithmetic is the driver's,
- * including where it runs past the end of its octave table (the FM modulators
- * of some voices sit there). */
-static int last_oct, last_fns;   /* of the latest driver_step, for key rate scaling */
-
-static uint32_t driver_step(unsigned key, unsigned unity, int pitch)
-{
-    if (!drv) {
-        int semis = (int)key - (int)unity + pitch / 256;
-        last_oct = semis >= 0 ? semis / 12 : -((-semis + 11) / 12);
-        last_fns = 0;
-        return pitch_step(((int)key - (int)unity) * 100 + pitch * 100 / 256);
+    have_driver = tsk && size >= DRV_FNS + 2048;
+    tables_ready = true;
+    if (!have_driver) {
+        formula_tables();
+        return;
     }
+    memcpy(oct_tab, tsk + DRV_OCTAVES, 256);
+    /* The table holds the low byte; the driver adds 256 at each of these indexes.
+     * It reads on past the 12 notes for the keys beyond its octave table. */
+    for (unsigned i = 0; i < 2048; i++)
+        fns_tab[i] = (uint16_t)(tsk[DRV_FNS + i] + 256u * ((i >= 495) + (i >= 899) + (i >= 1241)));
+}
+
+/* The slot's pitch register (OCT, FNS) for a key. pitch is 8.8 semitones of bend,
+ * vibrato and fine tune. Past +95 semitones the driver runs off its octave table,
+ * and some FM modulators depend on what it finds there. */
+static uint16_t pitch_reg(unsigned key, unsigned unity, int pitch)
+{
     unsigned word = (unsigned)pitch & 0xFFFF;
-    unsigned idx = ((word >> 8) + key + 96 - unity) & 255;
-    unsigned t = drv_byte(DRV_OCTAVES + idx);
-    int oct = (int8_t)(uint8_t)t >> 4;
-    unsigned fi = (((t << 8) | (word & 0xFF)) & 0x0FFE) >> 1;
-    unsigned fns = drv_byte(DRV_FNS + fi) + 256u * ((fi >= 495) + (fi >= 899) + (fi >= 1241));
-    last_oct = oct;
-    last_fns = (int)fns;
-    /* SCSP: 2^OCT * (1024 + FNS) / 1024 source samples per output sample, as 8.24 */
-    uint64_t step = (uint64_t)(1024 + fns) << 14;
-    step = oct >= 0 ? step << oct : step >> -oct;
-    return step > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)step;
+    unsigned t = oct_tab[((word >> 8) + key + 96 - unity) & 255];
+    unsigned i = (((t << 8) | (word & 0xFF)) & 0x0FFE) >> 1;
+    return (uint16_t)((t >> 4) << 11 | fns_tab[i]);
 }
 
-static void voice_gain(struct snd_song *s, struct snd_voice *v, unsigned vel)
+/* ---- SCSP slots ------------------------------------------------------------ */
+
+enum { EG_ATTACK, EG_DECAY1, EG_DECAY2, EG_RELEASE };
+
+#define EG_SILENT 0x3C0     /* the slot stops reading its sample from here */
+
+/* DISDL/EFSDL (6 dB a step, 0 off) and DIPAN/EFPAN (3 dB a step off one side,
+ * 15 mutes it; bit 4 picks the right) as left and right gains, 1.14. */
+static void send_levels(int16_t *lr, unsigned level, unsigned pan)
 {
-    const uint8_t *l = v->layer;
-    static const int16_t disdl_db[8] = { -1, 36, 30, 24, 18, 12, 6, 0 };
-    unsigned disdl = l[24] >> 5, dipan = l[24] & 0x1F;
-
-    /* What the slot outputs (and what FM reads): total level, 0.375 dB a step, and velocity. */
-    v->level = gain_of(l[15] * 96) * (int32_t)vel / 127;
-
-    if (disdl_db[disdl] < 0) {                               /* no direct output: FM source only */
-        v->gain_l = v->gain_r = 0;
-        return;
-    }
-    int32_t g = gain_of(disdl_db[disdl] * 256);
-    g = g * s->volume[v->ch] / 127 * s->expression[v->ch] / 127;
-
-    int32_t pan_att = (dipan & 15) == 15 ? ATT_FULL : (dipan & 15) * 3 * 256;   /* 3 dB a step */
-    int32_t gl = g, gr = g;
-    if (dipan & 0x10)
-        gl = gl * gain_of(pan_att) >> 15;
-    else
-        gr = gr * gain_of(pan_att) >> 15;
-    unsigned p = s->pan[v->ch];                              /* sequence pan, 64 = centre */
-    gl = gl * (p <= 64 ? 127 : 127 - (int)(p - 64) * 2) / 127;
-    gr = gr * (p >= 64 ? 127 : 127 - (int)(64 - p) * 2) / 127;
-    v->gain_l = gl;
-    v->gain_r = gr;
+    int full = level ? 0x80 << level : 0;
+    int cut = full >> ((pan & 15) >> 1);
+    if (pan & 1)
+        cut -= cut >> 2;
+    if ((pan & 15) == 15)
+        cut = 0;
+    lr[0] = (int16_t)(pan & 16 ? full : cut);
+    lr[1] = (int16_t)(pan & 16 ? cut : full);
 }
 
-static struct snd_voice *alloc_voice(struct snd_song *s)
+static void slot_write(struct snd_song *s, unsigned n, unsigned r, unsigned v)
 {
-    struct snd_voice *best = NULL, *free_voice = NULL;
-    unsigned busy = 0;
-    for (int i = 0; i < SND_VOICES; i++) {
-        struct snd_voice *v = &s->voice[i];
-        if (!v->on) {
-            if (!free_voice)
-                free_voice = v;
-            continue;
-        }
-        busy++;
-        if (!best || (v->released && !best->released) ||
-            (v->released == best->released && v->env > best->env))
-            best = v;
-    }
-    if (busy + 1 > s->voices_peak)
-        s->voices_peak = (uint8_t)(busy + 1);
-    if (free_voice)
-        return free_voice;
-    s->steals++;
-    return best;
-}
-
-static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel, uint32_t gate)
-{
-    unsigned layers;
-    const uint8_t *voice = bank_voice(s->banks, s->bank[ch], s->program[ch], &layers);
-    if (!voice || vel == 0 || (s->mute >> ch & 1))
-        return;
-    const uint8_t *bank = s->banks->bank[s->bank[ch]];
-    size_t bank_size = s->banks->size[s->bank[ch]];
-    for (unsigned i = 0; i < layers; i++) {
-        const uint8_t *l = voice + 4 + i * LAYER_BYTES;
-        if (l[0] == 0xFF || key < l[0] || key > l[1])
-            continue;
-        bool pcm8 = l[3] & 0x10;
-        uint32_t addr = ((uint32_t)(l[3] & 7) << 16 | be16(l + 4)) & (pcm8 ? 0x7FFFFu : 0x7FFFEu);
-        uint32_t lsa = be16(l + 6), lea = be16(l + 8);
-        if (addr + (lea + 1) * (pcm8 ? 1u : 2u) > bank_size || lea == 0)
-            continue;
-
-        /* The driver retriggers the slot already playing this channel and key
-         * (SDDRVS.TSK 0x36EC-0x371E) rather than taking another. */
-        struct snd_voice *v = NULL;
-        for (int j = 0; j < SND_VOICES && !v; j++) {
-            struct snd_voice *w = &s->voice[j];
-            if (w->on && w->ch == ch && w->key == key && w->layer == l)
-                v = w;
-        }
-        if (!v)
-            v = alloc_voice(s);
-        memset(v, 0, sizeof *v);
-        v->on = true;
-        v->ch = (uint8_t)ch;
-        v->key = (uint8_t)key;
-        v->layer = l;
-        v->pcm8 = pcm8 ? (const int8_t *)(bank + addr) : NULL;
-        v->pcm16 = pcm8 ? NULL : bank + addr;
-        v->loop_mode = l[3] >> 5 & 3;
-        v->loop_start = lsa < lea ? lsa : 0;
-        v->loop_end = lea;
-        v->gate = gate;
-        v->env = 0;
-        v->attack = 0;
-        v->env_stage = ENV_ATTACK;
-        v->bend_range = voice[0];
-        /* At the layer's unity key the sample plays at 44.1 kHz. */
-        v->unity = l[25];
-        v->fine = (int8_t)l[26];
-        v->step = driver_step(key, v->unity, v->fine);
-        /* Key rate scaling (MAME's SCSP): unless KRS is 15, every rate gets
-         * octave + 2 * KRS + FNS bit 9, so higher notes run their envelopes faster. */
-        unsigned krs = be16(l + 12) >> 10 & 15;
-        v->rate_base = (int8_t)(krs == 15 ? 0 : last_oct + 2 * (int)krs + (last_fns >> 9 & 1));
-        voice_gain(s, v, vel);
-        /* The driver copies bytes +16-17 to the slot's MDL/MDXSL/MDYSL register as they are
-         * (SDDRVS.TSK 0x3846-0x3858), and STWINH from byte +14. */
-        unsigned mod = be16(l + 16);
-        v->mdl = mod >> 12;
-        v->mdxsl = mod >> 6 & 63;
-        v->mdysl = mod & 63;
-        v->stack_write = !(l[14] & 0x02);
-        v->lfo = be16(l + 20);
-        v->lfo_inc = lfo_inc_tab[v->lfo >> 10 & 31];
-        v->noise = 0x12345;
-    }
-}
-
-/* Advances a slot's LFO by one ENV_BLOCK: -32768..32767 by waveform. */
-static int32_t lfo_wave(struct snd_voice *v, unsigned ws)
-{
-    uint32_t ph = v->lfo_phase;
-    switch (ws) {
-    case 0: return (int32_t)(ph >> 16) - 32768;                         /* saw */
-    case 1: return ph & 0x80000000u ? -32767 : 32767;                   /* square */
-    case 2: {                                                           /* triangle */
-        int32_t t = (int32_t)(ph >> 15);                                /* 0..131071 */
-        return t < 65536 ? t - 32768 : 98303 - t;
-    }
-    default:                                                            /* noise */
-        v->noise = v->noise * 1103515245u + 12345u;
-        return (int32_t)(v->noise >> 16) - 32768;
-    }
-}
-
-static void lfo_step(struct snd_voice *v)
-{
-    unsigned plfos = v->lfo >> 5 & 7, alfos = v->lfo & 7;
-    if (!plfos && !alfos)
-        return;
-    v->lfo_phase += v->lfo_inc;
-    if (plfos)
-        v->lfo_cents = (int32_t)(lfo_wave(v, v->lfo >> 8 & 3) * plfo_cents[plfos] / 32768);
-    if (alfos) {
-        /* amplitude: attenuation from 0 to the depth, following the wave */
-        int32_t w = lfo_wave(v, v->lfo >> 3 & 3) + 32768;               /* 0..65535 */
-        v->lfo_att = (int32_t)(w * alfo_db[alfos] * 256 / 65536);
-    }
-}
-
-static void key_off(struct snd_voice *v)
-{
-    if (v->env_stage == ENV_ATTACK)   /* release from wherever the attack got to */
-        v->env = 0;
-    v->released = true;
-    v->env_stage = ENV_RELEASE;
-}
-
-static void envelope(struct snd_voice *v)
-{
-    const uint8_t *l = v->layer;
-    unsigned adsr1 = be16(l + 10), adsr2 = be16(l + 12);
-    unsigned ar = adsr1 & 31, d1r = adsr1 >> 6 & 31, d2r = adsr1 >> 11 & 31;
-    unsigned rr = adsr2 & 31, dl = adsr2 >> 5 & 31;
-    /* effective rate: 0 stays 0 (never moves), else 2R plus key rate scaling */
-#define RATE(r) ((r) == 0 ? 0 : ((int)(r) * 2 + v->rate_base > 63 ? 63 : \
-                 (int)(r) * 2 + v->rate_base < 0 ? 0 : (int)(r) * 2 + v->rate_base))
-
-    switch (v->env_stage) {
-    case ENV_ATTACK:
-        /* Linear in amplitude, from silence to full. */
-        v->attack += ar_step[RATE(ar)];
-        if (v->attack >= 65536 || ar >= 31) {
-            v->env = 0;
-            v->env_stage = ENV_DECAY1;
-        }
+    struct snd_slot *t = &s->slot[n];
+    switch (r) {
+    case 0:
+        if (v & 0x1000)
+            s->kyonex = true;
+        v &= 0x0FFF;
+        t->kyonb = v & 0x800;
+        t->noise = (v >> 7 & 3) == 1;
+        t->silent = v >> 8 & 1;         /* SSCTL 2, 3: no source */
+        t->loop = v >> 5 & 3;           /* reverse and alternating loops play forward */
+        t->pcm8 = v & 0x10;
+        t->sa = (t->sa & 0xFFFF) | (v & 15) << 16;
         break;
-    case ENV_DECAY1:
-        v->env += (int32_t)dr_step[RATE(d1r)];
-        if (v->env >= (int32_t)(dl * 3 * 256)) {
-            v->env = (int32_t)(dl * 3 * 256);
-            v->env_stage = ENV_DECAY2;
-        }
+    case 1: t->sa = (t->sa & 0xF0000) | v; break;
+    case 2: t->lsa = (uint16_t)v; break;
+    case 3: t->lea = (uint16_t)v; break;
+    case 4:
+        t->rate[EG_ATTACK] = v & 31;
+        t->eghold = v & 0x20;
+        t->rate[EG_DECAY1] = v >> 6 & 31;
+        t->rate[EG_DECAY2] = v >> 11 & 31;
         break;
-    case ENV_DECAY2:
-        v->env += (int32_t)dr_step[RATE(d2r)];
+    case 5:
+        t->rate[EG_RELEASE] = v & 31;
+        t->dl = v >> 5 & 31;
+        t->krs = v >> 10 & 15;
+        t->lpslnk = v & 0x4000;
+        t->egbypass = v & 0x8000;
+        break;
+    case 6:
+        v &= 0x0FFF;
+        t->tl = v & 0xFF;
+        t->sdir = v & 0x100;
+        t->stwinh = v & 0x200;
+        break;
+    case 7:
+        t->mdysl = v & 63;
+        t->mdxsl = v >> 6 & 63;
+        t->mdl = v >> 12;
+        break;
+    case 8:
+        t->fns = v & 0x7FF;
+        t->oct = v >> 11 & 15;
+        break;
+    case 9:
+        t->alfos = v & 7;
+        t->alfows = v >> 3 & 3;
+        t->plfos = v >> 5 & 7;
+        t->plfows = v >> 8 & 3;
+        t->lfof = v >> 10 & 31;
+        t->lfore = v & 0x8000;
+        break;
+    case 10:
+        v &= 0xFF;
+        t->imxl = v & 7;
+        t->isel = v >> 3 & 15;
+        break;
+    case 11:
+        send_levels(t->direct, v >> 13, v >> 8 & 31);
+        send_levels(t->effect, v >> 5 & 7, v & 31);
         break;
     default:
-        v->env += (int32_t)dr_step[RATE(rr)];
-        break;
-    }
-#undef RATE
-    if (v->env >= ATT_FULL)
-        v->on = false;
-}
-
-static int32_t fetch(const struct snd_voice *v, uint32_t i)
-{
-    return v->pcm8 ? (int32_t)v->pcm8[i] * 256 : (int16_t)be16(v->pcm16 + i * 2);
-}
-
-/* Wraps a sample index into the sample: past the end it continues in the loop. */
-static bool wrap(const struct snd_voice *v, int64_t *i)
-{
-    if (*i < 0)
-        *i = 0;
-    if (*i < (int64_t)v->loop_end)
-        return true;
-    uint32_t len = v->loop_end - v->loop_start;
-    if (v->loop_mode == 0 || !len)
-        return false;
-    *i = v->loop_start + (*i - v->loop_start) % len;
-    return true;
-}
-
-/* One sample of a slot: its output before the direct send, as the stack holds it.
- * mod is the FM input from the stack. */
-static int32_t slot_sample(struct snd_voice *v, uint32_t step, int32_t mod_in)
-{
-    int32_t mod = 0;
-    if (v->mdl) {
-        /* MAME's SCSP: ((x + y) / 2) << 10 >> (26 - MDL) samples, doubled for 16-bit */
-        mod = (mod_in << 10) >> (26 - v->mdl);
-        if (!v->pcm8)
-            mod <<= 1;
-    }
-
-    int64_t i = (int64_t)(v->pos >> 32);
-    if (!wrap(v, &i)) {
-        v->on = false;
-        return 0;
-    }
-    v->pos = (uint64_t)i << 32 | (uint32_t)v->pos;           /* keep the base position wrapped */
-    int64_t a_i = i + mod, b_i = a_i + 1;
-    int32_t a = wrap(v, &a_i) ? fetch(v, (uint32_t)a_i) : 0;
-    int32_t b = wrap(v, &b_i) ? fetch(v, (uint32_t)b_i) : a;
-    int32_t frac = (int32_t)((v->pos >> 17) & 0x7FFF);
-    int32_t smp = a + (((b - a) * frac) >> 15);
-
-    int32_t g = v->env_stage == ENV_ATTACK ? (int32_t)(v->attack >> 1) : gain_of(v->env);
-    if (v->lfo_att)
-        g = g * gain_of(v->lfo_att) >> 15;
-    smp = (smp * g >> 15) * v->level >> 15;
-    v->pos += (uint64_t)step << 8;                /* pos is 32.32 */
-    return smp;
-}
-
-static uint32_t voice_step(const struct snd_song *s, const struct snd_voice *v)
-{
-    uint32_t step = v->step;
-    if (s->bend[v->ch]) {
-        int bend = s->bend[v->ch] * (int)v->bend_range * 256 / 8192;   /* 8.8 semitones */
-        step = driver_step(v->key, v->unity, bend + v->fine);
-    }
-    if (v->lfo_cents)               /* the LFO acts on the slot's pitch directly */
-        step = (uint32_t)((uint64_t)step * pitch_step(v->lfo_cents) >> 24);
-    return step;
-}
-
-/* All 32 slots in order, a sample at a time, like the SCSP: each slot can read
- * the stack of the last 64 slot outputs (its own entry from two samples back is
- * at offset 0, the slot before it this sample at 63), then pushes its own. */
-static void mix(struct snd_song *s, int32_t *acc, unsigned frames)
-{
-    uint32_t step[SND_VOICES];
-    for (int i = 0; i < SND_VOICES; i++)
-        step[i] = s->voice[i].on ? voice_step(s, &s->voice[i]) : 0;
-
-    for (unsigned f = 0; f < frames; f++, s->samples++) {
-        int32_t l = 0, r = 0;
-        for (int i = 0; i < SND_VOICES; i++) {
-            struct snd_voice *v = &s->voice[i];
-            unsigned pos = s->stack_pos;
-            s->stack_pos = (pos + 1) & 63;
-            if (v->on && (s->samples & (ENV_BLOCK - 1)) == 0) {
-                envelope(v);
-                lfo_step(v);
-                step[i] = voice_step(s, v);
-            }
-            if (!v->on) {
-                s->stack[pos] = 0;
-                continue;
-            }
-            int32_t mod = (s->stack[(pos + v->mdxsl) & 63] + s->stack[(pos + v->mdysl) & 63]) / 2;
-            int32_t out = slot_sample(v, step[i], mod);
-            s->stack[pos] = v->stack_write ? out : 0;
-            l += out * v->gain_l >> 15;
-            r += out * v->gain_r >> 15;
-        }
-        acc[f * 2] = l;
-        acc[f * 2 + 1] = r;
-    }
-}
-
-/* ---- sequencer ----------------------------------------------------------- */
-
-static void set_tempo(struct snd_song *s, uint32_t mpqn)
-{
-    /* output samples per tick, 16.16 */
-    s->us_per_tick = (uint32_t)(((uint64_t)mpqn * SND_RATE << 16) / (1000000ull * s->ppqn));
-}
-
-static void tempo_advance(struct snd_song *s)
-{
-    while (s->tempo < s->tempo_end && s->tick >= s->tempo_next) {
-        set_tempo(s, be32(s->tempo + 4));
-        s->tempo += 8;
-        if (s->tempo < s->tempo_end)
-            s->tempo_next += be32(s->tempo);
-    }
-}
-
-bool snd_song_start(struct snd_song *s, const struct snd_banks *banks, const uint8_t *seq,
-                    size_t size, unsigned song)
-{
-    if (!tables_ready)
-        init_tables();
-    memset(s, 0, sizeof *s);
-    if (size < 6 || song >= be16(seq))
-        return false;
-    uint32_t off = be32(seq + 2 + song * 4);
-    if (off + 8 > size)
-        return false;
-    const uint8_t *h = seq + off;
-    unsigned ntempo = be16(h + 2), track = be16(h + 4);
-    if (8 + ntempo * 8 != track || off + track >= size)
-        return false;
-
-    s->banks = banks;
-    s->seq = h;
-    s->seq_size = size - off;
-    s->ppqn = be16(h);
-    s->tempo = h + 8;
-    s->tempo_end = h + track;
-    s->tempo_next = ntempo ? be32(h + 8) : 0;
-    set_tempo(s, ntempo ? be32(h + 12) : 500000);
-    s->track = s->pos = h + track;
-    s->end = seq + size;
-    for (int c = 0; c < 16; c++) {
-        s->volume[c] = 127;
-        s->expression[c] = 127;
-        s->pan[c] = 64;
-    }
-    return true;
-}
-
-static bool need(struct snd_song *s, unsigned n)
-{
-    if (s->pos + n > s->end) {
-        s->ended = true;
-        return false;
-    }
-    return true;
-}
-
-static void execute(struct snd_song *s, const uint8_t *e)
-{
-    unsigned st = e[0], ch = st & 15;
-    if (st < 0x80) {
-        uint32_t gate = ((st & 0x40u) << 2 | e[3]) + s->gate_extra;
-        s->gate_extra = 0;
-        note_on(s, ch, e[1], e[2], gate ? gate : 1);
         return;
     }
-    switch (st & 0xF0) {
-    case 0xB0: {
-        unsigned val = e[2] & 0x7F;
-        switch (e[1]) {
-        case 7:  s->volume[ch] = (uint8_t)val; break;
-        case 10: s->pan[ch] = (uint8_t)val; break;
-        case 11: s->expression[ch] = (uint8_t)val; break;
-        case 32: s->bank[ch] = (uint8_t)(val & 15); break;
-        default: break;
+    t->reg[r] = (uint16_t)v;
+}
+
+/* Key rate scaling: added to every envelope rate. */
+static unsigned key_scale(const struct snd_slot *t)
+{
+    if (t->krs == 15)
+        return 0;
+    int k = t->krs + (t->oct & 8 ? (int)t->oct - 16 : (int)t->oct);
+    return k < 0 ? 0 : k > 15 ? 15 : (unsigned)k;
+}
+
+/* KYONEX: every slot whose KYONB disagrees with what it is doing starts or releases. */
+static void key_execute(struct snd_song *s)
+{
+    s->kyonex = false;
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (t->kyonb != (t->eg_phase == EG_RELEASE))
+            continue;
+        if (!t->kyonb) {
+            t->eg_phase = EG_RELEASE;
+        } else {
+            t->eg_phase = EG_ATTACK;
+            /* attacks start 60 dB down, except the fastest, which start at full level */
+            t->eg_level = t->rate[EG_ATTACK] + key_scale(t) >= 32 ? 0 : 0x280;
+            t->addr = t->frac = 0;
+            t->in_loop = false;
+            t->playing = true;
+        }
+        if (snd_trace)
+            snd_trace(s, n, t->kyonb);
+    }
+}
+
+/* One sample of a slot's envelope. Rates below 0x18 move a step every 2^n samples
+ * (odd rates on three of every four such), faster ones every other sample by
+ * bigger steps; an attack closes a fraction of what is left instead. */
+static void envelope(struct snd_slot *t, uint32_t sc)
+{
+    unsigned level = t->eg_level, base = t->rate[t->eg_phase], ks = key_scale(t);
+    unsigned rate = base + ks > 31 ? 31 : base + ks;
+    bool clock;
+    if (rate >= 0x18) {
+        clock = !(sc & 1);
+    } else {
+        unsigned n = (0x18 - rate) >> 1;
+        uint32_t low = sc & ((2u << n) - 1);
+        clock = rate & 1 ? !low && (sc >> (n + 1) & 3) : low == 1u << n;
+    }
+    if (!base || (t->eg_phase == EG_ATTACK && base + ks >= 32))
+        clock = false;
+    if (clock) {
+        unsigned shift = 4;
+        if (rate > 0x18) {
+            unsigned r = rate > 0x1E ? 0x1E : rate;
+            shift = ((32 - r) >> 1) + (r & 1 & sc >> 1);
+        }
+        if (t->eg_phase == EG_ATTACK) {
+            int down = (int)level - (int)(level >> shift) - 1;
+            t->eg_level = (uint16_t)(down < 0 ? 0 : down);
+        } else {
+            unsigned up = level + (16u >> shift);
+            t->eg_level = (uint16_t)(up > 0x3FF ? 0x3FF : up);
+        }
+    }
+    /* phase changes follow the level from before this sample's step */
+    if (t->eg_phase == EG_DECAY1) {
+        if (level >> 5 == t->dl)
+            t->eg_phase = EG_DECAY2;
+    } else if (t->eg_phase == EG_ATTACK) {
+        if (t->lpslnk ? t->in_loop : level == 0)
+            t->eg_phase = EG_DECAY1;
+    }
+}
+
+/* The slot's LFO counter (0-255) as a pitch offset and as an attenuation. */
+static int lfo_pitch(const struct snd_slot *t, uint32_t lfsr)
+{
+    unsigned c = t->lfo_count;
+    int w;
+    if (!t->plfos)
+        return 0;
+    switch (t->plfows) {
+    case 0:  w = (int8_t)(c & ~1u); break;                              /* saw */
+    case 1:  w = c & 0x80 ? -128 : 126; break;                          /* square */
+    case 2:  w = (int8_t)(((c & 0x3F) ^ (c & 0x40 ? 0x3F : 0) ^ (c & 0x80 ? 0x7F : 0)) << 1); break;
+    default: w = (int8_t)(lfsr & ~1u); break;                           /* noise */
+    }
+    w >>= 7 - t->plfos;
+    return ((int)(0x40 ^ t->fns >> 4) * w) >> 6;
+}
+
+static unsigned lfo_level(const struct snd_slot *t, uint32_t lfsr)
+{
+    unsigned c = t->lfo_count, w;
+    if (!t->alfos)
+        return 0;
+    switch (t->alfows) {
+    case 0:  w = c & ~1u; break;
+    case 1:  w = c & 0x80 ? 0xFE : 0; break;
+    case 2:  w = ((c ^ (c & 0x80 ? 0xFF : 0)) << 1) & 0xFF; break;
+    default: w = lfsr & 0xFE; break;
+    }
+    return w >> (7 - t->alfos);
+}
+
+/* A sample word of a slot's waveform, by index from its start address. */
+static int wave(const struct snd_banks *b, const struct snd_slot *t, int32_t i)
+{
+    if (t->pcm8) {
+        uint32_t off = ((t->sa + (uint32_t)i) & 0xFFFFF) - SND_RAM_SND;
+        return off < b->snd_size ? (int8_t)b->snd[off] * 256 : 0;
+    }
+    uint32_t off = ((((t->sa >> 1) + (uint32_t)i) & 0x7FFFF) << 1) - SND_RAM_SND;
+    return off + 1 < b->snd_size ? (int16_t)be16(b->snd + off) : 0;
+}
+
+/* ---- effect DSP ------------------------------------------------------------ */
+
+#define EXB_REGS 0x40       /* the .EXB's image of SCSP registers 0x700-0xBFF: COEF, MADRS, MPRO */
+
+/* MPRO step fields */
+#define F_TRA(m)   ((unsigned)((m) >> 56) & 127)
+#define F_TWT(m)   ((m) >> 55 & 1)
+#define F_TWA(m)   ((unsigned)((m) >> 48) & 127)
+#define F_XSEL(m)  ((m) >> 47 & 1)
+#define F_YSEL(m)  ((unsigned)((m) >> 45) & 3)
+#define F_IRA(m)   ((unsigned)((m) >> 38) & 63)
+#define F_IWT(m)   ((m) >> 37 & 1)
+#define F_IWA(m)   ((unsigned)((m) >> 32) & 31)
+#define F_TABLE(m) ((m) >> 31 & 1)
+#define F_MWT(m)   ((m) >> 30 & 1)
+#define F_MRT(m)   ((m) >> 29 & 1)
+#define F_EWT(m)   ((m) >> 28 & 1)
+#define F_EWA(m)   ((unsigned)((m) >> 24) & 15)
+#define F_ADRL(m)  ((m) >> 23 & 1)
+#define F_FRCL(m)  ((m) >> 22 & 1)
+#define F_SHFT(m)  ((unsigned)((m) >> 20) & 3)
+#define F_YRL(m)   ((m) >> 19 & 1)
+#define F_NEGB(m)  ((m) >> 18 & 1)
+#define F_ZERO(m)  ((m) >> 17 & 1)
+#define F_BSEL(m)  ((m) >> 16 & 1)
+#define F_CRA(m)   ((unsigned)((m) >> 9) & 63)
+#define F_NOFL(m)  ((m) >> 8 & 1)
+#define F_MASA(m)  ((unsigned)((m) >> 2) & 31)
+#define F_ADRGB(m) ((m) >> 1 & 1)
+#define F_NXADR(m) ((m) & 1)
+
+static int32_t sext(int32_t v, unsigned bits)
+{
+    uint32_t sign = 1u << (bits - 1);
+    return (int32_t)(((uint32_t)v & ((sign << 1) - 1)) ^ sign) - (int32_t)sign;
+}
+
+/* Delay memory holds 16-bit floats: sign, 4-bit exponent, 11-bit mantissa. */
+static int32_t dsp_unpack(unsigned f)
+{
+    unsigned e = f >> 11 & 15, sign = f >> 15;
+    int32_t m = sext((int32_t)(sign << 12 | ((e < 12) ^ sign) << 11 | (f & 0x7FF)), 13);
+    return (m * 2048) >> (e > 11 ? 11 : e);
+}
+
+static unsigned dsp_pack(int32_t x)
+{
+    uint32_t m = (uint32_t)(x ^ (x >> 31)) & 0x7FFFFF;
+    unsigned e = 0;
+    while (e < 12 && !(m & 0x400000)) {
+        m <<= 1;
+        e++;
+    }
+    return ((unsigned)(x >> (11 - (e > 11 ? 11 : e))) & 0x87FF) | e << 11;
+}
+
+static void dsp_load(struct snd_song *s)
+{
+    struct snd_dsp *d = &s->dsp;
+    const uint8_t *exb = s->banks->effect ? ram(s->banks, s->banks->effect, 0x540) : NULL;
+    memset(d, 0, sizeof *d);
+    if (!exb)
+        return;
+    unsigned rbl = exb[32] & 3;
+    uint32_t words = 0x2000u << rbl;
+    if (words > sizeof d->ring / sizeof d->ring[0])
+        return;
+    d->ring_mask = words - 1;
+    for (unsigned i = 0; i < sizeof d->ring / sizeof d->ring[0]; i++)
+        d->ring[i] = 0x6000;                        /* zero, as the driver clears it */
+    const uint8_t *r = exb + EXB_REGS;
+    for (unsigned i = 0; i < 64; i++)
+        d->coef[i] = (int16_t)((int16_t)be16(r + i * 2) >> 3);
+    for (unsigned i = 0; i < 32; i++)
+        d->madrs[i] = be16(r + 0x80 + i * 2);
+    unsigned last = 0;
+    for (unsigned i = 0; i < 128; i++) {
+        d->mpro[i] = (uint64_t)be32(r + 0x100 + i * 8) << 32 | be32(r + 0x104 + i * 8);
+        if (d->mpro[i])
+            last = i + 1;
+    }
+    /* Empty steps after the program still run on the SCSP, but all leave the
+     * same state behind: two of them stand for the rest. */
+    d->steps = (uint8_t)(last ? (last + 2 > 128 ? 128 : last + 2) : 0);
+    d->on = d->steps;
+}
+
+static uint16_t *dsp_cell(struct snd_dsp *d)
+{
+    return d->rw_addr < sizeof d->ring / sizeof d->ring[0] ? &d->ring[d->rw_addr] : NULL;
+}
+
+/* One sample of the DSP: mixs[] in, efreg[] out. */
+static void dsp_run(struct snd_dsp *d)
+{
+    for (unsigned n = 0; n < d->steps; n++) {
+        uint64_t m = d->mpro[n];
+        unsigned ira = F_IRA(m), shft = F_SHFT(m);
+
+        if (ira < 0x20)
+            d->inputs = d->mems[ira];
+        else if (ira < 0x30)
+            d->inputs = sext(d->mixs[ira & 15] << 4, 24);
+        else if (ira < 0x32)
+            d->inputs = 0;                          /* external (CD) input */
+
+        int32_t y;
+        switch (F_YSEL(m)) {
+        case 0:  y = sext(d->frc, 13); break;
+        case 1:  y = d->coef[F_CRA(m)]; break;
+        case 2:  y = sext(d->y >> 11, 13); break;
+        default: y = d->y >> 4 & 0x0FFF; break;
+        }
+        if (F_YRL(m))
+            d->y = d->inputs;
+
+        /* the shifter: x1 or x2, saturating to 24 bits or wrapping */
+        int32_t out = shft == 1 || shft == 2 ? d->sft * 2 : d->sft;
+        if (shft < 2)
+            out = out > 0x7FFFFF ? 0x7FFFFF : out < -0x800000 ? -0x800000 : out;
+        else
+            out = sext(out, 24);
+
+        if (F_FRCL(m))
+            d->frc = (uint16_t)(shft == 3 ? out & 0xFFF : (out >> 11) & 0x1FFF);
+
+        int32_t temp = d->temp[(F_TRA(m) + d->mdec) & 127];
+        int32_t x = F_XSEL(m) ? d->inputs : temp;
+        int32_t add = F_BSEL(m) ? d->sft : temp;
+        if (F_NEGB(m))
+            add = -add;
+        if (F_ZERO(m))
+            add = 0;
+        d->sft = sext((int32_t)(((int64_t)y * x) >> 12) + add, 26);
+
+        if (F_EWT(m))
+            d->efreg[F_EWA(m)] = (int16_t)(out >> 8);
+        if (F_TWT(m))
+            d->temp[(F_TWA(m) + d->mdec) & 127] = out;
+        if (F_IWT(m))
+            d->mems[F_IWA(m)] = d->read_value;
+
+        /* memory accesses land a step after they are asked for */
+        uint16_t *cell = dsp_cell(d);
+        if (d->read_pending) {
+            unsigned w = cell ? *cell : 0;
+            d->read_value = d->read_pending == 2 ? sext((int32_t)(w << 8), 24) : dsp_unpack(w);
+            d->read_pending = 0;
+        } else if (d->write_pending) {
+            if (cell)
+                *cell = d->write_value;
+            d->write_pending = false;
+        }
+        unsigned addr = d->madrs[F_MASA(m)] + F_NXADR(m);
+        if (F_ADRGB(m))
+            addr += (unsigned)sext(d->adrs, 12);
+        if (!F_TABLE(m))
+            addr = (addr + d->mdec) & d->ring_mask;
+        d->rw_addr = addr & 0xFFFF;
+        if (F_MRT(m))
+            d->read_pending = (uint8_t)(1 + F_NOFL(m));
+        if (F_MWT(m)) {
+            d->write_pending = true;
+            d->write_value = (uint16_t)(F_NOFL(m) ? out >> 8 : (int32_t)dsp_pack(out));
+        }
+        if (F_ADRL(m))
+            d->adrs = (uint16_t)(shft == 3 ? (out >> 12) & 0xFFF : (d->inputs >> 16) & 0xFFF);
+    }
+    d->mdec = (d->mdec ? d->mdec : d->ring_mask + 1) - 1;
+}
+
+/* ---- mixing ---------------------------------------------------------------- */
+
+/* One output sample. Like the SCSP: the DSP, then every slot's envelope and loop,
+ * then every slot's sample. A slot's output reaches the FM stack four slots later. */
+static void sample(struct snd_song *s, int16_t *out)
+{
+    const struct snd_banks *b = s->banks;
+    uint32_t sc = s->sample;
+    int32_t l = 0, r = 0;
+
+    if (s->dsp.on) {
+        dsp_run(&s->dsp);
+        memset(s->dsp.mixs, 0, sizeof s->dsp.mixs);
+    }
+
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (t->eg_level >= EG_SILENT && !t->egbypass)
+            t->playing = false;
+        if (t->eg_level < 0x3FF || t->eg_phase != EG_RELEASE)
+            envelope(t, sc);
+    }
+    if (s->kyonex)
+        key_execute(s);
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (!t->playing)
+            continue;
+        if (!t->in_loop) {
+            if ((uint16_t)(t->addr + 1) > t->lsa)
+                t->in_loop = true;
+        } else if ((uint16_t)(t->addr + 1) > t->lea) {
+            if (!t->loop)
+                t->playing = false;
+            t->addr = (uint16_t)(t->addr + t->lsa - t->lea);
+        }
+    }
+
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        unsigned g = sc * SND_SLOTS + n;            /* stack position of this slot's sample */
+        int32_t smp = 0;
+
+        if (t->playing) {
+            /* FM: two stack entries move the read position; the second sample's
+             * fraction comes from the next slot's phase (an SCSP quirk) */
+            uint32_t fm = 0;
+            if (t->mdl > 4) {
+                int32_t x = s->stack[(g + t->mdxsl) & 63] + s->stack[(g + t->mdysl) & 63];
+                fm = (uint32_t)((x * 64) >> (16 - t->mdl)) & ~1u;
+            }
+            uint32_t p0 = fm + (t->frac >> 8), p1 = fm + (s->slot[(n + 1) & 31].frac >> 8);
+            int32_t i = t->addr;
+            int s0 = wave(b, t, i + sext((int32_t)(p0 >> 6), 11));
+            int s1 = wave(b, t, i + 1 + sext((int32_t)(p1 >> 6), 11));
+            unsigned f = p0 & 63;
+            if (!t->noise && !t->silent)
+                smp = (int16_t)((s0 * (int)(64 - f) + s1 * (int)f) >> 6);
+            unsigned step = (((0x400u ^ t->fns) + (unsigned)lfo_pitch(t, s->lfsr)) << (t->oct ^ 8)) >> 4;
+            step += t->frac;
+            t->addr = (uint16_t)(t->addr + (step >> 14));
+            t->frac = step & 0x3FFF;
+        }
+        if (t->noise)
+            smp = (int16_t)(s->lfsr << 8);
+
+        if (--t->lfo_time == 0) {
+            t->lfo_count++;
+            t->lfo_time = (uint16_t)((((8u - (t->lfof & 3)) << 7) >> (t->lfof >> 2)) - 4);
+        }
+        if (t->lfore)
+            t->lfo_count = 0;
+        s->lfsr = s->lfsr >> 1 | ((s->lfsr >> 5 ^ s->lfsr) & 1) << 16;
+
+        if (smp && !t->sdir) {
+            /* envelope, total level and tremolo add up: 6 dB every 64 */
+            unsigned att = (t->eg_phase == EG_ATTACK && t->eghold) || t->egbypass ? 0 : t->eg_level;
+            att += (unsigned)t->tl << 2;
+            att += lfo_level(t, s->lfsr);
+            if (att > 0x3FF)
+                att = 0x3FF;
+            smp = (smp * (int)((att & 63) ^ 127)) >> ((att >> 6) + 7);
+        }
+
+        if (!s->slot[(n - 4) & 31].stwinh)
+            s->stack[(g - 4) & 63] = s->delay[3];
+        s->delay[3] = s->delay[2];
+        s->delay[2] = s->delay[1];
+        s->delay[1] = s->delay[0];
+        s->delay[0] = (int16_t)smp;
+
+        if (smp && !(s->mute >> t->ch & 1)) {
+            if (t->imxl && s->dsp.on && !s->no_effect)
+                s->dsp.mixs[t->isel] = (s->dsp.mixs[t->isel] + ((smp * 16) >> (7 - t->imxl))) & 0xFFFFF;
+            l += (smp * t->direct[0]) >> 14;
+            r += (smp * t->direct[1]) >> 14;
+        }
+        if (n < 16 && s->dsp.on) {                  /* slots 0-15 return the DSP's 16 outputs */
+            l += (s->dsp.efreg[n] * t->effect[0]) >> 14;
+            r += (s->dsp.efreg[n] * t->effect[1]) >> 14;
+        }
+    }
+    s->sample++;
+    out[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+    out[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+}
+
+/* ---- the driver's note logic (SDDRVS.TSK 0x2DAE-0x3FE4) --------------------- */
+
+#define LIST_MAX 32
+
+struct layer_slot {
+    const uint8_t *layer;
+    uint8_t index, slot;
+};
+
+static void set_byte(struct snd_song *s, unsigned n, unsigned r, bool high, unsigned v)
+{
+    unsigned w = s->slot[n].reg[r];
+    slot_write(s, n, r, high ? (w & 0x00FF) | (v & 0xFF) << 8 : (w & 0xFF00) | (v & 0xFF));
+}
+
+/* The driver's key off: KYONB clear, executed at once. */
+static void key_off(struct snd_song *s, unsigned n)
+{
+    slot_write(s, n, 0, (s->slot[n].reg[0] & 0x07FF) | 0x1000);
+    key_execute(s);
+}
+
+/* The slot's total level from its loudness (0-255) and the song's level offset (0x39EE). */
+static void set_level(struct snd_song *s, unsigned n, unsigned loud)
+{
+    if (s->level_offset) {
+        int v = (int)loud + s->level_offset;
+        loud = v < 0 ? 0 : v > 255 ? 255 : (unsigned)v;
+    }
+    set_byte(s, n, 6, false, ~loud);
+}
+
+/* A velocity table: up to four segments, each with a slope. Returns 0-127 (0x38EC). */
+static unsigned velocity_level(const uint8_t *t, unsigned vel)
+{
+    unsigned from = 0, base = 0, slope = t[0];
+    for (unsigned k = 1; k < 10 && vel > t[k]; k += 3) {
+        from = t[k];
+        base = t[k + 1];
+        slope = t[k + 2];
+    }
+    unsigned x = (vel - from) & 0xFF, shift = slope >> 4;
+    unsigned steep = slope & 8 ? ((((x & 127) * 12) << shift) & 0xFFFF) >> 3 : x << shift;
+    switch (slope & 7) {
+    case 1:  x = steep + base; break;
+    case 2:  x = x + base; break;
+    case 3:  x = (x >> shift) + base; break;
+    case 5:  x = base - (x >> shift); break;
+    case 6:  x = base - x; break;
+    case 7:  x = base - steep; break;
+    default: x = base; break;
+    }
+    x &= 0xFF;
+    if (x & 0x80)
+        x = x & 0x40 ? 0 : 127;                    /* ran off the bottom, or the top */
+    return x & 127;
+}
+
+/* The driver's software vibrato, a triangle wave on the pitch: set up from the
+ * bank's 4-byte table (delay, rate, period, fade-in), 0x3AFA. Table values are squared. */
+static void soft_lfo_start(struct snd_slot *t, const uint8_t *e)
+{
+    unsigned period = (e[2] * e[2]) >> 4, fade = (e[3] * e[3]) >> 6;
+    t->lfo_value = 0;
+    t->lfo_delay = (int16_t)((e[0] * e[0]) >> 2);
+    t->lfo_rate = (int32_t)(e[1] * e[1]) << 8;
+    t->lfo_period = (int16_t)period;
+    t->lfo_left = (int16_t)(fade ? period : period >> 1);
+    t->lfo_fade = (int16_t)(fade ? fade * 2 - 1 : 0);
+    t->lfo_step = t->lfo_rate;
+}
+
+/* One pass (four timer periods) of the vibrato; returns the pitch with it added (0x1504). */
+static int soft_lfo(struct snd_slot *t, int pitch)
+{
+    if (t->lfo_delay) {
+        t->lfo_delay = (int16_t)(t->lfo_delay > 4 ? t->lfo_delay - 4 : 0);
+        return pitch;
+    }
+    int left = t->lfo_left - 4;
+    if (left >= 0) {
+        t->lfo_left = (int16_t)left;
+        t->lfo_value += t->lfo_step * 4;
+    } else {
+        /* the wave turns round inside this pass; while fading in, each half wave is steeper */
+        int before = (left + 4) & 3;
+        int32_t grow = 0;
+        t->lfo_left = (int16_t)(left + t->lfo_period);
+        if (t->lfo_fade) {
+            t->lfo_fade--;
+            grow = t->lfo_rate;
+            t->lfo_rate = -t->lfo_rate;
+        }
+        t->lfo_value += t->lfo_step * before;
+        t->lfo_step = -(t->lfo_step + grow);
+        t->lfo_value += t->lfo_step * (4 - before);
+    }
+    return pitch + (int16_t)(t->lfo_value >> 16);
+}
+
+/* Sets a slot up for a layer of the note, keyed off until the whole note is ready (0x37FE). */
+static void start_layer(struct snd_song *s, unsigned n, struct layer_slot *ls, unsigned ch, unsigned key,
+                        unsigned vel)
+{
+    struct snd_slot *t = &s->slot[n];
+    struct snd_channel *c = &s->chan[ch];
+    const uint8_t *l = ls->layer;
+
+    key_off(s, n);
+    t->busy = t->held = true;
+    t->ch = (uint8_t)ch;
+    t->key = (uint8_t)key;
+    t->vel = (uint8_t)vel;
+    t->layer = l;
+    ls->slot = (uint8_t)n;
+
+    /* flags and sample address go in as one sum; KYONB stays clear */
+    uint32_t start = be32(l + 2) + c->bank_addr;
+    slot_write(s, n, 0, start >> 16 & 0x0FFF);
+    slot_write(s, n, 1, start & 0xFFFF);
+    slot_write(s, n, 2, be16(l + 6));
+    slot_write(s, n, 3, be16(l + 8));
+    slot_write(s, n, 4, be16(l + 10));
+    slot_write(s, n, 5, be16(l + 12));
+    slot_write(s, n, 7, be16(l + 16));
+    /* byte +14 bit 7: no LFO depth until the modulation wheel asks for it */
+    slot_write(s, n, 9, (l[14] & 0x80 ? be16(l + 20) & 0xFF18 : be16(l + 20)) & 0x7FFF);
+    slot_write(s, n, 10, be16(l + 22));
+    /* a pan from controller 10 replaces the layer's */
+    set_byte(s, n, 11, true, c->pan & 0xC0 ? (l[24] & 0xE0) | (c->pan & 0x1F) : l[24]);
+    set_byte(s, n, 6, true, l[14]);
+
+    if (!(l[2] & 0x20) && !(l[23] & 7) && !(l[24] & 0xE0)) {
+        /* heard only through FM: the layer's own level, whatever the velocity and volume */
+        t->level_tl = false;
+        set_level(s, n, ~l[15] & 0xFF);
+    } else {
+        const uint8_t *bank = c->bank, *tab = bank + be16(bank + 2) + l[29] * 10;
+        unsigned x = velocity_level(tab, vel) + 1;
+        x = ((x * (256 - l[15]) - 1) >> 8) + 1;
+        t->level_tl = true;
+        t->level = (uint8_t)x;
+        x = ((x * c->level - 1) & 0xFFFF) >> 6;
+        int v = (int)(x & 0xFF) + c->bias;
+        set_level(s, n, v < 0 ? 0 : v > 255 ? 255 : (unsigned)v);
+    }
+
+    t->soft_lfo = false;
+    if (l[2] & 0x40) {
+        const uint8_t *bank = c->bank;
+        soft_lfo_start(t, bank + be16(bank + 6) + l[31] * 4);
+        t->soft_lfo = !l[14] || !s->mod_off;
+    }
+    /* The bend isn't in yet: the pitch pass adds it, when it differs from what
+     * it last wrote for this slot. */
+    slot_write(s, n, 8, pitch_reg(key, l[25], (int8_t)l[26]));
+}
+
+/* FM input: the stack position of another layer's slot, relative to this one (0x37C8).
+ * Bit 7 asks for that slot's sample of this period rather than the last. */
+static unsigned stack_offset(const struct layer_slot *list, unsigned count, unsigned n, unsigned which)
+{
+    unsigned from = n;
+    for (unsigned k = 0; k < count; k++)
+        if (list[k].index == (which & 0x7F))
+            from = list[k].slot;
+    unsigned d = (from - n) & 31;
+    if (d >= 28)
+        d += 32;
+    if (which & 0x80)
+        d += 32;
+    return d & 63;
+}
+
+static void note_off(struct snd_song *s, unsigned ch, unsigned key)
+{
+    unsigned count = SND_SLOTS - s->q_free;
+    for (unsigned i = s->q_tail; count; count--, i = (i + 1) & 31) {
+        unsigned n = s->queue[i];
+        struct snd_slot *t = &s->slot[n];
+        if (t->ch != ch || t->key != key)
+            continue;
+        t->held = false;
+        key_off(s, n);
+        if (s->chan[ch].sustain)        /* the pedal only keeps the slot from being reused */
+            continue;
+        t->busy = false;
+        s->q_free++;
+        /* to the back of the free slots: the one freed longest ago is reused first */
+        for (unsigned j = i; j != s->q_tail; j = (j - 1) & 31) {
+            uint8_t swap = s->queue[j];
+            s->queue[j] = s->queue[(j - 1) & 31];
+            s->queue[(j - 1) & 31] = swap;
+        }
+        s->q_tail = (s->q_tail + 1) & 31;
+    }
+}
+
+static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel)
+{
+    struct snd_channel *c = &s->chan[ch];
+    struct layer_slot list[LIST_MAX];
+    unsigned count = 0;
+
+    if (!vel) {
+        note_off(s, ch, key);
+        return;
+    }
+    if (!c->bank)
+        return;
+    const uint8_t *voice = c->bank + be16(c->bank + 8 + c->program * 2);
+    if (voice[2] & 0x80)
+        return;
+    for (unsigned i = 0; i <= voice[2]; i++) {
+        const uint8_t *l = voice + 4 + i * LAYER_BYTES;
+        if (key < l[0] || key > l[1])
+            continue;
+        if (count == LIST_MAX)
+            return;
+        list[count].layer = l;
+        list[count].index = (uint8_t)i;
+        count++;
+    }
+    if (!count)
+        return;
+    c->bias = (int8_t)voice[3];
+
+    /* Slots already playing this key on this channel are struck again; the other
+     * layers take free slots, or the longest-held ones when none is free. */
+    unsigned next = 0, active = SND_SLOTS - s->q_free;
+    for (unsigned i = s->q_tail; active && next < count; active--, i = (i + 1) & 31) {
+        unsigned n = s->queue[i];
+        if (s->slot[n].ch == ch && s->slot[n].key == key)
+            start_layer(s, n, &list[next++], ch, key, vel);
+    }
+    while (next < count) {
+        if (s->q_free) {
+            s->q_free--;
+        } else {
+            s->q_tail = (s->q_tail + 1) & 31;
+            s->steals++;
+        }
+        unsigned n = s->queue[s->q_head];
+        s->q_head = (s->q_head + 1) & 31;
+        start_layer(s, n, &list[next++], ch, key, vel);
+    }
+    if (SND_SLOTS - s->q_free > s->slots_peak)
+        s->slots_peak = (uint8_t)(SND_SLOTS - s->q_free);
+
+    for (unsigned k = 0; k < count; k++) {
+        unsigned n = list[k].slot;
+        const uint8_t *l = list[k].layer;
+        slot_write(s, n, 0, (s->slot[n].reg[0] & 0x07FF) | 0x0800);
+        if (be16(l + 16))
+            slot_write(s, n, 7, be16(l + 16) | stack_offset(list, count, n, l[27]) << 6 |
+                                stack_offset(list, count, n, l[28]));
+    }
+    s->kyonex = true;
+}
+
+static bool set_program(struct snd_channel *c, unsigned program)
+{
+    if (!c->bank || 8 + program * 2 >= be16(c->bank))
+        return false;
+    c->program = (uint8_t)program;
+    c->bend = 0;
+    c->pan &= 0x7F;
+    return true;
+}
+
+/* Whether every voice and table a note could reach lies inside the file. */
+static bool bank_fits(const uint8_t *bank, size_t room)
+{
+    unsigned voices = be16(bank) < 8 ? 0 : (be16(bank) - 8u) / 2;
+    if (!voices || be16(bank) > room || be16(bank + 2) + 256u * 10 > room || be16(bank + 6) + 256u * 4 > room)
+        return false;
+    for (unsigned v = 0; v < voices; v++) {
+        unsigned at = be16(bank + 8 + v * 2);
+        if (at + 4u > room || at + 4u + ((bank[at + 2] & 0x7F) + 1u) * LAYER_BYTES > room)
+            return false;
+    }
+    return true;
+}
+
+static void set_bank(struct snd_song *s, struct snd_channel *c, unsigned id)
+{
+    const struct snd_banks *b = s->banks;
+    const uint8_t *bank = b->bank[id & 15] ? ram(b, b->bank[id & 15], 8) : NULL;
+    if (!bank || !bank_fits(bank, b->snd_size - (size_t)(bank - b->snd)))
+        return;
+    c->bank = bank;
+    c->bank_addr = b->bank[id & 15];
+    c->volume = c->expression = c->level = 128;
+    set_program(c, 0);
+}
+
+/* Controller 7 or 11: the channel's level, and every slot of the channel follows (0x326C). */
+static void set_volume(struct snd_song *s, unsigned ch)
+{
+    struct snd_channel *c = &s->chan[ch];
+    c->level = (uint8_t)(((c->volume * c->expression - 1) >> 7) + 1);
+    for (unsigned n = 0; n < SND_SLOTS; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (t->ch == ch && t->level_tl && t->layer)
+            set_level(s, n, ((t->level * c->level - 1) & 0xFFFF) >> 6);
+    }
+}
+
+static void controller(struct snd_song *s, unsigned ch, unsigned ctl, unsigned val)
+{
+    struct snd_channel *c = &s->chan[ch];
+    switch (ctl) {
+    case 1:
+        /* Modulation wheel: the hardware LFO's depth, and the software vibrato, of
+         * the layers that have byte +14 set (0x311A). */
+        s->mod_off = val < 64;
+        for (unsigned n = 0; n < SND_SLOTS; n++) {
+            struct snd_slot *t = &s->slot[n];
+            if (!t->layer || t->ch != ch || !t->layer[14])
+                continue;
+            if (t->layer[2] & 0x40)
+                t->soft_lfo = !s->mod_off;
+            set_byte(s, n, 9, false, val < 64 ? t->layer[21] & 0x18 : t->layer[21]);
+        }
+        break;
+    case 7:
+        c->volume = (uint8_t)(val + 1);
+        set_volume(s, ch);
+        break;
+    case 10: {
+        unsigned pan = val >> 2;
+        pan = pan >= 16 ? pan - 16 : 31 - pan;
+        c->pan = (uint8_t)(0x80 | pan);
+        /* Sounding notes follow only on channel 0: the driver compares the slot's
+         * sequence with the channel's own block. It also skips odd slots while a
+         * neighbour's vibrato is on its way down (it tests the wrong byte). */
+        for (unsigned n = 0; n < SND_SLOTS && ch == 0; n++) {
+            if (s->slot[n].ch != ch || ((n & 1) && s->slot[(n + 1) / 2].lfo_step < 0))
+                continue;
+            set_byte(s, n, 11, true, (s->slot[n].reg[11] >> 8 & 0xE0) | pan);
         }
         break;
     }
-    case 0xC0: s->program[ch] = e[1] & 0x7F; break;
-    case 0xE0: s->bend[ch] = (int16_t)((e[1] << 7) - 8192); break;
+    case 11:
+        c->expression = (uint8_t)(val + 1);
+        set_volume(s, ch);
+        break;
+    case 32:
+        set_bank(s, c, val);
+        break;
+    case 64: {
+        c->sustain = val & 0x40;
+        /* the notes released under the pedal give their slots back (0x339E) */
+        unsigned count = c->sustain ? 0 : SND_SLOTS - s->q_free;
+        for (unsigned i = s->q_tail; count; count--, i = (i + 1) & 31) {
+            const struct snd_slot *t = &s->slot[s->queue[i]];
+            if (t->ch == ch && t->busy && !t->held)
+                note_off(s, ch, t->key);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* Pitch bend, scaled by the voice's bend range into 8.8 semitones (0x353C). */
+static void set_bend(struct snd_channel *c, unsigned val)
+{
+    if (!c->bank)
+        return;
+    int v = (int)(val << 7) - 8192;
+    unsigned range = c->bank[be16(c->bank + 8 + c->program * 2)] & 15;
+    /* x/32 per semitone, by shifts: 13 comes out as 24, and 14 and 15 are not handled */
+    static const uint8_t shift[14] = { 0, 5, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 1 };
+    static const uint8_t eighths[14] = { 0, 8, 8, 12, 8, 10, 12, 14, 8, 9, 10, 11, 12, 12 };
+    if (range > 13)
+        range = 12;
+    v >>= shift[range];
+    switch (eighths[range]) {
+    case 0:  v = 0; break;
+    case 9:  v += v >> 3; break;
+    case 10: v += v >> 2; break;
+    case 11: v += (v >> 2) + (v >> 3); break;
+    case 12: v += v >> 1; break;
+    case 14: v += (v >> 1) + (v >> 2); break;
+    default: break;
+    }
+    c->bend = (int16_t)v;
+}
+
+/* The driver's main loop, every timer A period: bend and vibrato reach the pitch
+ * register of 8 slots a pass, for notes still held (0x140E). */
+static void pitch_pass(struct snd_song *s)
+{
+    unsigned first = s->group * 8;
+    s->group = (s->group + 1) & 3;
+    for (unsigned n = first; n < first + 8; n++) {
+        struct snd_slot *t = &s->slot[n];
+        if (!t->held || !t->layer)
+            continue;
+        int pitch = s->chan[t->ch].bend;
+        if (t->soft_lfo)
+            pitch = soft_lfo(t, pitch);
+        if ((int16_t)pitch == t->pitch_seen)
+            continue;
+        t->pitch_seen = (int16_t)pitch;
+        slot_write(s, n, 8, pitch_reg(t->key, t->layer[25], (int16_t)pitch + (int8_t)t->layer[26]));
+    }
+}
+
+/* ---- sequencer (SDDRVS.TSK 0x4C8E-0x5E40) ------------------------------------ */
+
+/* The track of a part: its sequence bank holds one song. */
+static const uint8_t *part_track(const struct snd_part *p, const uint8_t **end)
+{
+    if (p->size < 6 || be16(p->seq) < 1)
+        return NULL;
+    uint32_t song = be32(p->seq + 2);
+    if (song > p->size || p->size - song < 8)
+        return NULL;
+    uint32_t track = be16(p->seq + song + 4);
+    if (track < 8 || track >= p->size - song)
+        return NULL;
+    *end = p->seq + p->size;
+    return p->seq + song + track;
+}
+
+/* The loop mark, for the music: the playlist says which part comes next, and
+ * that part is entered just after its own first loop mark (0x5C80). */
+static void next_part(struct snd_song *s)
+{
+    for (int c = 0; c < 16; c++)
+        s->chan[c].pan &= 0x7F;
+    for (unsigned guard = 0; guard < 256; guard++) {
+        unsigned e = s->playlist[s->list_pos++ & 63];
+        if (e == 0xFF)
+            return;                             /* play on */
+        if (e == 0x80) {
+            s->list_pos = s->playlist[s->list_pos & 63];
+        } else if (e > 0x80) {                  /* repeat count */
+            if (!s->list_repeat)
+                s->list_repeat = e & 0x7F;
+            if (--s->list_repeat)
+                s->list_pos = s->playlist[s->list_pos & 63];
+            else
+                s->list_pos++;
+        } else {
+            const uint8_t *end, *p = e < s->parts ? part_track(&s->part[e], &end) : NULL;
+            if (!p) {
+                s->ended = true;
+                return;
+            }
+            while (p < end && *p != 0x82)
+                p += (*p & 0xF0) == 0xB0 ? 4 : (*p & 0xF0) == 0xC0 ? 3 : 1;
+            s->cur = e;
+            s->pos = p + 2;
+            return;
+        }
+    }
+    s->ended = true;
+}
+
+/* Reads up to the next event that has to wait its turn, leaving it pending;
+ * returns the ticks to wait. Sets ended at the end of the track (0x5A8A). */
+static uint32_t fetch(struct snd_song *s)
+{
+    uint32_t delta = 0, gate = 0;
+    s->pending.on = false;
+    for (;;) {
+        const uint8_t *end, *track = part_track(&s->part[s->cur], &end), *e = s->pos;
+        unsigned st, size;
+        if (!track || e >= end)
+            break;
+        st = e[0];
+        size = st < 0x80 ? 5 : st >= 0xC0 && st < 0xF0 ? 3 : st >= 0xA0 && st < 0xC0 ? 4 : st == 0x81 ? 4 : st == 0x82 ? 2 : 1;
+        if ((size_t)(end - e) < size)
+            break;
+        s->pos = e + size;
+        if (st == 0x81) {                       /* play `count` events from elsewhere in the track */
+            s->call_left = e[3];
+            s->call_return = s->pos;
+            s->pos = track + be16(e + 1);
+            continue;
+        }
+        if (st == 0x82) {
+            delta += e[1];
+            next_part(s);
+            if (s->ended)
+                break;
+            continue;
+        }
+        if (st >= 0x88 && st <= 0x8B) {         /* longer gate for the next note */
+            static const uint16_t more[4] = { 0x200, 0x800, 0x1000, 0x2000 };
+            gate += more[st - 0x88];
+            continue;
+        }
+        if (st >= 0x8C && st <= 0x8F) {         /* rest */
+            static const uint16_t rest[4] = { 0x100, 0x200, 0x800, 0x1000 };
+            delta += rest[st - 0x8C];
+            continue;
+        }
+        if (st >= 0x80 && st < 0xA0)            /* 0x83 ends the track; the rest the driver rejects */
+            break;
+        if (st >= 0xF0)
+            break;
+        if (st < 0x80) {
+            /* status bits 5 and 6 are bit 8 of the delta and of the gate; bit 4
+             * makes it a channel past the 16th, which the driver drops */
+            gate += (st & 0x40u) << 2 | e[3];
+            delta += (st & 0x20u) << 3 | e[4];
+            s->pending.status = st & 0x10 ? 0 : 0x90;
+            s->pending.ch = st & 15;
+            s->pending.a = e[1];
+            s->pending.b = e[2];
+        } else {
+            /* bit 7 of the first data byte likewise marks an event the driver drops */
+            delta += st < 0xC0 ? e[3] : e[2];
+            s->pending.status = e[1] & 0x80 ? 0 : st & 0xF0;
+            s->pending.ch = st & 15;
+            s->pending.a = e[1];
+            s->pending.b = st < 0xC0 ? e[2] : 0;
+        }
+        s->pending.on = true;
+        s->pending.gate = gate;
+        if (s->call_left && --s->call_left == 0)
+            s->pos = s->call_return;
+        return delta;
+    }
+    s->ended = true;
+    return delta;
+}
+
+static void dispatch(struct snd_song *s)
+{
+    unsigned ch = s->pending.ch, a = s->pending.a, b = s->pending.b;
+    if (!s->pending.on)
+        return;
+    s->pending.on = false;
+    switch (s->pending.status) {
+    case 0x90:
+        note_on(s, ch, a, b);
+        /* the note off waits out the gate from the note's own time, not this period's */
+        for (unsigned i = 0; i < 32; i++) {
+            struct snd_note_off *o = &s->off[i];
+            if (o->on)
+                continue;
+            o->on = true;
+            o->ch = (uint8_t)ch;
+            o->key = (uint8_t)a;
+            o->left = (int32_t)(s->pending.gate << 8) + s->wait;
+            s->held++;
+            break;
+        }
+        break;
+    case 0xB0: controller(s, ch, a, b & 0x7F); break;
+    case 0xC0: set_program(&s->chan[ch], a); break;
+    case 0xE0: set_bend(&s->chan[ch], a & 0x7F); break;
     default: break;
     }
 }
 
-/* Reads the next event; returns its delta, sets *ev (NULL for timing-only events). */
-static uint32_t read_event(struct snd_song *s, const uint8_t **ev)
+/* The driver's timer B interrupt: note offs that are due, then the track. */
+static void sequencer(struct snd_song *s)
 {
-    *ev = NULL;
-    if (!need(s, 1))
-        return 0;
-    const uint8_t *e = s->pos;
-    unsigned st = e[0];
-    bool counted = !(st >= 0x80 && st <= 0x8F);
-    uint32_t delta = 0;
-
-    if (st < 0x80) {
-        if (!need(s, 5))
-            return 0;
-        delta = (st & 0x20u) << 3 | e[4];
-        s->pos += 5;
-        *ev = e;
-    } else if ((st & 0xF0) == 0xB0) {
-        if (!need(s, 4))
-            return 0;
-        delta = (e[2] & 0x80u) << 1 | e[3];
-        s->pos += 4;
-        *ev = e;
-    } else if ((st & 0xF0) >= 0xC0) {
-        if (!need(s, 3))
-            return 0;
-        delta = e[2];
-        s->pos += 3;
-        *ev = e;
-    } else {
-        switch (st) {
-        case 0x81:                               /* call: play `count` events at target */
-            if (!need(s, 4))
-                return 0;
-            if (s->call_return) {                /* no nesting */
-                s->ended = true;
-                return 0;
-            }
-            s->call_return = s->pos + 4;
-            s->call_left = e[3];
-            s->pos = s->track + be16(e + 1);
-            return 0;
-        case 0x82:                               /* loop point / loop back */
-            if (!need(s, 2))
-                return 0;
-            delta = e[1];
-            s->pos += 2;
-            if (!s->loop_start)
-                s->loop_start = s->pos;
-            else
-                s->pos = s->loop_start;
-            return delta;
-        case 0x83:
-            s->ended = true;
-            return 0;
-        case 0x87: s->gate_extra += 256;  s->pos++; return 0;
-        case 0x88: s->gate_extra += 512;  s->pos++; return 0;
-        case 0x89: s->gate_extra += 2048; s->pos++; return 0;
-        case 0x8A: s->gate_extra += 4096; s->pos++; return 0;
-        case 0x8B: s->gate_extra += 8192; s->pos++; return 0;
-        case 0x8C: s->pos++; return 256;
-        case 0x8D: s->pos++; return 512;
-        case 0x8E: s->pos++; return 2048;
-        case 0x8F: s->pos++; return 4096;
-        default:
-            s->ended = true;                     /* 0x80, 0x84-0x86: unknown */
-            return 0;
-        }
+    for (unsigned i = 0; i < 32; i++) {
+        struct snd_note_off *o = &s->off[i];
+        if (!o->on)
+            continue;
+        o->left -= (int32_t)s->rate;
+        if (o->left > 0)
+            continue;
+        o->on = false;
+        s->held--;
+        note_off(s, o->ch, o->key);
     }
-    if (counted && s->call_return && --s->call_left == 0) {
-        s->pos = s->call_return;
-        s->call_return = NULL;
-    }
-    return delta;
-}
-
-/* Runs events until one carries a delay. Each event's delta comes before it
- * takes effect, so such an event is kept until the delta has passed. */
-static void run_events(struct snd_song *s)
-{
-    while (!s->ended && s->wait == 0) {
-        if (s->pending) {
-            execute(s, s->pending);
-            s->pending = NULL;
-        }
-        const uint8_t *ev;
-        uint32_t delta = read_event(s, &ev);
-        if (s->ended)
-            break;
-        if (delta == 0) {
-            if (ev)
-                execute(s, ev);
-        } else {
-            s->pending = ev;
-            s->wait = delta;
-        }
+    if (s->ended)
+        return;
+    s->wait -= (int32_t)s->rate;
+    while (s->wait <= 0 && !s->ended) {
+        dispatch(s);
+        s->wait += (int32_t)(fetch(s) << 8);
     }
 }
 
-static void tick(struct snd_song *s)
+bool snd_song_start(struct snd_song *s, const struct snd_banks *banks, const struct snd_part *parts,
+                    unsigned nparts, const uint8_t *playlist)
 {
-    for (int i = 0; i < SND_VOICES; i++) {
-        struct snd_voice *v = &s->voice[i];
-        if (v->on && !v->released && v->gate && --v->gate == 0)
-            key_off(v);
+    if (!tables_ready)
+        snd_driver(NULL, 0);
+    memset(s, 0, sizeof *s);
+    if (!nparts || nparts > SND_PARTS)
+        return false;
+    s->banks = banks;
+    s->parts = nparts;
+    for (unsigned i = 0; i < nparts; i++) {
+        const uint8_t *end;
+        s->part[i] = parts[i];
+        if (!part_track(&parts[i], &end))
+            return false;
     }
-    s->tick++;
-    if (s->wait)
-        s->wait--;
-    tempo_advance(s);
+    memset(s->playlist, 0xFF, sizeof s->playlist);
+    for (unsigned i = 0; i < sizeof s->playlist - 1 && playlist[i] != 0xFF; i++)
+        s->playlist[i] = playlist[i];
+    if (s->playlist[0] >= nparts)
+        return false;
+
+    /* The tempo is read once, from the first part (the driver never gets to the
+     * later tempo events of a playlist; every part has the same one). */
+    const uint8_t *end, *h;
+    s->cur = s->playlist[0];
+    s->pos = part_track(&s->part[s->cur], &end);
+    h = s->part[s->cur].seq + be32(s->part[s->cur].seq + 2);
+    unsigned ppqn = be16(h);
+    uint32_t mpqn = be16(h + 2) ? be32(h + 12) : 0;
+    if (ppqn < 24 || ppqn > 960 || mpqn < 200000 || mpqn > 1500000)
+        return false;
+    s->rate = 512000 / (mpqn / ppqn);
+
+    for (unsigned i = 0; i < SND_SLOTS; i++) {
+        s->queue[i] = (uint8_t)((i & 3) * 8 + i / 4);
+        s->slot[i].eg_phase = EG_RELEASE;
+        s->slot[i].eg_level = 0x3FF;
+        s->slot[i].lfo_time = 1;
+        slot_write(s, i, 5, 0x001F);    /* as the driver leaves idle slots */
+        slot_write(s, i, 6, 0x00FF);
+    }
+    s->q_free = SND_SLOTS;
+    s->lfsr = 1;
+    s->timer_seq = TIMER_SEQ;
+    s->timer_pitch = TIMER_PITCH;
+    for (int c = 0; c < 16; c++)
+        set_bank(s, &s->chan[c], 0);
+
+    /* Effect and mixer, as the game sets them when the stage loads: DSP program 0,
+     * and the first mixer table of bank 0 for the level and pan of its outputs. */
+    dsp_load(s);
+    const uint8_t *bank = s->chan[0].bank;
+    if (bank && be16(bank) + 18u <= be16(bank + 2) && ram(banks, s->chan[0].bank_addr, be16(bank) + 18u))
+        for (unsigned n = 0; n < 16; n++)
+            set_byte(s, n, 11, false, bank[be16(bank) + n]);
+
+    s->wait = (int32_t)(fetch(s) << 8);
+    return true;
 }
 
 void snd_render(struct snd_song *s, int16_t *out, unsigned frames)
 {
-    static int32_t acc[2 * 256];
-    while (frames) {
-        run_events(s);
-        /* samples until the next tick */
-        uint32_t until = (uint32_t)(((uint64_t)s->us_per_tick - s->tick_frac + 0xFFFF) >> 16);
-        unsigned n = frames < 256 ? frames : 256;
-        if (until && n > until)
-            n = until;
-        if (!n)
-            n = 1;
-        mix(s, acc, n);
-        for (unsigned f = 0; f < n * 2; f++) {
-            int32_t x = acc[f] >> SND_MIX_SHIFT;
-            out[f] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+    for (; frames; frames--, out += 2) {
+        if (--s->timer_seq == 0) {
+            s->timer_seq = TIMER_SEQ;
+            sequencer(s);
         }
-        out += n * 2;
-        frames -= n;
-        s->tick_frac += (uint64_t)n << 16;
-        while (s->tick_frac >= s->us_per_tick && s->us_per_tick) {
-            s->tick_frac -= s->us_per_tick;
-            tick(s);
+        if (--s->timer_pitch == 0) {
+            s->timer_pitch = TIMER_PITCH;
+            pitch_pass(s);
         }
+        sample(s, out);
     }
 }
