@@ -8,26 +8,24 @@
 #define GRD_LOAD_ADDR   0x00200000u
 #define VDP1_GRDA_BASE  0x05C7E800u
 #define MAX_VIS_PATCHES 121
-#define PATCH_BYTES     0x24Cu
 
-static inline int32_t dmuls_hi(int32_t a, int32_t b)
+static inline int32_t mul_hi(int32_t a, int32_t b)
 {
     return (int32_t)(((int64_t)a * (int64_t)b) >> 32);
 }
 
-static inline uint32_t dmulu_hi(uint32_t a, uint32_t b)
+static inline uint32_t mulu_hi(uint32_t a, uint32_t b)
 {
     return (uint32_t)(((uint64_t)a * (uint64_t)b) >> 32);
 }
 
-static inline int32_t fx_mul16(int32_t a, int32_t b)
+static inline int32_t fx_mul(int32_t a, int32_t b)
 {
-    /* Matches dmuls.l a,b; sts mach; sts macl; xtrct mach,macl */
     return (int32_t)(((int64_t)a * (int64_t)b) >> 16);
 }
 
-/* SH7604 DIVU 64/32 signed division with overflow saturation. */
-static int32_t divu_64_32(int64_t num, int32_t den)
+/* Signed 64/32 divide; the SH-2 divide unit saturates on overflow. */
+static int32_t div_sat(int64_t num, int32_t den)
 {
     if (den == 0)
         return num >= 0 ? INT32_MAX : INT32_MIN;
@@ -53,8 +51,8 @@ static inline void put_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
-/* Exact match for math_sqrt (06007CF0) used by func_06010204 (Alps re-lighting). */
-static uint32_t sh2_isqrt(uint32_t x)
+/* math_sqrt (06007CF0) */
+static uint32_t isqrt(uint32_t x)
 {
     if (x == 0)
         return 0;
@@ -75,31 +73,30 @@ static uint32_t sh2_isqrt(uint32_t x)
 }
 
 struct vis_patch {
-    uint32_t ptr;   /* LWRAM address of patch (0x0020xxxx), or 0xFFFFFFFF if culled */
-    int32_t x;      /* rotated patch origin X (16.16) */
-    int32_t z;      /* rotated patch origin Z (16.16) */
+    uint32_t ptr;   /* GRD address, or 0xFFFFFFFF once culled */
+    int32_t x;      /* origin relative to the camera, rotated by yaw; 16.16 */
+    int32_t z;
 };
 
 struct xform_vert {
     int32_t x;
     int32_t y;
     int32_t z;
-    uint32_t raw;   /* original u32 from patch (high16 = Gouraud RGB555), or 0xFFFFFFFF if culled */
+    uint32_t raw;   /* GRD vertex (colour << 16 | height), or 0xFFFFFFFF once culled */
 };
 
-/* ---------- Per-stage terrain hooks ---------- */
-
+/* func_0600FB98: while player_y <= 0xB80, Snow swaps patches for their
+ * alternates (a patch's first word) and grid 1 switches to normal winding. */
 static void hook_snow(struct terrain_state *st, struct land *land,
                       const struct terrain_cam *cam,
                       struct vis_patch *vis, unsigned n_vis,
                       int16_t *grid1_winding)
 {
     (void)st;
-    /* func_0600FB98: if (uint32_t)player_y <= 0x0B800000, swap/cull patches with alt_patch != 0. */
     if ((uint32_t)cam->player_y > 0x0B800000u)
         return;
 
-    int16_t w = -1;
+    int16_t winding = -1;
     for (unsigned i = 0; i < n_vis; i++) {
         uint32_t p = vis[i].ptr;
         if (p == 0 || (p & 0x80000000u))
@@ -110,18 +107,21 @@ static void hook_snow(struct terrain_state *st, struct land *land,
         uint32_t alt = be32(land->grd + off);
         if (alt != 0) {
             vis[i].ptr = alt;
-            w = 0;
+            winding = 0;
         }
     }
-    *grid1_winding = w;
+    *grid1_winding = winding;
 }
 
-/* func_06010204: finite-difference normal & Gouraud re-lighting kernel (Alps 7x7, Rubber 9x9). */
-static void terrain_relight_grid(uint8_t *grid_buf, uint32_t row_stride,
-                                 int inner_w, int inner_h,
-                                 const uint8_t *grd,
-                                 uint32_t ramp_idx_addr, uint32_t light_addr,
-                                 uint32_t ramp_col_addr, uint16_t flag_55c)
+/* func_06010204: recolour a grid of vertices from normals taken by finite
+ * differences. Cells are 8 bytes (colour at +0, 16.16 height at +4) and the
+ * inner_w x inner_h block has a one-cell border. Light intensity indexes
+ * ramp_idx, which picks a colour from ramp_col; grid 1 uses the second ramp. */
+static void relight_grid(uint8_t *grid_buf, uint32_t row_stride,
+                         int inner_w, int inner_h,
+                         const uint8_t *grd,
+                         uint32_t ramp_idx_addr, uint32_t light_addr,
+                         uint32_t ramp_col_addr, uint16_t grid1)
 {
     if (light_addr < GRD_LOAD_ADDR || ramp_idx_addr < GRD_LOAD_ADDR || ramp_col_addr < GRD_LOAD_ADDR)
         return;
@@ -129,21 +129,21 @@ static void terrain_relight_grid(uint8_t *grid_buf, uint32_t row_stride,
     int32_t ly = (int32_t)be32(grd + (light_addr - GRD_LOAD_ADDR) + 4);
     int32_t lz = (int32_t)be32(grd + (light_addr - GRD_LOAD_ADDR) + 8);
 
-    uint8_t *r3 = grid_buf;
-    uint8_t *r4 = grid_buf + row_stride;
-    uint8_t *r5 = grid_buf + row_stride * 2u;
+    uint8_t *above = grid_buf;
+    uint8_t *row = grid_buf + row_stride;
+    uint8_t *below = grid_buf + row_stride * 2u;
 
-    for (int row = 0; row < inner_h; row++) {
-        for (int col = 0; col < inner_w; col++) {
-            int32_t c_val = (int32_t)be32(r4 + 12);
-            if (c_val >= 0) {
-                int32_t left  = (int32_t)be32(r4 + 4);
-                int32_t right = (int32_t)be32(r4 + 20);
-                int32_t up    = (int32_t)be32(r3 + 12);
-                int32_t down  = (int32_t)be32(r5 + 12);
+    for (int r = 0; r < inner_h; r++) {
+        for (int c = 0; c < inner_w; c++) {
+            int32_t h = (int32_t)be32(row + 12);
+            if (h >= 0) {
+                int32_t left  = (int32_t)be32(row + 4);
+                int32_t right = (int32_t)be32(row + 20);
+                int32_t up    = (int32_t)be32(above + 12);
+                int32_t down  = (int32_t)be32(below + 12);
 
-                int32_t nx = (c_val - left) - (c_val - right) + (c_val - left) + (right - c_val);
-                int32_t nz = (c_val - up) - (up - c_val) + (down - c_val) - (c_val - down);
+                int32_t nx = (h - left) - (h - right) + (h - left) + (right - h);
+                int32_t nz = (h - up) - (up - h) + (down - h) - (h - down);
                 nx = (int32_t)(int16_t)((uint32_t)nx >> 16) << 3;
                 nz = (int32_t)(int16_t)((uint32_t)nz >> 16) << 3;
                 int32_t ny = -4096;
@@ -151,33 +151,34 @@ static void terrain_relight_grid(uint8_t *grid_buf, uint32_t row_stride,
                 uint32_t len2 = (uint32_t)(int32_t)((int16_t)nx * (int16_t)nx)
                               + (uint32_t)(int32_t)((int16_t)ny * (int16_t)ny)
                               + (uint32_t)(int32_t)((int16_t)nz * (int16_t)nz);
-                int32_t len = (int32_t)sh2_isqrt(len2);
+                int32_t len = (int32_t)isqrt(len2);
 
-                int32_t qx = divu_64_32((int64_t)(nx << 16), len);
-                int32_t qy = divu_64_32((int64_t)(ny << 16), len);
-                int32_t qz = divu_64_32((int64_t)(nz << 16), len);
+                int32_t qx = div_sat((int64_t)(nx << 16), len);
+                int32_t qy = div_sat((int64_t)(ny << 16), len);
+                int32_t qz = div_sat((int64_t)(nz << 16), len);
 
                 int64_t dot = (int64_t)lx * qx + (int64_t)ly * qy + (int64_t)lz * qz;
-                int16_t cur_col = (int16_t)be16(r4 + 8);
-                if (cur_col >= 0) {
+                int16_t colour = (int16_t)be16(row + 8);
+                if (colour >= 0) {
                     int32_t d16 = (int32_t)(dot >> 16);
                     uint32_t idx = ((uint32_t)(d16 + 0x10000)) >> 9;
-                    int8_t ri = (int8_t)grd[(ramp_idx_addr - GRD_LOAD_ADDR) + idx];
-                    int32_t ofs = (int32_t)ri + (flag_55c ? 64 : 0);
-                    uint16_t col_out = be16(grd + (ramp_col_addr - GRD_LOAD_ADDR) + ofs);
-                    put_be16(r4 + 8, col_out);
+                    int8_t ramp = (int8_t)grd[(ramp_idx_addr - GRD_LOAD_ADDR) + idx];
+                    int32_t ofs = (int32_t)ramp + (grid1 ? 64 : 0);
+                    put_be16(row + 8, be16(grd + (ramp_col_addr - GRD_LOAD_ADDR) + ofs));
                 }
             }
-            r3 += 8;
-            r4 += 8;
-            r5 += 8;
+            above += 8;
+            row += 8;
+            below += 8;
         }
-        r3 += 16;
-        r4 += 16;
-        r5 += 16;
+        above += 16;
+        row += 16;
+        below += 16;
     }
 }
 
+/* Alps: eight deformable 9x9 vertex buffers. Each frame a buffer is reset or
+ * stepped according to its timer, relit, and copied into the patches it covers. */
 static void hook_alps(struct terrain_state *st, struct land *land)
 {
     uint32_t extra = be32(land->grd + 12);
@@ -186,14 +187,13 @@ static void hook_alps(struct terrain_state *st, struct land *land)
 
     if (!st->hook_inited) {
         st->hook_inited = true;
-        uint32_t eo = extra - GRD_LOAD_ADDR;
+        uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 8; i++)
-            st->hook_ptrs[i] = be32(land->grd + eo + i * 4);
+            st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
         for (int i = 0; i < 8; i++)
             st->alps_timer[i] = -1;
 
-        /* Copy initial heights from grid0 patches into the 8 deformable 9x9 grids,
-         * then snapshot the inner 5x5 block into +0x288. */
+        /* Fill each buffer's heights from the grid-0 patches under it. */
         uint32_t list_off = st->hook_ptrs[7] - GRD_LOAD_ADDR;
         for (int i = 0; i < 8; i++) {
             uint32_t buf_addr = be32(land->grd + list_off + i * 4);
@@ -206,9 +206,9 @@ static void hook_alps(struct terrain_state *st, struct land *land)
             for (int r = 0; r < 9; r++) {
                 int32_t gx = gx0;
                 for (int c = 0; c < 9; c++) {
-                    unsigned pr = (unsigned)((uint16_t)gz >> 8);
-                    unsigned pc = (unsigned)((uint16_t)gx >> 8);
-                    const uint8_t *patch = land_patch(land, 0, pr, pc);
+                    unsigned patch_row = (unsigned)((uint16_t)gz >> 8);
+                    unsigned patch_col = (unsigned)((uint16_t)gx >> 8);
+                    const uint8_t *patch = land_patch(land, 0, patch_row, patch_col);
                     if (patch) {
                         unsigned vr = ((unsigned)gz & 0xE0u) >> 5;
                         unsigned vc = ((unsigned)gx & 0xE0u) >> 5;
@@ -220,7 +220,7 @@ static void hook_alps(struct terrain_state *st, struct land *land)
                 }
                 gz += 32;
             }
-            /* Snapshot inner 5x5 longwords (at cur - 0x1E4) to cur. */
+            /* Save the inner 5x5 heights (from cell (2,2)) at +0x288. */
             uint32_t src = cur - 0x1E4;
             for (int r = 0; r < 5; r++) {
                 for (int c = 0; c < 5; c++) {
@@ -236,10 +236,11 @@ static void hook_alps(struct terrain_state *st, struct land *land)
 
     uint32_t list_off = st->hook_ptrs[7] - GRD_LOAD_ADDR;
     for (int i = 0; i < 8; i++) {
-        int8_t t = st->alps_timer[i];
+        int8_t timer = st->alps_timer[i];
         uint32_t buf_addr = be32(land->grd + list_off + i * 4);
         uint32_t bo = buf_addr - GRD_LOAD_ADDR;
-        if (t < 0) {
+        if (timer < 0) {
+            /* Restore the saved heights. */
             uint32_t dst = bo + 0x0A4;
             uint32_t src = bo + 0x288;
             for (int r = 0; r < 5; r++) {
@@ -251,12 +252,13 @@ static void hook_alps(struct terrain_state *st, struct land *land)
             }
             st->alps_timer[i] = 0;
         } else {
-            if (t == 0)
+            if (timer == 0)
                 continue;
-            t--;
-            if (t == 0)
+            timer--;
+            if (timer == 0)
                 continue;
-            st->alps_timer[i] = t;
+            st->alps_timer[i] = timer;
+            /* Add the per-frame height deltas stored at +0x2EC. */
             uint32_t dst = bo + 0x0A4;
             uint32_t src = bo + 0x2EC;
             for (int r = 0; r < 5; r++) {
@@ -270,26 +272,28 @@ static void hook_alps(struct terrain_state *st, struct land *land)
             }
         }
 
-        terrain_relight_grid(land->grd + bo, 72, 7, 7, land->grd,
-                             st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], 0);
+        relight_grid(land->grd + bo, 72, 7, 7, land->grd,
+                     st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], 0);
 
-        int16_t y_hi = (int16_t)be16(land->grd + bo + 0x144);
-        uint32_t dsc = bo + 0x350;
+        /* Copy (colour, height) out, following the descriptors at +0x350:
+         * target, offset, then source offset, width, height. */
+        int16_t centre_h = (int16_t)be16(land->grd + bo + 0x144);
+        uint32_t desc = bo + 0x350;
         for (;;) {
-            uint32_t target = be32(land->grd + dsc);
-            uint16_t tofs = be16(land->grd + dsc + 4);
-            dsc += 6;
+            uint32_t target = be32(land->grd + desc);
+            uint16_t tofs = be16(land->grd + desc + 4);
+            desc += 6;
             if (target & 0x80000000u)
                 break;
             uint32_t to = target - GRD_LOAD_ADDR;
             int16_t cur_y = (int16_t)be16(land->grd + to);
-            if (cur_y > y_hi)
-                put_be16(land->grd + to, (uint16_t)y_hi);
+            if (cur_y > centre_h)
+                put_be16(land->grd + to, (uint16_t)centre_h);
             uint32_t dst_v = to + tofs;
-            uint32_t src_v = bo + be16(land->grd + dsc);
-            uint16_t w = be16(land->grd + dsc + 2);
-            uint16_t h = be16(land->grd + dsc + 4);
-            dsc += 6;
+            uint32_t src_v = bo + be16(land->grd + desc);
+            uint16_t w = be16(land->grd + desc + 2);
+            uint16_t h = be16(land->grd + desc + 4);
+            desc += 6;
             for (uint16_t r = 0; r < h; r++) {
                 uint32_t dv = dst_v;
                 uint32_t sv = src_v;
@@ -306,17 +310,19 @@ static void hook_alps(struct terrain_state *st, struct land *land)
     }
 }
 
+/* Write forest_work into the 20 patches described at hook_ptrs[7]: each takes
+ * a y_min/y_max pair, then a block of vertex heights. */
 static void forest_write_patches(struct terrain_state *st, struct land *land)
 {
-    uint32_t dsc = st->hook_ptrs[7] - GRD_LOAD_ADDR;
+    uint32_t desc = st->hook_ptrs[7] - GRD_LOAD_ADDR;
     const uint32_t *w = st->forest_work;
     for (int i = 0; i < 20; i++) {
-        uint32_t target = be32(land->grd + dsc);
-        uint16_t tofs = be16(land->grd + dsc + 4);
-        uint16_t stride = be16(land->grd + dsc + 6);
-        uint16_t cols = be16(land->grd + dsc + 8);
-        uint16_t rows = be16(land->grd + dsc + 10);
-        dsc += 12;
+        uint32_t target = be32(land->grd + desc);
+        uint16_t tofs = be16(land->grd + desc + 4);
+        uint16_t stride = be16(land->grd + desc + 6);
+        uint16_t cols = be16(land->grd + desc + 8);
+        uint16_t rows = be16(land->grd + desc + 10);
+        desc += 12;
         uint32_t to = target - GRD_LOAD_ADDR;
         put_be16(land->grd + to, (uint16_t)(w[0] >> 16));
         put_be16(land->grd + to + 2, (uint16_t)(w[1] >> 16));
@@ -332,6 +338,9 @@ static void forest_write_patches(struct terrain_state *st, struct land *land)
     }
 }
 
+/* Forest: once the player passes z = 0x580, part of the ground rises over a
+ * few hundred frames. The table at extra+36 points to the start heights, the
+ * per-frame deltas and the final heights. */
 static void hook_forest(struct terrain_state *st, struct land *land,
                         const struct terrain_cam *cam)
 {
@@ -341,17 +350,15 @@ static void hook_forest(struct terrain_state *st, struct land *land,
 
     if (!st->hook_inited) {
         st->hook_inited = true;
-        uint32_t eo = extra - GRD_LOAD_ADDR;
+        uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 8; i++)
-            st->hook_ptrs[i] = be32(land->grd + eo + i * 4);
-        /* D_060DB30C = hook_ptrs[8]..[9] in asm; read pointer at eo+32 (table of 3 states) */
+            st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
         st->forest_state = -1;
         st->forest_reset = 0;
     }
 
-    uint32_t eo = extra - GRD_LOAD_ADDR;
-    uint32_t tbl_addr = be32(land->grd + eo + 36);
-    uint32_t tbl_off = tbl_addr - GRD_LOAD_ADDR;
+    uint32_t extra_off = extra - GRD_LOAD_ADDR;
+    uint32_t tbl_off = be32(land->grd + extra_off + 36) - GRD_LOAD_ADDR;
 
     if (st->forest_reset == 0) {
         st->forest_reset = -1;
@@ -424,27 +431,30 @@ static void hook_forest(struct terrain_state *st, struct land *land,
     forest_write_patches(st, land);
 }
 
-/* ---------- Rubber bounce deformation (func_0600FE10..func_0601017C) ---------- */
+/* Rubber: a bounce presses a dent into the ground (func_0600FE10..func_0601017C).
+ * The 11x11 vertices around it are gathered into a scratch grid (8-byte cells,
+ * 88-byte rows), deformed, relit and written back. The x/z tables at hook_ptrs[1..4]
+ * say which part of each patch maps to which part of the grid. */
 
+/* func_0600FF90: the 2x2 or 3x3 patches under the dent; -1 where off the map. */
 static void rubber_collect_patches(struct terrain_state *st, const struct land *land,
-                                   int32_t cx, int32_t cz, unsigned grid_idx)
+                                   int32_t x, int32_t z, unsigned grid_idx)
 {
-    /* func_0600FF90: collect 2x2 or 3x3 patches around (cx-112, cz-112). */
     const struct land_grid *grid = &land->grid[grid_idx];
-    int32_t x0 = cx - 112;
-    int32_t z0 = cz - 112;
+    int32_t x0 = x - 112;
+    int32_t z0 = z - 112;
     int32_t rx = x0 - 32;
     int32_t rz = z0 - 32;
-    int nx = ((rx & 224) == 224) ? 3 : 2;
-    int nz = ((rz & 224) == 224) ? 3 : 2;
-    int32_t pc0 = (int16_t)((uint32_t)rx >> 8);
-    int32_t pr0 = (int16_t)((uint32_t)rz >> 8);
+    int ncols = ((rx & 224) == 224) ? 3 : 2;
+    int nrows = ((rz & 224) == 224) ? 3 : 2;
+    int32_t col0 = (int16_t)((uint32_t)rx >> 8);
+    int32_t row0 = (int16_t)((uint32_t)rz >> 8);
 
     unsigned n = 0;
-    for (int dz = 0; dz < nz; dz++) {
-        int32_t pr = pr0 + dz;
-        for (int dx = 0; dx < nx; dx++) {
-            int32_t pc = pc0 + dx;
+    for (int dz = 0; dz < nrows; dz++) {
+        int32_t pr = row0 + dz;
+        for (int dx = 0; dx < ncols; dx++) {
+            int32_t pc = col0 + dx;
             uint32_t ptr = 0xFFFFFFFFu;
             if ((uint32_t)pc < grid->cols && (uint32_t)pr < grid->rows) {
                 ptr = be32(grid->cells + ((unsigned)pr * grid->cols + (unsigned)pc) * 4);
@@ -455,54 +465,54 @@ static void rubber_collect_patches(struct terrain_state *st, const struct land *
     st->rubber_patch_ptrs[n] = 0;
 }
 
-static void rubber_apply_step(struct terrain_state *st, struct land *land,
-                              int32_t cx, int32_t cz, int16_t amp)
+static void rubber_press(struct terrain_state *st, struct land *land,
+                         int32_t x, int32_t z, int16_t amp)
 {
     unsigned grid_idx = st->rubber_flag ? 1u : 0u;
-    rubber_collect_patches(st, land, cx, cz, grid_idx);
+    rubber_collect_patches(st, land, x, z, grid_idx);
 
-    /* Save each patch's original y_min/y_max (+4). */
+    /* Save each patch's y_min/y_max. */
     for (unsigned i = 0; st->rubber_patch_ptrs[i] != 0; i++) {
         uint32_t p = st->rubber_patch_ptrs[i];
         if ((int32_t)p > 0)
             st->rubber_patch_ym[i] = be32(land->grd + (p - GRD_LOAD_ADDR) + 4);
     }
 
-    /* func_0600FFFA: copy 11x11 vertices into scratch (121 * 8 bytes). */
+    /* func_0600FFFA: gather. */
     uint8_t scratch[121 * 8];
     for (int i = 0; i < 121; i++) {
         put_be32(scratch + i * 8, 0xFFFF0000u);
         put_be32(scratch + i * 8 + 4, 0xFFFF0000u);
     }
 
-    int32_t x_adj = cx - 112;
-    int32_t z_adj = cz - 112;
+    int32_t x_adj = x - 112;
+    int32_t z_adj = z - 112;
     uint32_t x_idx = (((uint32_t)(x_adj - 32) & 224u) >> 5) * 10u;
     uint32_t z_idx = (((uint32_t)(z_adj - 32) & 224u) >> 4) * 10u;
-    const uint8_t *xtbl = land->grd + (st->hook_ptrs[1] - GRD_LOAD_ADDR) + x_idx;
-    const uint8_t *ztbl = land->grd + (st->hook_ptrs[2] - GRD_LOAD_ADDR) + z_idx;
+    const uint8_t *get_xtbl = land->grd + (st->hook_ptrs[1] - GRD_LOAD_ADDR) + x_idx;
+    const uint8_t *get_ztbl = land->grd + (st->hook_ptrs[2] - GRD_LOAD_ADDR) + z_idx;
 
     unsigned pi = 0;
-    const uint8_t *zp = ztbl;
+    const uint8_t *zp = get_ztbl;
     for (;;) {
-        const uint8_t *xp = xtbl;
+        const uint8_t *xp = get_xtbl;
         for (;;) {
-            int8_t xo = (int8_t)*xp++;
-            if (xo < 0)
+            int8_t patch_x = (int8_t)*xp++;
+            if (patch_x < 0)
                 break;
             uint32_t p = st->rubber_patch_ptrs[pi++];
             if ((int32_t)p < 0) {
                 xp += 2;
                 continue;
             }
-            int8_t xso = (int8_t)*xp++;
+            int8_t grid_x = (int8_t)*xp++;
             int8_t w = (int8_t)*xp++;
-            int16_t zo = (int16_t)be16(zp);
-            int16_t zso = (int16_t)be16(zp + 2);
+            int16_t patch_z = (int16_t)be16(zp);
+            int16_t grid_z = (int16_t)be16(zp + 2);
             int16_t h = (int16_t)be16(zp + 4);
 
-            uint8_t *src = land->grd + (p - GRD_LOAD_ADDR) + xo + zo;
-            uint8_t *dst = scratch + xso + zso;
+            uint8_t *src = land->grd + (p - GRD_LOAD_ADDR) + patch_x + patch_z;
+            uint8_t *dst = scratch + grid_x + grid_z;
             for (int r = 0; r < h; r++) {
                 uint8_t *sr = src;
                 uint8_t *dr = dst;
@@ -522,16 +532,18 @@ static void rubber_apply_step(struct terrain_state *st, struct land *land,
             break;
     }
 
-    /* Snapshot pristine 11x11 (col, h) pairs into rubber_snap (D_060DB378). */
+    /* Keep the undeformed grid for restoring later. */
     for (int i = 0; i < 121; i++) {
         uint16_t col = be16(scratch + i * 8);
         uint16_t ht = be16(scratch + i * 8 + 4);
         st->rubber_snap[i] = ((uint32_t)col << 16) | ht;
     }
 
-    /* func_06010096: apply 7x7 raised-cosine bell deformation and re-light 9x9. */
+    /* func_06010096: press a 7x7 raised-cosine dent and relight. The cosine
+     * advances 1/7 turn (0x2492) per vertex, 0x125 per world unit. Cell (r, c)
+     * height is at scratch + r * 88 + c * 8 + 4. */
     int32_t half_amp = (int32_t)amp >> 1;
-    uint8_t *bell_ptr = scratch + 0x64; /* 0xC00000D8 - 0xC0000074 = 100 */
+    uint8_t *bell_ptr = scratch + 1 * 88 + 1 * 8 + 4;
     uint16_t z_phase = 0;
     if ((z_adj & 31) != 0) {
         z_phase = (uint16_t)((32 - (z_adj & 31)) * 0x0125);
@@ -544,19 +556,19 @@ static void rubber_apply_step(struct terrain_state *st, struct land *land,
     }
 
     for (int r = 0; r < 7; r++) {
-        int32_t cz_val = (int32_t)sh2_cos(z_phase) << 2;
+        int32_t cos_z = (int32_t)sh2_cos(z_phase) << 2;
         z_phase = (uint16_t)(z_phase + 0x2492u);
-        int32_t row_amp = (int16_t)((uint32_t)(half_amp * cz_val) >> 16);
+        int32_t row_amp = (int16_t)((uint32_t)(half_amp * cos_z) >> 16);
         row_amp = (half_amp - row_amp) >> 1;
 
         uint8_t *bp = bell_ptr;
         uint16_t x_phase = x_phase0;
         for (int c = 0; c < 7; c++) {
-            int32_t cx_val = (int32_t)sh2_cos(x_phase);
+            int32_t cos_x = (int32_t)sh2_cos(x_phase);
             x_phase = (uint16_t)(x_phase + 0x2492u);
             int16_t cur_h = (int16_t)be16(bp);
             if (cur_h >= 0) {
-                int32_t d = (int16_t)((uint32_t)(row_amp * (cx_val << 2)) >> 16);
+                int32_t d = (int16_t)((uint32_t)(row_amp * (cos_x << 2)) >> 16);
                 put_be16(bp, (uint16_t)(cur_h + (row_amp - d)));
             }
             bp += 8;
@@ -564,52 +576,52 @@ static void rubber_apply_step(struct terrain_state *st, struct land *land,
         bell_ptr += 88;
     }
 
-    /* Update y_min / y_max of affected patches from center height (scratch + 0x1E4). */
-    int16_t center_h = (int16_t)be16(scratch + (0x258 - 0x74));
-    if (center_h >= 0) {
+    /* Widen each patch's y range to take in the new centre height. */
+    int16_t centre_h = (int16_t)be16(scratch + 5 * 88 + 5 * 8 + 4);
+    if (centre_h >= 0) {
         for (unsigned i = 0; st->rubber_patch_ptrs[i] != 0; i++) {
             uint32_t p = st->rubber_patch_ptrs[i];
             if ((int32_t)p < 0)
                 continue;
             uint8_t *ym = land->grd + (p - GRD_LOAD_ADDR) + 4;
             int16_t cur_min = (int16_t)be16(ym);
-            if (center_h <= cur_min) {
-                put_be16(ym, (uint16_t)center_h);
+            if (centre_h <= cur_min) {
+                put_be16(ym, (uint16_t)centre_h);
             } else {
                 int16_t cur_max = (int16_t)be16(ym + 2);
-                if (center_h >= cur_max)
-                    put_be16(ym + 2, (uint16_t)center_h);
+                if (centre_h >= cur_max)
+                    put_be16(ym + 2, (uint16_t)centre_h);
             }
         }
     }
 
-    terrain_relight_grid(scratch, 88, 9, 9, land->grd,
-                         st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], st->rubber_flag);
+    relight_grid(scratch, 88, 9, 9, land->grd,
+                 st->hook_ptrs[0], st->hook_ptrs[5], st->hook_ptrs[6], st->rubber_flag);
 
-    /* func_0601017C: write deformed 11x11 (col, h) back into affected patches. */
-    const uint8_t *wxtbl = land->grd + (st->hook_ptrs[3] - GRD_LOAD_ADDR) + x_idx;
-    const uint8_t *wztbl = land->grd + (st->hook_ptrs[4] - GRD_LOAD_ADDR) + z_idx;
+    /* func_0601017C: write back. */
+    const uint8_t *put_xtbl = land->grd + (st->hook_ptrs[3] - GRD_LOAD_ADDR) + x_idx;
+    const uint8_t *put_ztbl = land->grd + (st->hook_ptrs[4] - GRD_LOAD_ADDR) + z_idx;
     pi = 0;
-    zp = wztbl;
+    zp = put_ztbl;
     for (;;) {
-        const uint8_t *xp = wxtbl;
+        const uint8_t *xp = put_xtbl;
         for (;;) {
-            int8_t xo = (int8_t)*xp++;
-            if (xo < 0)
+            int8_t patch_x = (int8_t)*xp++;
+            if (patch_x < 0)
                 break;
             uint32_t p = st->rubber_patch_ptrs[pi++];
             if ((int32_t)p < 0) {
                 xp += 2;
                 continue;
             }
-            int8_t xso = (int8_t)*xp++;
+            int8_t grid_x = (int8_t)*xp++;
             int8_t w = (int8_t)*xp++;
-            int16_t zo = (int16_t)be16(zp);
-            int16_t zso = (int16_t)be16(zp + 2);
+            int16_t patch_z = (int16_t)be16(zp);
+            int16_t grid_z = (int16_t)be16(zp + 2);
             int16_t h = (int16_t)be16(zp + 4);
 
-            uint8_t *dst = land->grd + (p - GRD_LOAD_ADDR) + xo + zo;
-            const uint8_t *src = scratch + xso + zso;
+            uint8_t *dst = land->grd + (p - GRD_LOAD_ADDR) + patch_x + patch_z;
+            const uint8_t *src = scratch + grid_x + grid_z;
             for (int r = 0; r < h; r++) {
                 uint8_t *dr = dst;
                 const uint8_t *sr = src;
@@ -639,59 +651,59 @@ static void hook_rubber(struct terrain_state *st, struct land *land,
 
     if (!st->hook_inited) {
         st->hook_inited = true;
-        uint32_t eo = extra - GRD_LOAD_ADDR;
+        uint32_t extra_off = extra - GRD_LOAD_ADDR;
         for (int i = 0; i < 7; i++)
-            st->hook_ptrs[i] = be32(land->grd + eo + i * 4);
+            st->hook_ptrs[i] = be32(land->grd + extra_off + i * 4);
         st->rubber_prev_x = 0;
         st->rubber_prev_amp = 0;
         st->rubber_prev_z = 0;
         st->rubber_flag = 0;
-        rubber_apply_step(st, land, 0, 0, 0);
+        rubber_press(st, land, 0, 0, 0);
         return;
     }
 
     st->rubber_flag = cam->rubber_grid;
-    int16_t cx = cam->rubber_x;
-    int16_t ca = cam->rubber_amp;
-    int16_t cz = cam->rubber_z;
-    if (cx == st->rubber_prev_x && ca == st->rubber_prev_amp && cz == st->rubber_prev_z)
+    int16_t x = cam->rubber_x;
+    int16_t amp = cam->rubber_amp;
+    int16_t z = cam->rubber_z;
+    if (x == st->rubber_prev_x && amp == st->rubber_prev_amp && z == st->rubber_prev_z)
         return;
 
     int32_t old_x = st->rubber_prev_x;
     int32_t old_z = st->rubber_prev_z;
-    st->rubber_prev_x = cx;
-    st->rubber_prev_amp = ca;
-    st->rubber_prev_z = cz;
+    st->rubber_prev_x = x;
+    st->rubber_prev_amp = amp;
+    st->rubber_prev_z = z;
 
-    /* Restore previous 11x11 snapshot back into old patches (func_0600FE78). */
+    /* func_0600FE78: undo the previous dent. */
     int32_t ox_adj = old_x - 112;
     int32_t oz_adj = old_z - 112;
     uint32_t x_idx = (((uint32_t)(ox_adj - 32) & 224u) >> 5) * 10u;
     uint32_t z_idx = (((uint32_t)(oz_adj - 32) & 224u) >> 4) * 10u;
-    const uint8_t *wxtbl = land->grd + (st->hook_ptrs[3] - GRD_LOAD_ADDR) + x_idx;
-    const uint8_t *wztbl = land->grd + (st->hook_ptrs[4] - GRD_LOAD_ADDR) + z_idx;
+    const uint8_t *put_xtbl = land->grd + (st->hook_ptrs[3] - GRD_LOAD_ADDR) + x_idx;
+    const uint8_t *put_ztbl = land->grd + (st->hook_ptrs[4] - GRD_LOAD_ADDR) + z_idx;
 
     unsigned pi = 0;
-    const uint8_t *zp = wztbl;
+    const uint8_t *zp = put_ztbl;
     for (;;) {
-        const uint8_t *xp = wxtbl;
+        const uint8_t *xp = put_xtbl;
         for (;;) {
-            int8_t xo = (int8_t)*xp++;
-            if (xo < 0)
+            int8_t patch_x = (int8_t)*xp++;
+            if (patch_x < 0)
                 break;
             uint32_t p = st->rubber_patch_ptrs[pi++];
             if ((int32_t)p < 0) {
                 xp += 2;
                 continue;
             }
-            int8_t xso = (int8_t)*xp++;
+            int8_t grid_x = (int8_t)*xp++;
             int8_t w = (int8_t)*xp++;
-            int16_t zo = (int16_t)be16(zp);
-            int16_t zso = (int16_t)be16(zp + 2);
+            int16_t patch_z = (int16_t)be16(zp);
+            int16_t grid_z = (int16_t)be16(zp + 2);
             int16_t h = (int16_t)be16(zp + 4);
 
-            uint8_t *dst = land->grd + (p - GRD_LOAD_ADDR) + xo + zo;
-            const uint32_t *src = st->rubber_snap + ((unsigned)(uint8_t)xso >> 3) + ((unsigned)(uint16_t)zso >> 3);
+            uint8_t *dst = land->grd + (p - GRD_LOAD_ADDR) + patch_x + patch_z;
+            const uint32_t *src = st->rubber_snap + ((unsigned)(uint8_t)grid_x >> 3) + ((unsigned)(uint16_t)grid_z >> 3);
             for (int r = 0; r < h; r++) {
                 uint8_t *dr = dst;
                 const uint32_t *sr = src;
@@ -715,16 +727,15 @@ static void hook_rubber(struct terrain_state *st, struct land *land,
             put_be32(land->grd + (p - GRD_LOAD_ADDR) + 4, st->rubber_patch_ym[i]);
     }
 
-    rubber_apply_step(st, land, cx, cz, ca);
+    rubber_press(st, land, x, z, amp);
 }
-
-/* ---------- Core terrain renderer (func_0600F2F0) ---------- */
 
 struct zsort_bucket {
     int16_t head; /* index into out->cmds, or -1 if empty */
     int16_t tail;
 };
 
+/* func_0600F2F0: draw one patch grid. */
 static void render_grid(struct terrain_state *st, struct land *land,
                         const struct terrain_cam *cam,
                         unsigned grid_idx, int16_t winding_flag,
@@ -738,7 +749,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
     if (grid->cols == 0 || grid->rows == 0)
         return;
 
-    /* Yaw rotation step per patch: 256.0 * (sin_yaw, cos_yaw) in 16.16 (512.0 for Reala). */
+    /* sin/cos of yaw, 16.16 */
     int32_t sin_y = (int32_t)(int16_t)((uint32_t)cam->sin_yaw >> 16) << 2;
     int32_t cos_y = (int32_t)(int16_t)((uint32_t)cam->cos_yaw >> 16) << 2;
     int32_t half_patch = 128 << 16;
@@ -747,33 +758,34 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
     int32_t dx0 = -cam->x + half_patch;
     int32_t dz0 = -cam->z + half_patch;
-    int32_t rx = fx_mul16(cos_y, dx0) - fx_mul16(sin_y, dz0);
-    int32_t rz = fx_mul16(cos_y, dz0) + fx_mul16(sin_y, dx0);
+    int32_t rx = fx_mul(cos_y, dx0) - fx_mul(sin_y, dz0);
+    int32_t rz = fx_mul(cos_y, dz0) + fx_mul(sin_y, dx0);
 
-    int32_t step_z = sin_y << 8;  /* r4 */
-    int32_t step_x = cos_y << 8;  /* r5 */
+    /* One patch (256 units, 512 on Reala) along the rotated grid. */
+    int32_t step_z = sin_y << 8;
+    int32_t step_x = cos_y << 8;
     if (st->reala_scale != 0) {
         step_z <<= 1;
         step_x <<= 1;
     }
 
-    int32_t h6 = step_z >> 1;
-    int32_t h7 = step_x >> 1;
-    int32_t half_off_x = h7 - h6; /* r7 */
-    int32_t half_off_z = h6 + h7; /* r6 */
+    int32_t half_step_z = step_z >> 1;
+    int32_t half_step_x = step_x >> 1;
+    int32_t half_off_x = half_step_x - half_step_z;
+    int32_t half_off_z = half_step_z + half_step_x;
 
-    int32_t abs_r4 = step_z >= 0 ? step_z : -step_z;
-    int32_t abs_r5 = step_x >= 0 ? step_x : -step_x;
-    uint32_t margin = (uint32_t)(abs_r4 + abs_r5) >> 1;
+    int32_t abs_step_z = step_z >= 0 ? step_z : -step_z;
+    int32_t abs_step_x = step_x >= 0 ? step_x : -step_x;
+    uint32_t margin = (uint32_t)(abs_step_z + abs_step_x) >> 1;
 
     int32_t x_lim = st->x_half + (int32_t)margin;
-    int32_t focal_cos = dmuls_hi(((int32_t)cam->focal << 18), cam->cos_pitch);
+    int32_t focal_cos = mul_hi(((int32_t)cam->focal << 18), cam->cos_pitch);
     int32_t z_max_base = z_far + focal_cos;
     int32_t z_max = z_max_base + (int32_t)margin;
     int32_t z_min_base = focal_cos - st->z_near;
     int32_t z_min = z_min_base - (int32_t)margin;
 
-    /* Pass 1: coarse 2D patch grid cull into vis[] (D_060DAD1C). */
+    /* Pass 1: cull patches by their centre, in 2D. */
     struct vis_patch vis[MAX_VIS_PATCHES];
     unsigned n_vis = 0;
 
@@ -801,7 +813,6 @@ static void render_grid(struct terrain_state *st, struct land *land,
         row_z += step_x;
     }
 
-    /* Per-stage hook (called between Pass 1 and Pass 2). */
     if (st->stage == 0 && winding_flag == 0) {
         hook_alps(st, land);
     } else if (st->stage == 2) {
@@ -812,7 +823,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
         hook_rubber(st, land, cam);
     }
 
-    /* Pass 2: 8-corner 3D AABB frustum cull for each visible patch. */
+    /* Pass 2: cull patches whose projected bounding box is off screen. */
     int32_t sin_p = cam->sin_pitch;
     int32_t cos_p = cam->cos_pitch;
     int32_t cam_y4 = cam->y << 2;
@@ -827,8 +838,8 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
         int32_t bx = vis[i].x;
         int32_t bz = vis[i].z;
-        int32_t cx_c[4] = { bx, bx + step_x, bx + step_x - step_z, bx - step_z };
-        int32_t cz_c[4] = { bz, bz + step_z, bz + step_z + step_x, bz + step_x };
+        int32_t corner_x[4] = { bx, bx + step_x, bx + step_x - step_z, bx - step_z };
+        int32_t corner_z[4] = { bz, bz + step_z, bz + step_z + step_x, bz + step_x };
 
         int32_t min_x = INT32_MAX, max_x = INT32_MIN;
         int32_t min_y = INT32_MAX, max_y = INT32_MIN;
@@ -836,19 +847,19 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
         for (int corner = 0; corner < 8; corner++) {
             int ci = corner & 3;
-            int32_t px = cx_c[ci];
+            int32_t px = corner_x[ci];
             int32_t py = corner < 4 ? y_hi : y_lo;
-            int32_t pz4 = cz_c[ci] << 2;
+            int32_t pz4 = corner_z[ci] << 2;
 
-            int32_t yr = dmuls_hi(cos_p, py) - dmuls_hi(sin_p, pz4);
-            int32_t zr = dmuls_hi(cos_p, pz4) + dmuls_hi(sin_p, py);
+            int32_t yr = mul_hi(cos_p, py) - mul_hi(sin_p, pz4);
+            int32_t zr = mul_hi(cos_p, pz4) + mul_hi(sin_p, py);
             if (zr <= 0x00100000)
-                zr = 0x01000000;
+                zr = 0x01000000; /* behind the camera: pushed out, not culled */
 
-            int32_t inv_z = divu_64_32((int64_t)(int32_t)cam->focal << 32, zr);
-            int32_t sx = dmuls_hi(inv_z, px);
-            int32_t inv_z_y = inv_z - (inv_z >> 3);
-            int32_t sy = dmuls_hi(inv_z_y, yr);
+            int32_t inv_z = div_sat((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t sx = mul_hi(inv_z, px);
+            int32_t inv_z_y = inv_z - (inv_z >> 3); /* 7/8 vertical scale for the pixel aspect */
+            int32_t sy = mul_hi(inv_z_y, yr);
 
             if (sx <= min_x) min_x = sx;
             if (sx >= max_x) max_x = sx;
@@ -862,15 +873,15 @@ static void render_grid(struct terrain_state *st, struct land *land,
         }
     }
 
-    /* Per-quad step = per-patch step / 8; expand clip box by margin / 4. */
-    int32_t qstep_z = step_z >> 3; /* r6 */
-    int32_t qstep_x = step_x >> 3; /* r5 */
+    /* A quad is 1/8 of a patch. */
+    int32_t qstep_z = step_z >> 3;
+    int32_t qstep_x = step_x >> 3;
     int32_t qmargin = (int32_t)(margin >> 2);
     int32_t vx_lim = st->x_half + qmargin;
     int32_t vz_max = z_max_base + qmargin;
     int32_t vz_min = z_min_base - qmargin;
 
-    /* Pass 3 & 4: transform 9x9 vertices and emit surviving 8x8 quads. */
+    /* Passes 3 and 4: project each patch's 9x9 vertices, then emit its 8x8 quads. */
     struct xform_vert verts[81];
     for (unsigned i = 0; i < n_vis; i++) {
         if ((int32_t)vis[i].ptr <= 0)
@@ -907,16 +918,16 @@ static void render_grid(struct terrain_state *st, struct land *land,
             if (v->raw == 0xFFFFFFFFu)
                 continue;
             int32_t z4 = v->z << 2;
-            int32_t zr = dmuls_hi(cos_p, z4) + dmuls_hi(sin_p, v->y);
+            int32_t zr = mul_hi(cos_p, z4) + mul_hi(sin_p, v->y);
             if ((uint32_t)zr > 0x0FEF0000u || zr <= 0x00100000) {
                 v->raw = 0xFFFFFFFFu;
                 continue;
             }
-            int32_t yr = dmuls_hi(cos_p, v->y) - dmuls_hi(sin_p, z4);
-            int32_t inv_z = divu_64_32((int64_t)(int32_t)cam->focal << 32, zr);
-            int32_t sx = dmuls_hi(inv_z, v->x);
+            int32_t yr = mul_hi(cos_p, v->y) - mul_hi(sin_p, z4);
+            int32_t inv_z = div_sat((int64_t)(int32_t)cam->focal << 32, zr);
+            int32_t sx = mul_hi(inv_z, v->x);
             int32_t inv_z_y = inv_z - (inv_z >> 3);
-            int32_t sy = dmuls_hi(inv_z_y, yr);
+            int32_t sy = mul_hi(inv_z_y, yr);
             v->x = sx;
             v->y = sy;
             v->z = zr;
@@ -926,7 +937,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
         if ((surviving >> 2) == 0)
             continue;
 
-        const uint8_t *qptr = patch + 0x14C;
+        const uint8_t *qptr = patch + 8 + 81 * 4;
         for (int qr = 0; qr < 8; qr++) {
             for (int qc = 0; qc < 8; qc++, qptr += 4) {
                 const struct xform_vert *v0 = &verts[(qr + 1) * 9 + qc];
@@ -936,11 +947,12 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
                 if ((v0->raw | v1->raw | v2->raw | v3->raw) == 0xFFFFFFFFu)
                     continue;
-                uint16_t qw0 = be16(qptr);
-                if (qw0 == 0xFFFFu)
+                /* bits 0-10 tile, 12-13 flip, 14 flat shading, 15 rotate 90 */
+                uint16_t quad = be16(qptr);
+                if (quad == 0xFFFFu)
                     continue;
 
-                /* Screen-space X/Y clip against [-176..+176] x [-112..+112]. */
+                /* Screen is 352x224, centred on 0. */
                 int32_t x0 = v0->x, x1 = v1->x, x2 = v2->x, x3 = v3->x;
                 if (x0 >= 176 && x1 >= 176 && x2 >= 176 && x3 >= 176) continue;
                 if (x0 < -176 && x1 < -176 && x2 < -176 && x3 < -176) continue;
@@ -954,7 +966,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
                 int16_t sx2 = (int16_t)(x2 + 176), sy2 = (int16_t)(y2 + 112);
                 int16_t sx3 = (int16_t)(x3 + 176), sy3 = (int16_t)(y3 + 112);
 
-                /* 2D signed-area backface cull (both triangles; reversed for grid1). */
+                /* Backface cull on both triangles; grid 1 winds the other way. */
                 bool front;
                 if (winding_flag == 0) {
                     int32_t c1 = (int32_t)(int16_t)(sx1 - sx0) * (int32_t)(int16_t)(sy2 - sy1)
@@ -972,7 +984,6 @@ static void render_grid(struct terrain_state *st, struct land *land,
                 if (!front)
                     continue;
 
-                /* Per-frame VDP1 list-1 command cap (GBR_VDP1_LEFT1). */
                 int16_t left = (int16_t)(*vdp1_left1 - 1);
                 if (left <= 0)
                     continue;
@@ -983,14 +994,16 @@ static void render_grid(struct terrain_state *st, struct land *land,
                 if (v2->z > z_max_q) z_max_q = v2->z;
                 if (v3->z > z_max_q) z_max_q = v3->z;
 
-                uint16_t tile_id = qw0 & 0x07FFu;
-                const uint8_t *te = land->grd + 0x0C + (size_t)tile_id * 4;
-                uint16_t colr = be16(te);
-                uint16_t srca = be16(te + 2);
+                /* Tile ids are 1-based; the tile table starts at 0x10. */
+                uint16_t tile_id = quad & 0x07FFu;
+                const uint8_t *tile = land->grd + 0x0C + (size_t)tile_id * 4;
+                uint16_t colr = be16(tile);
+                uint16_t srca = be16(tile + 2);
 
+                /* Fog picks one of 8 CLUTs, 32 bytes (4 colr units) apart. */
                 int32_t z_fog = z_max_q - ((int32_t)cam->focal << 16);
                 if (z_fog > 0) {
-                    uint32_t f = dmulu_hi((uint32_t)(int32_t)fog_scale, (uint32_t)z_fog);
+                    uint32_t f = mulu_hi((uint32_t)(int32_t)fog_scale, (uint32_t)z_fog);
                     if (f > 28u) f = 28u;
                     f &= 28u;
                     colr = (uint16_t)(colr + f);
@@ -998,7 +1011,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
                 unsigned cmd_idx = out->count++;
                 struct terrain_cmd *cmd = &out->cmds[cmd_idx];
-                cmd->ctrl = (uint16_t)(0x1002u | ((qw0 >> 8) & 0x30u));
+                cmd->ctrl = (uint16_t)(0x1002u | ((quad >> 8) & 0x30u));
                 cmd->link = 0;
                 cmd->pmod = st->cmdpmod;
                 cmd->colr = colr;
@@ -1006,12 +1019,12 @@ static void render_grid(struct terrain_state *st, struct land *land,
                 cmd->size = st->cmdsize;
 
                 uint16_t flat_g = be16(qptr + 2);
-                if (qw0 & 0x8000u) {
+                if (quad & 0x8000u) {
                     cmd->xa = sx1; cmd->ya = sy1;
                     cmd->xb = sx2; cmd->yb = sy2;
                     cmd->xc = sx3; cmd->yc = sy3;
                     cmd->xd = sx0; cmd->yd = sy0;
-                    if (qw0 & 0x4000u) {
+                    if (quad & 0x4000u) {
                         cmd->gouraud[0] = cmd->gouraud[1] = cmd->gouraud[2] = cmd->gouraud[3] = flat_g;
                     } else {
                         cmd->gouraud[0] = (uint16_t)(v1->raw >> 16);
@@ -1024,7 +1037,7 @@ static void render_grid(struct terrain_state *st, struct land *land,
                     cmd->xb = sx1; cmd->yb = sy1;
                     cmd->xc = sx2; cmd->yc = sy2;
                     cmd->xd = sx3; cmd->yd = sy3;
-                    if (qw0 & 0x4000u) {
+                    if (quad & 0x4000u) {
                         cmd->gouraud[0] = cmd->gouraud[1] = cmd->gouraud[2] = cmd->gouraud[3] = flat_g;
                     } else {
                         cmd->gouraud[0] = (uint16_t)(v0->raw >> 16);
@@ -1036,13 +1049,13 @@ static void render_grid(struct terrain_state *st, struct land *land,
 
                 cmd->grda = (uint16_t)((VDP1_GRDA_BASE + cmd_idx * 8u) >> 3);
 
-                uint32_t b_idx = ((((uint32_t)z_max_q >> 16) + 16u) & ~7u) >> 3;
-                if (b_idx >= TERRAIN_ZSORT_BUCKETS)
-                    b_idx = TERRAIN_ZSORT_BUCKETS - 1;
-                cmd->z_bucket = (uint16_t)b_idx;
+                uint32_t bucket = ((((uint32_t)z_max_q >> 16) + 16u) & ~7u) >> 3;
+                if (bucket >= TERRAIN_ZSORT_BUCKETS)
+                    bucket = TERRAIN_ZSORT_BUCKETS - 1;
+                cmd->z_bucket = (uint16_t)bucket;
 
-                /* Insert at head of bucket (LIFO within bucket, matching 0600F958..0600F98A). */
-                struct zsort_bucket *bk = &buckets[b_idx];
+                /* Newest first within a bucket. */
+                struct zsort_bucket *bk = &buckets[bucket];
                 if (bk->head >= 0) {
                     uint32_t old_addr = st->list1_base + (uint32_t)bk->head * 32u;
                     cmd->link = (uint16_t)((old_addr - st->list0_base) >> 3);
@@ -1090,10 +1103,10 @@ void terrain_render(struct terrain_state *st, struct land *land,
         buckets[i].tail = -1;
     }
 
-    /* Fog scale computation (func_0600F212 at 0600F23C..0600F274). */
+    /* Scaled so fog would reach 32 at the far clip; it is capped at 28. */
     int32_t z_far = cam->far_clip - ((int32_t)cam->focal << 16);
     int32_t fog_div = (int32_t)((uint32_t)z_far >> 19);
-    int16_t fog_scale = (int16_t)divu_64_32(0x00040000, fog_div);
+    int16_t fog_scale = (int16_t)div_sat(0x00040000, fog_div);
 
     uint16_t left1 = st->vdp1_left1;
     int16_t grid1_winding = -1;
@@ -1106,7 +1119,7 @@ void terrain_render(struct terrain_state *st, struct land *land,
     out->vdp1_left1_end = left1;
     out->gouraud_bytes = out->count * 8u;
 
-    /* Finalize Z-sort links (vdp1_cmdlist_end: walk buckets 511 down to 0, chaining head->tail). */
+    /* vdp1_cmdlist_end: chain the buckets, far to near. */
     unsigned order_n = 0;
     int prev_tail = -1;
     for (int b = TERRAIN_ZSORT_BUCKETS - 1; b >= 0; b--) {
@@ -1116,7 +1129,6 @@ void terrain_render(struct terrain_state *st, struct land *land,
             uint32_t head_addr = st->list1_base + (uint32_t)buckets[b].head * 32u;
             out->cmds[prev_tail].link = (uint16_t)((head_addr - st->list0_base) >> 3);
         }
-        /* Walk this bucket's internal chain to record final linked_order. */
         int cur = buckets[b].head;
         for (;;) {
             out->linked_order[order_n++] = (uint16_t)cur;

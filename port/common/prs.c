@@ -6,8 +6,8 @@ typedef struct {
     const uint8_t *src;
     size_t len;
     size_t pos;
-    uint8_t cmd;
-    uint8_t left;
+    uint8_t flags;      /* current flag byte, consumed LSB first */
+    uint8_t flags_left;
 } prs_reader_t;
 
 static inline bool read_byte(prs_reader_t *r, uint8_t *out)
@@ -21,15 +21,15 @@ static inline bool read_byte(prs_reader_t *r, uint8_t *out)
 
 static inline bool read_bit(prs_reader_t *r, unsigned *out)
 {
-    if (r->left == 0) {
-        if (!read_byte(r, &r->cmd)) {
+    if (r->flags_left == 0) {
+        if (!read_byte(r, &r->flags)) {
             return false;
         }
-        r->left = 8;
+        r->flags_left = 8;
     }
-    *out = r->cmd & 1u;
-    r->cmd >>= 1;
-    r->left--;
+    *out = r->flags & 1u;
+    r->flags >>= 1;
+    r->flags_left--;
     return true;
 }
 

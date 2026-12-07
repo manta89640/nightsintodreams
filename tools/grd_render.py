@@ -40,10 +40,10 @@ def load_grd_tiles(grd_path, grd):
         tex_data = open(gtx_path, "rb").read()
         tile_sz = 24
 
-    trans0 = "MAGNE" in upper
+    transparent0 = "MAGNE" in upper
     tile_bytes = (tile_sz * tile_sz) // 2
 
-    # Build 1-based tile cache: tile_id -> (tile_sz, flat list of RGB555/None per pixel)
+    # tile id (1-based) -> row-major pixels, each a 5-bit (r, g, b) or None
     tiles = {}
     for i in range(n_tiles):
         colr, srca = struct.unpack_from(">2H", grd, 0x10 + i * 4)
@@ -54,12 +54,12 @@ def load_grd_tiles(grd_path, grd):
         if 0 <= pal_off and pal_off + 32 <= len(grd):
             pal_words = struct.unpack_from(">16H", grd, pal_off)
             pal = [
-                None if (trans0 and idx == 0) else (w & 0x1F, (w >> 5) & 0x1F, (w >> 10) & 0x1F)
+                None if (transparent0 and idx == 0) else unpack_rgb555(w)
                 for idx, w in enumerate(pal_words)
             ]
         else:
             pal = [
-                None if (trans0 and idx == 0) else ((idx * 31) // 15,) * 3
+                None if (transparent0 and idx == 0) else ((idx * 31) // 15,) * 3
                 for idx in range(16)
             ]
         px = []
@@ -79,10 +79,9 @@ def unpack_rgb555(w):
 
 
 def sample_uv(u, v, tile_sz, rot90, hflip, vflip):
-    # VDP1 Distorted Sprite corners: A=(0,0), B=(W,0), C=(W,H), D=(0,H).
-    # In func_0600F2F0: v0=(qr+1,qc), v1=(qr+1,qc+1), v2=(qr,qc+1), v3=(qr,qc).
-    # When bit 15 (rot90) is 0: A=v0, B=v1, C=v2, D=v3 -> u follows +X (qc), v follows -Z (qr+1 -> qr).
-    # When bit 15 (rot90) is 1: A=v1, B=v2, C=v3, D=v0 -> rotated 90 deg.
+    # The game maps texture corners A, B, C, D to quad vertices v0..v3, or
+    # v1, v2, v3, v0 when rotated (see terrain.c), so u runs along +X and v
+    # along -Z.
     if rot90:
         tu, tv = 1.0 - v, u
     else:
@@ -148,10 +147,9 @@ def render_grd(grd_path, out_path, px_per_quad=6, layer="primary", gouraud=True)
                 qbase = po + 8 + 81 * 4
                 for qr in range(8):
                     for qc in range(8):
-                        qw0, qw1 = struct.unpack_from(">2H", grd, qbase + (qr * 8 + qc) * 4)
-                        if qw0 == 0xFFFF:
+                        quad, flat_col = struct.unpack_from(">2H", grd, qbase + (qr * 8 + qc) * 4)
+                        if quad == 0xFFFF:
                             continue
-                        # Corner indices matching func_0600F2F0: v0=(qr+1,qc), v1=(qr+1,qc+1), v2=(qr,qc+1), v3=(qr,qc)
                         v3 = verts[qr * 9 + qc]
                         v2 = verts[qr * 9 + qc + 1]
                         v0 = verts[(qr + 1) * 9 + qc]
@@ -159,18 +157,18 @@ def render_grd(grd_path, out_path, px_per_quad=6, layer="primary", gouraud=True)
                         if v0 is None or v1 is None or v2 is None or v3 is None:
                             continue
 
-                        tile_id = qw0 & 0x07FF
+                        tile_id = quad & 0x07FF
                         tex = tiles.get(tile_id)
                         if tex is None:
                             continue
 
-                        rot90 = bool(qw0 & 0x8000)
-                        flat_g = bool(qw0 & 0x4000)
-                        vflip = bool(qw0 & 0x2000)
-                        hflip = bool(qw0 & 0x1000)
+                        rot90 = bool(quad & 0x8000)
+                        flat_g = bool(quad & 0x4000)
+                        vflip = bool(quad & 0x2000)
+                        hflip = bool(quad & 0x1000)
 
                         if flat_g:
-                            gc = unpack_rgb555(qw1)
+                            gc = unpack_rgb555(flat_col)
                             g0 = g1 = g2 = g3 = gc
                         else:
                             g0, g1, g2, g3 = v0[1], v1[1], v2[1], v3[1]
@@ -180,8 +178,7 @@ def render_grd(grd_path, out_path, px_per_quad=6, layer="primary", gouraud=True)
                         y0_px = (pr * 8 + qr) * px_per_quad
 
                         for sy_i, sy in enumerate(steps):
-                            # sy=0 is top edge (qr: v3..v2), sy=1 is bottom edge (qr+1: v0..v1)
-                            # Texture V runs from v0/v1 (V=0) to v3/v2 (V=1), so tv_base = 1 - sy.
+                            # sy runs from the v3-v2 edge to the v0-v1 edge; texture v the other way.
                             tv_base = 1.0 - sy
                             py = y0_px + sy_i
                             row_off = py * img_w
@@ -189,7 +186,7 @@ def render_grd(grd_path, out_path, px_per_quad=6, layer="primary", gouraud=True)
                                 px = x0_px + sx_i
                                 idx = row_off + px
 
-                                # Bilinear interpolate real vertex Y for top-down depth test.
+                                # Depth test on the interpolated height.
                                 y_top = y3 + (y2 - y3) * sx
                                 y_bot = y0 + (y1 - y0) * sx
                                 y_val = y_top + (y_bot - y_top) * sy
@@ -204,7 +201,7 @@ def render_grd(grd_path, out_path, px_per_quad=6, layer="primary", gouraud=True)
                                 zbuf[idx] = y_val
                                 r5, g5, b5 = tc
                                 if gouraud:
-                                    # Bilinear interpolate RGB555 Gouraud; Saturn adds (g - 16) clamped to [0, 31].
+                                    # Gouraud adds (g - 16) per channel, clamped to 0..31.
                                     gr = (g3[0] + (g2[0] - g3[0]) * sx) * (1.0 - sy) + (g0[0] + (g1[0] - g0[0]) * sx) * sy
                                     gg = (g3[1] + (g2[1] - g3[1]) * sx) * (1.0 - sy) + (g0[1] + (g1[1] - g0[1]) * sx) * sy
                                     gb = (g3[2] + (g2[2] - g3[2]) * sx) * (1.0 - sy) + (g0[2] + (g1[2] - g0[2]) * sx) * sy

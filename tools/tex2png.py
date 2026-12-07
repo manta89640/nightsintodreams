@@ -102,8 +102,8 @@ def dump_gtx(path, out_dir, opaque=True):
         tbl_end = h0 - 0x00200000
         clut_off = h2 - 0x00200000
         n_tiles = (tbl_end - 0x10) // 4
-        # Stage 10 (GTXMAGNE) clears SPD bit in CMDPMOD (0x108C), making index 0 transparent.
-        trans0 = (not opaque) or ("MAGNE" in upper)
+        # Magnet's terrain is drawn without SPD (CMDPMOD 0x108C), so index 0 is transparent.
+        transparent0 = (not opaque) or ("MAGNE" in upper)
         for i in range(n_tiles):
             colr, srca = struct.unpack_from(">2H", grd, 0x10 + i * 4)
             tex_off = (srca * 8) - GTX_VRAM_BASE
@@ -112,9 +112,9 @@ def dump_gtx(path, out_dir, opaque=True):
             if tex_off < 0 or tex_off + tile_bytes > len(tex_data):
                 continue
             if 0 <= pal_off and pal_off + 32 <= len(grd):
-                pal = decode_clut16(grd, pal_off, transparent_zero=trans0)
+                pal = decode_clut16(grd, pal_off, transparent_zero=transparent0)
             else:
-                pal = grayscale_pal16(transparent_zero=trans0)
+                pal = grayscale_pal16(transparent_zero=transparent0)
             rows = decode_4bpp(tex_data, tex_off, tile_w, tile_h, pal)
             write_png(os.path.join(out_dir, "tile_%03d.png" % (i + 1)), tile_w, tile_h, rows)
             count += 1
@@ -149,31 +149,34 @@ def dump_pltex(path, out_dir, bin0_path, opaque=False):
             return decode_clut16(bin0, addr - BIN0_BASE, transparent_zero=not opaque)
         return grayscale_pal16(transparent_zero=not opaque)
 
+    # Texture descriptor lists in 0NIGHTS: groups of descriptors (texture word,
+    # palette word, CMDSIZE, flags), each group ending in 0xFFFFFFFF. A palette
+    # word below 0x10000 reuses the palette that many descriptors back.
     count = 0
     for kind, list_addr in (("model", 0x06011B94), ("sprite", 0x06012E00)):
-        desc_pals = []  # palette per descriptor slot (0-based) for relative reuse
+        desc_pals = []
         last_pal = grayscale_pal16(transparent_zero=not opaque)
         vram_idx = 0
         p = list_addr
         while True:
-            sub = u32(p)
+            group = u32(p)
             p += 4
-            if sub & 0x80000000:
+            if group & 0x80000000:
                 break
-            q = sub
+            q = group
             while True:
-                r4 = u32(q)
+                tex_word = u32(q)
                 q += 4
-                if r4 == 0:
+                if tex_word == 0:
                     desc_pals.append(grayscale_pal16(transparent_zero=not opaque))
                     continue
-                if r4 == 0xFFFFFFFF:
+                if tex_word == 0xFFFFFFFF:
                     break
-                if r4 & 0x80000000:
+                if tex_word & 0x80000000:
                     q += 4
                     desc_pals.append(grayscale_pal16(transparent_zero=not opaque))
                     continue
-                r6 = u32(q)
+                pal_word = u32(q)
                 cmdsize = u16(q + 4)
                 flags = u16(q + 6)
                 q += 8
@@ -181,33 +184,33 @@ def dump_pltex(path, out_dir, bin0_path, opaque=False):
                 w = (cmdsize >> 8) * 8
                 h = cmdsize & 0xFF
                 frames = flags & 0xFF
-                src = r4 & 0x3FFFFFFF
+                src = tex_word & 0x3FFFFFFF
 
-                if r6 & 0x10000000:
+                if pal_word & 0x10000000:
                     pal = last_pal
                     tag = "%s_anim_%03d" % (kind, vram_idx)
                     vram_idx += 1
                 else:
-                    if r6 & 0x80000000:
+                    if pal_word & 0x80000000:
                         pal = grayscale_pal16(transparent_zero=not opaque)
-                    elif r6 < 0x10000:
-                        ref = len(desc_pals) - r6
+                    elif pal_word < 0x10000:
+                        ref = len(desc_pals) - pal_word
                         pal = desc_pals[ref] if 0 <= ref < len(desc_pals) else grayscale_pal16(transparent_zero=not opaque)
                     else:
-                        if r6 & 0x40000000:
-                            pal_addr = r6 & 0x3FFFFFFF
-                        elif r6 & 0x20000000:
-                            pal_addr = r6 & 0x1FFFFFFF
-                        elif r6 & 0x08000000:
-                            pal_addr = r6 & 0x07FFFFFF
+                        if pal_word & 0x40000000:
+                            pal_addr = pal_word & 0x3FFFFFFF
+                        elif pal_word & 0x20000000:
+                            pal_addr = pal_word & 0x1FFFFFFF
+                        elif pal_word & 0x08000000:
+                            pal_addr = pal_word & 0x07FFFFFF
                         else:
-                            pal_addr = r6
+                            pal_addr = pal_word
                         pal = read_pal(pal_addr)
                     last_pal = pal
                     desc_pals.append(pal)
                     tag = "%s_%03d" % (kind, len(desc_pals))
 
-                if (r4 & 0x40000000) or frames == 0 or w == 0 or h == 0:
+                if (tex_word & 0x40000000) or frames == 0 or w == 0 or h == 0:
                     continue
                 if not (PLTEX_BASE <= src < PLTEX_BASE + len(pltex)):
                     continue
@@ -256,7 +259,7 @@ def main():
         if stem.upper() == "PLTEX":
             n = dump_pltex(path, out_dir, args.bin, opaque=args.opaque)
         else:
-            n = dump_gtx(path, out_dir, opaque=True if not args.opaque else True)
+            n = dump_gtx(path, out_dir, opaque=True)
         print("%s -> %s (%d PNGs)" % (os.path.basename(path), out_dir, n))
 
 

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Differential test: port/common/terrain.c vs. original SH-2 (func_0600F212/F2F0).
-
-Runs all 7 terrain stages across random and targeted cameras in both the Saturn
-SH-2 system harness (tools/sh2sys) and the compiled C port, comparing every
-emitted VDP1 command, Gouraud table, Z-sort bucket, and final linked order.
+"""Run port/common/terrain.c and the original renderer (func_0600F212, in the
+SH-2 emulator) on the same cameras for every terrain stage, and compare each VDP1
+command, Gouraud table, Z-sort bucket and the final draw order.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -62,7 +60,7 @@ static uint8_t *read_file(const char *path, size_t *out_len)
     return b;
 }
 
-/* Minimal land_patch for host harness without asset.c/platform.h */
+/* The real land_patch is in asset.c, which needs the platform layer. */
 const uint8_t *land_patch(const struct land *l, unsigned g, unsigned row, unsigned col)
 {
     const struct land_grid *grid = &l->grid[g];
@@ -147,7 +145,8 @@ int main(int argc, char **argv)
 
 
 def load_sin_table(bin0):
-    # sin_table at 0x06007E04, cos_table at 0x06008604 (quarter turn = 1024 -> 4096/turn, 2.14)
+    # 2.14 sine at 0x06007E04, 4096 entries per turn, with a quarter turn
+    # of overlap so cos is sin + 1024.
     off = 0x06007E04 - 0x06004000
     return struct.unpack_from(">5120h", bin0, off)
 
@@ -160,17 +159,17 @@ def sincos_2_14(sin_tbl, angle_12bit):
 
 
 def run_sh2_case(emu, cam_tuple):
-    (cx, cy, cz, sy, cyw, sp, cp, focal, far_clip, px, py, pz, rx, ramp, rz, rgrid) = cam_tuple
-    # Clear list-1 z-sort buckets (0x060E9000, 512 * 8 = 0x1000 bytes)
+    (cx, cy, cz, sin_y, cos_y, sin_p, cos_p, focal, far_clip, px, py, pz, rx, ramp, rz, rgrid) = cam_tuple
+    # Clear the list-1 Z-sort buckets.
     emu.hwram[0xE9000:0xEA000] = bytes(0x1000)
     # Set VDP1 pointers & counters
     emu.wr(0x060FFC00 + 0x328, 4, LIST0_BASE)
     emu.wr(0x060FFC00 + 0x32C, 4, LIST1_BASE)
-    emu.wr(0x060FFF28, 4, LIST0_BASE)  # base for z-sort link offset
+    emu.wr(0x060FFF28, 4, LIST0_BASE)  # CMDLINK base
     emu.wr(0x060FFC00 + 0x060, 4, LIST1_BASE)  # vdp1_wp1
     emu.wr(0x060FFC00 + 0x04A, 2, VDP1_LEFT1_INIT)  # GBR_VDP1_LEFT1
     emu.wr(0x060FFC00 + 0x310, 4, far_clip)  # GBR_FAR_CLIP_OBJ
-    # Rubber bounce impulse inputs (D_060DB326..D_060DB32B, D_060DB55C)
+    # Rubber bounce
     emu.wr(0x060DB326, 2, rx & 0xFFFF)
     emu.wr(0x060DB328, 2, ramp & 0xFFFF)
     emu.wr(0x060DB32A, 2, rz & 0xFFFF)
@@ -186,10 +185,10 @@ def run_sh2_case(emu, cam_tuple):
     emu.wr(cam + 0, 4, cx & 0xFFFFFFFF)
     emu.wr(cam + 4, 4, cy & 0xFFFFFFFF)
     emu.wr(cam + 8, 4, cz & 0xFFFFFFFF)
-    emu.wr(cam + 12, 4, sy & 0xFFFFFFFF)
-    emu.wr(cam + 16, 4, cyw & 0xFFFFFFFF)
-    emu.wr(cam + 20, 4, sp & 0xFFFFFFFF)
-    emu.wr(cam + 24, 4, cp & 0xFFFFFFFF)
+    emu.wr(cam + 12, 4, sin_y & 0xFFFFFFFF)
+    emu.wr(cam + 16, 4, cos_y & 0xFFFFFFFF)
+    emu.wr(cam + 20, 4, sin_p & 0xFFFFFFFF)
+    emu.wr(cam + 24, 4, cos_p & 0xFFFFFFFF)
     emu.wr(cam + 28, 2, focal & 0xFFFF)
     emu.wr(cam + 30, 2, focal & 0xFFFF)
 
@@ -203,7 +202,7 @@ def run_sh2_case(emu, cam_tuple):
     left1_end = emu.rd(0x060FFC00 + 0x04A, 2)
     grda_bytes = emu.rd(0x060DAD18, 4)
 
-    # Run list-1 z-sort linking (exact mirror of vdp1_cmdlist_end for list 1)
+    # Link list 1 the way vdp1_cmdlist_end does.
     linked_order = []
     prev_tail = None
     bucket_of = [0] * count
@@ -247,7 +246,7 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
     map_w = cols * patch_u
     map_h = rows * patch_u
 
-    # Estimate typical ground height in world units (stored_y / 4)
+    # Rough ground height, for placing the camera above it.
     ys = []
     for i in range(cols * rows):
         ptr = struct.unpack_from(">I", grd, h0 + 4 + i * 4)[0]
@@ -258,45 +257,44 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
     avg_y = sum(ys) // len(ys) if ys else 1000
 
     cases = []
-    # Targeted cases:
-    # 1. Center looking across the map
-    sy, cyw = sincos_2_14(sin_tbl, 0)
-    sp, cp = sincos_2_14(sin_tbl, 160)
+    # Looking across the map from the centre
+    sin_y, cos_y = sincos_2_14(sin_tbl, 0)
+    sin_p, cos_p = sincos_2_14(sin_tbl, 160)
     cases.append(((map_w // 2) << 16, (avg_y + 160) << 16, (map_h // 4) << 16,
-                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
-    # 1b. Wide/high downward view to hit the 757-quad cap on dense stages
-    sp_dn, cp_dn = sincos_2_14(sin_tbl, -320)
+                  sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
+    # High and looking down, to hit the 757-quad cap on dense stages
+    sin_dn, cos_dn = sincos_2_14(sin_tbl, -320)
     cases.append(((map_w // 2) << 16, (avg_y + 420) << 16, (map_h // 3) << 16,
-                  sy, cyw, sp_dn, cp_dn, FOCAL, 0x05000000, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
-    # 2. Exact patch boundary (x % patch_u == 0, z % patch_u == 0)
+                  sin_y, cos_y, sin_dn, cos_dn, FOCAL, 0x05000000, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
+    # On a patch corner
     cases.append(((cols // 2 * patch_u) << 16, (avg_y + 120) << 16, (rows // 2 * patch_u) << 16,
-                  sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
-    # 3. Map corners and edges
+                  sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
+    # Map corners and edges
     for (ex, ez, yaw) in [
         (0, 0, 512), (map_w, 0, 1536), (0, map_h, 3584), (map_w, map_h, 2560),
         (-256, map_h // 2, 1024), (map_w + 256, map_h // 2, 3072),
     ]:
-        sy, cyw = sincos_2_14(sin_tbl, yaw)
-        sp, cp = sincos_2_14(sin_tbl, 96)
+        sin_y, cos_y = sincos_2_14(sin_tbl, yaw)
+        sin_p, cos_p = sincos_2_14(sin_tbl, 96)
         cases.append((ex << 16, (avg_y + 200) << 16, ez << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
-    # 4. Stage-specific hook triggers
+                      sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0, 0, 0, 0, 0))
+    # Stage hooks
     if stage == 2:
-        sy, cyw = sincos_2_14(sin_tbl, 400)
-        sp, cp = sincos_2_14(sin_tbl, 120)
+        sin_y, cos_y = sincos_2_14(sin_tbl, 400)
+        sin_p, cos_p = sincos_2_14(sin_tbl, 120)
         cases.append(((map_w // 2) << 16, (avg_y + 120) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x08000000, 0, 0, 0, 0, 0))
+                      sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0, 0x08000000, 0, 0, 0, 0, 0))
         cases.append(((map_w // 2) << 16, (avg_y + 120) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0, 0x0B800000, 0, 0, 0, 0, 0))
+                      sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0, 0x0B800000, 0, 0, 0, 0, 0))
     elif stage == 4:
-        sy, cyw = sincos_2_14(sin_tbl, 0)
-        sp, cp = sincos_2_14(sin_tbl, 120)
+        sin_y, cos_y = sincos_2_14(sin_tbl, 0)
+        sin_p, cos_p = sincos_2_14(sin_tbl, 120)
         cases.append(((map_w // 2) << 16, (avg_y + 150) << 16, (map_h // 2) << 16,
-                      sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0A000000, 0, 0x06000000, 0, 0, 0, 0))
+                      sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0A000000, 0, 0x06000000, 0, 0, 0, 0))
     elif stage == 8:
-        # Multi-frame Rubber bounce impulse sequence over dense ground patches
-        sy, cyw = sincos_2_14(sin_tbl, 0)
-        sp, cp = sincos_2_14(sin_tbl, -200)
+        # A sequence of bounces, including a move and a release
+        sin_y, cos_y = sincos_2_14(sin_tbl, 0)
+        sin_p, cos_p = sincos_2_14(sin_tbl, -200)
         bx0, bz0 = map_w // 2, map_h // 2
         for (rx, ramp, rz) in [
             (bx0, 160, bz0),
@@ -306,7 +304,7 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
             (bx0 + 64, 0, bz0 + 48),
         ]:
             cases.append((bx0 << 16, (avg_y + 240) << 16, (bz0 - 300) << 16,
-                          sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0,
+                          sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0E000000, 0x0C000000, 0,
                           rx, ramp, rz, 0))
 
     # Random cameras across and around the map
@@ -316,10 +314,10 @@ def make_cameras(stage, stem, sin_tbl, n_random, rng):
         cy = (avg_y + rng.randint(-200, 600)) << 16
         yaw = rng.randint(0, 4095)
         pitch = rng.randint(-512, 512) & 4095
-        sy, cyw = sincos_2_14(sin_tbl, yaw)
-        sp, cp = sincos_2_14(sin_tbl, pitch)
+        sin_y, cos_y = sincos_2_14(sin_tbl, yaw)
+        sin_p, cos_p = sincos_2_14(sin_tbl, pitch)
         py = rng.choice([0x08000000, 0x0C000000]) if stage == 2 else 0x0C000000
-        cases.append((cx, cy, cz, sy, cyw, sp, cp, FOCAL, FAR_CLIP, 0x0E000000, py, 0, 0, 0, 0, 0))
+        cases.append((cx, cy, cz, sin_y, cos_y, sin_p, cos_p, FOCAL, FAR_CLIP, 0x0E000000, py, 0, 0, 0, 0, 0))
     return cases
 
 

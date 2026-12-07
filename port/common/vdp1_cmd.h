@@ -1,8 +1,4 @@
-/* Shared VDP1 32-byte command and 512-bucket Z-sort list (list 0 / list 1).
- *
- * Mirrors vdp1_cmdlist_begin (0x0601F068), vdp1_zsort_insert (0x0601F1EC),
- * and vdp1_cmdlist_end (0x0601F168) in asm/game/0601F068.s.
- */
+/* VDP1 commands and the 512-bucket Z-sort list (asm/game/0601F068.s). */
 #ifndef PORT_COMMON_VDP1_CMD_H
 #define PORT_COMMON_VDP1_CMD_H
 
@@ -22,23 +18,24 @@ struct vdp1_cmd {
     int16_t xc, yc;
     int16_t xd, yd;
     uint16_t grda;
-    uint16_t dummy;     /* CMDDUMMY: fine Z-sort key (lo 16 bits of z >> 3) */
-    uint16_t z_bucket;  /* Z-sort bucket index (hi 16 bits of z >> 3) */
+    uint16_t dummy;     /* CMDDUMMY holds the fine sort key */
+    uint16_t z_bucket;
 };
 
 struct vdp1_zsort_list {
     struct vdp1_cmd *cmds;
     uint32_t cap;
     uint32_t count;
-    int16_t vdp1_left;      /* GBR_VDP1_LEFT0 (initialized to cmd_max - 10) */
-    uint8_t two_player;     /* GBR_TWO_PLAYER: ORs 0x0400 into pmod when != 0 */
-    uint32_t base_slot;     /* slot offset of cmds[0] from list base (3 for list 0) */
-    /* Per-bucket head/tail indices into cmds[] (-1 = empty), plus next[] chain. */
+    int16_t vdp1_left;      /* command budget */
+    uint8_t two_player;     /* split screen: commands get user clipping (PMOD bit 10) */
+    uint32_t base_slot;     /* slot of cmds[0]; list 0 starts with 3 header commands */
+    /* First and last command of each bucket (-1 if empty), chained through next[]. */
     int32_t head[VDP1_ZSORT_BUCKETS];
     int32_t tail[VDP1_ZSORT_BUCKETS];
-    int32_t *next;          /* caller-supplied array of length cap */
+    int32_t *next;          /* cap entries, supplied by the caller */
 };
 
+/* vdp1_cmdlist_begin (0x0601F068), for one list. */
 static inline void vdp1_zsort_begin(struct vdp1_zsort_list *zl,
                                     struct vdp1_cmd *cmds, int32_t *next,
                                     uint32_t cap, int16_t vdp1_left,
@@ -58,8 +55,9 @@ static inline void vdp1_zsort_begin(struct vdp1_zsort_list *zl,
     }
 }
 
-/* Exact port of vdp1_zsort_insert (0x0601F1EC).
- * Returns 1 if inserted, 0 if dropped due to budget exhaustion. */
+/* vdp1_zsort_insert (0x0601F1EC). z >> 3 splits into bucket (high half) and
+ * fine key (low half); a bucket keeps descending fine keys, ties go after.
+ * Returns 0 if the command was dropped: budget used up or cmds[] full. */
 static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
                                     const struct vdp1_cmd *in_cmd, int32_t z)
 {
@@ -126,8 +124,8 @@ static inline int vdp1_zsort_insert(struct vdp1_zsort_list *zl,
     return 1;
 }
 
-/* Walk buckets 511..0, populating CMDLINK fields and linked_order[].
- * end_slot is the VDP1 command slot of the 0xFFFF terminator command. */
+/* vdp1_cmdlist_end: link the buckets far to near (511..0), filling CMDLINK
+ * and linked_order[]. end_slot is the slot of the terminating command. */
 static inline uint32_t vdp1_zsort_end(struct vdp1_zsort_list *zl,
                                       uint16_t *linked_order,
                                       uint32_t end_slot)
