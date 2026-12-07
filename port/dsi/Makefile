@@ -26,7 +26,8 @@ CFLAGS  += '-DPORT_HOT=__attribute__((section(".itcm.port")))'
 CFLAGS  += -DTERRAIN_MAX_QUADS=1200
 ifdef PACE_SOAK
 CFLAGS  += -DPACE_SOAK
-endif -DTERRAIN_PROFILE=terrain_clock
+endif
+CFLAGS  += -DTERRAIN_PROFILE=terrain_clock
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib
 LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm
