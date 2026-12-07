@@ -1067,7 +1067,7 @@
 .L06044FE0:
 	.long func_06004348
 .L06044FE4:
-	.long func_0602B960
+	.long vdp2_clear_maps
 .L06044FE8:
 	.long D_060452B4
 .L06044FEC:
@@ -1187,9 +1187,9 @@
 	.short 0x0400
 	.byte 0x00, 0x00
 .L060450C0:
-	.long func_0602C390
+	.long vdp2_init_rbg0_tables
 .L060450C4:
-	.long func_0602C4D0
+	.long vdp2_init_linewin
 .L060450C8:
 	.long obj_list_stage
 .L060450CC:

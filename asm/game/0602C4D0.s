@@ -4,7 +4,7 @@
 	.section .text.0602C4D0,"ax",@progbits
 	.p2align 2
 
-	glabel func_0602C4D0
+	glabel vdp2_init_linewin
 	sts.l	pr,@-r15
 	mov.w	.L0602C504,r0
 	mov.w	r0,@(418,gbr)
@@ -51,7 +51,7 @@
 	.long linewin_spans_a
 .L0602C520:
 	.long VDP2_VRAM + 0x5E600
-	endlabel func_0602C4D0
+	endlabel vdp2_init_linewin
 
 	.section .data.0602C524,"aw",@progbits
 	.p2align 2

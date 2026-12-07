@@ -726,7 +726,7 @@
 .L0603C430:
 	.long lbl_0602B7E4
 .L0603C434:
-	.long func_0602B960
+	.long vdp2_clear_maps
 .L0603C438:
 	.long obj_list_stage
 .L0603C43C:

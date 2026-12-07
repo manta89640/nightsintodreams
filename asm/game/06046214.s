@@ -147,7 +147,7 @@
 .L0604631C:
 	.long func_06004348
 .L06046320:
-	.long func_0602B960
+	.long vdp2_clear_maps
 .L06046324:
 	.long D_06046428
 .L06046328:

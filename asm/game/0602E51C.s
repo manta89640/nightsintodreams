@@ -178,9 +178,9 @@
 .L0602E668:
 	.long obj_init
 .L0602E66C:
-	.long func_0602C390
+	.long vdp2_init_rbg0_tables
 .L0602E670:
-	.long func_0602C4D0
+	.long vdp2_init_linewin
 .L0602E674:
 	.long D_060D9074
 .L0602E678:
