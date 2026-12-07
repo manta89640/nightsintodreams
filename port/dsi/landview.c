@@ -15,6 +15,7 @@
 #include "common/player.h"
 #include "common/terrain.h"
 #include "landtex.h"
+#include "music.h"
 #include "platform/platform.h"
 #include "sky.h"
 #include "vdp1_gx.h"
@@ -113,6 +114,13 @@ void landview_enter(void)
     enter_stage();
 }
 
+void landview_music(void)
+{
+    /* the stages' sound files go by other names than their landscapes */
+    static const char *const stems[LANDTEX_STAGES] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
+    music_play(stems[landtex_stage()]);
+}
+
 /* Stand-in for the game's sky scroll: a full turn pans the layer's width. */
 static void draw_sky(void)
 {
@@ -122,8 +130,10 @@ static void draw_sky(void)
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
     if (pressed & PAD_Z) {
+        music_stop();                       /* loading takes longer than the music is rendered ahead */
         landtex_load(landtex_stage() + 1);
         enter_stage();
+        landview_music();
     }
     if (held & PAD_RIGHT) player.b.course_pos += 0x00040000;
     if (held & PAD_LEFT)  player.b.course_pos -= 0x00040000;
