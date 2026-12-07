@@ -1464,9 +1464,9 @@ def replay_one(exe, stage, ticks):
 EXACT_TICKS = {0: 2519, 2: 3600, 4: 1852, 6: 3600, 8: 3066, 10: 1709}
 
 # Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
-# Gouraud colours) is exact for. Each demo's lights diverge where a stage
-# object the port has (or doesn't) asks for a light preset not ported yet.
-EXACT_DRAW_TICKS = {0: 1549, 2: 1360, 4: 1853, 6: 1753, 8: 2279, 10: 1699}
+# Gouraud colours) is exact for: every demo now matches at least as far as its
+# state does (Snow and Ocean to the end).
+EXACT_DRAW_TICKS = {0: 2520, 2: 3600, 4: 1853, 6: 3600, 8: 3067, 10: 1711}
 
 
 def test_demo_replay(exe, ticks, jobs):

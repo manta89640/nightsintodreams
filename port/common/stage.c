@@ -110,11 +110,26 @@ static void stage_lights_handler(struct obj_sys *sys, struct obj_node *obj, void
         sp->stage_lights_on = 1;
         return;
     }
-    /* The palace's obj+14: it has let NiGHTS out. */
+    /* func_0602CB08: preset 8 while child waits with palace NiGHTS out
+     * (play_state[9] == 0), or presets 9..12 once the mare's Capture breaks
+     * (play_state[9] > 0, by play_state[3] mare index). */
     if (sp->dualized == 0 && sp->palace && sp->palace->b.anim_index != 0) {
         light_request(&sp->light, 0, 8, 90);
+    } else if (sp->dualized > 0) {
+        uint8_t mare = sp->mare;
+        uint8_t preset = (mare < 3u) ? (uint8_t)(9u + mare) : 12u;
+        light_request(&sp->light, 0, preset, 90);
     }
-    light_request(&sp->light, 0, stage_light[(sp->gs.stage >> 1) % 6u], 50);
+    uint8_t dream_preset = stage_light[(sp->gs.stage >> 1) % 6u];
+    if (sp->gs.stage == 6 && sp->pl_obj->b.z < 0x0C280000) {
+        /* PRG4P 0x060B0264: Ocean underwater/cave zone. */
+        dream_preset = 26;
+    } else if (sp->gs.stage == 8 && sp->pl_obj->b.x >= 0x10000000 &&
+               (sp->pl_obj->b.z < 0x05380000 || sp->pl_obj->b.z >= 0x10300000)) {
+        /* PRG5P 0x060B043A: Rubber indoor zone. */
+        dream_preset = 27;
+    }
+    light_request(&sp->light, 0, dream_preset, 50);
 }
 
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -870,11 +885,25 @@ static void stage_add_solid(struct stage_play *sp, const struct obj_node *obj,
 static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     struct stage_play *sp = user;
-    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
-        if (sp->palace == obj) {
-            sp->palace = NULL;
+    /* func_0603D9B6: only frees on state == -128; when out of the spawn window
+     * (state != 0), clears D_060F30F4 (.L0603E120) and stays allocated so it
+     * resumes immediately on re-entry without re-running func_0603D8A0. */
+    if (obj->spawn_slot != 0u && obj->spawn_slot <= sp->spawn.count) {
+        struct spawn_slot *sl = &sp->spawn.slots[obj->spawn_slot - 1u];
+        if (sl->state == -128) {
+            sl->state = 1;
+            if (sp->palace == obj) {
+                sp->palace = NULL;
+            }
+            obj_free(sys, obj);
+            return;
         }
-        return;
+        if (sl->state != 0) {
+            if (sp->palace == obj) {
+                sp->palace = NULL;
+            }
+            return;
+        }
     }
     sp->palace = obj;
     int32_t px = obj->b.x;
@@ -952,11 +981,9 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
 
     /* func_0603D9E8 .L0603DCC0: NiGHTS flying through the Palace, the same
      * way as last time, completes a lap: what was collected comes back. */
-    if (pl->b.y < py && sp->gs.freeze == 0 && pl->b.work0[6] == 0u) {
-        int32_t dx = px - pl->b.x;
-        int32_t dz = pz - pl->b.z;
-        int32_t d2x = math_mul_hi(dx, dx);
-        if (d2x < 0x0400 && d2x + math_mul_hi(dz, dz) < 0x0400) {
+    int in_palace = (pl->b.y < py && near_2d(px - pl->b.x, pz - pl->b.z, 0x0400));
+    if (in_palace) {
+        if (sp->gs.freeze == 0 && pl->b.work0[6] == 0u) {
             int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
                                   pl->b.course, pl->b.course_pos);
             int8_t side = (d >= 0) ? 1 : -1;
@@ -972,6 +999,8 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
                 }
             }
         }
+    } else {
+        obj->b.work0[2] = 0;    /* .L0603DFEC */
     }
 
     /* Dualization trigger (func_0603DC7A..func_0603DE18): child below palace->y,
@@ -2523,7 +2552,7 @@ static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *
         sp->nightmaren.orbit_r &= 0x0000FFFF;
         return;
     case 9: /* func_06034660: orbit the Ideya */
-        if (sp->opening_done != 0) {
+        if (sp->opening_done != 0 && sp->mare != 0) {
             return;
         }
         sp->nightmaren.speed_w = 0x0500;
@@ -2540,6 +2569,52 @@ static void nightmaren_handler(struct obj_sys *sys, struct obj_node *obj, void *
         nightmaren_orbit(sp, (int32_t)((uint32_t)sp->nightmaren.orbit_r >> 16),
                          sp->nightmaren.target_x, sp->nightmaren.target_y,
                          sp->nightmaren.target_z);
+        return;
+    case 2: /* func_060345FA: orbiting player_obj, aiming GBR_LIGHT2_DIR */
+        {
+            sp->nightmaren.speed_w = 0x0500;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            int32_t r = sp->nightmaren.orbit_r;
+            if (r > 0x00200000) {
+                r -= 0x4000;
+            } else if (r < 0x00200000) {
+                r += 0x4000;
+            }
+            sp->nightmaren.orbit_r = r;
+            const struct obj_node *pl = sp->pl_obj;
+            struct orbit o = { &sp->nightmaren.ang0, &sp->nightmaren.ang1,
+                               &sp->nightmaren.ang2, &sp->nightmaren.x,
+                               &sp->nightmaren.y, &sp->nightmaren.z };
+            orbit_step(&o, (int32_t)((uint32_t)r >> 16), pl->b.x, pl->b.y, pl->b.z);
+            unit_vector(pl->b.x - sp->nightmaren.x, pl->b.y - sp->nightmaren.y,
+                        pl->b.z - sp->nightmaren.z, sp->light2_dir);
+        }
+        return;
+    case 6: /* .L06034726 / func_06034772: freed Ideya flying back to player */
+        {
+            int16_t sw = (int16_t)(sp->nightmaren.speed_w + 16);
+            sp->nightmaren.speed_w = (sw > 0x2000) ? 0x2000 : sw;
+            int16_t cap = (sp->gs.game_mode == 0) ? 0x0080 : 0x0100;
+            int16_t rx = (int16_t)(sp->nightmaren.rot_x + 2);
+            sp->nightmaren.rot_x = (rx >= cap) ? cap : rx;
+            int32_t r = sp->nightmaren.orbit_r;
+            if (r > 0) {
+                r -= 0x4000;
+            } else if (r < 0) {
+                r += 0x4000;
+            }
+            sp->nightmaren.orbit_r = r;
+            sp->nightmaren.target_x = sp->pl_obj->b.x;
+            sp->nightmaren.target_y = sp->pl_obj->b.y;
+            sp->nightmaren.target_z = sp->pl_obj->b.z;
+            nightmaren_launch(sp);
+            if (sp->nightmaren.dist_rem <= 0) {
+                sfx_play(4, 1, 31);     /* 0x06034798 */
+                sp->nightmaren.state = 2;
+            }
+        }
         return;
     case 7: /* func_060347C2 -> func_06034862 */
         {

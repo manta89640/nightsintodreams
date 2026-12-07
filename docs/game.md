@@ -117,12 +117,12 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 
 | Demo | Exact ticks | Draw exact | First divergence |
 |---|---:|---:|---|
-| DEMO00 (Alps) | 2519 | 1549 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
-| DEMO02 (Snow) | 3600 | 1360 | (exact to the end) |
+| DEMO00 (Alps) | 2519 | 2520 | NiGHTS brings the Ideya back to the Palace and the next mare starts (`func_0603D9E8`, `.L0603DE18`) |
+| DEMO02 (Snow) | 3600 | 3600 | (exact to the end) |
 | DEMO04 (Forest) | 1852 | 1853 | NiGHTS takes hold of a pole (`PRG3P 0x060B10B8`; player mode 16, `func_06022988`) |
-| DEMO06 (Ocean) | 3600 | 1753 | (exact to the end) |
-| DEMO08 (Rubber) | 3066 | 2279 | The child lands on a spring object (`PRG5P 0x060BD200`), which puts it on course 9 (`pl+31`) |
-| DEMO10 (Magnet) | 1709 | 1699 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
+| DEMO06 (Ocean) | 3600 | 3600 | (exact to the end) |
+| DEMO08 (Rubber) | 3066 | 3067 | The child lands on a spring object (`PRG5P 0x060BD200`), which puts it on course 9 (`pl+31`) |
+| DEMO10 (Magnet) | 1709 | 1711 | A Magnet manager (`PRG6P 0x060BC568`) turns NiGHTS' body (`r13+20`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
