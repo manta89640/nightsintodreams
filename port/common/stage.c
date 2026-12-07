@@ -269,7 +269,7 @@ static void rubber_floor_handler(struct obj_sys *sys, struct obj_node *obj, void
             rubber_spawn_ripple(sp, 0x8000u, (int16_t)amp);
             break;
         }
-        /* fall through to air decay (0x060BF446) */
+        /* fall through - air decay, 0x060BF446 */
     case 2: /* 0x060BF446: air decay */
         if (!is_child) {
             sp->rubber.state = 0;

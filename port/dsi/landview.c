@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "common/asset.h"
+#include "common/sky_scroll.h"
 #include "common/stage.h"
 #include "common/terrain.h"
 #include "landtex.h"
@@ -33,7 +34,8 @@ static struct terrain_out out;
 static struct terrain_cam cam;
 static struct stage_play play;
 static struct stage_files files;
-static unsigned tick;
+static struct sky_scroll sky_pos;
+static unsigned tick;            /* the demo tick about to run */
 static uint64_t clock_us;        /* real time the game has been run up to */
 static unsigned paced_ticks, paced_frames;
 static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
@@ -87,6 +89,7 @@ static bool load_demo(unsigned stage)
 static void restart_demo(void)
 {
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
+    memset(&sky_pos, 0, sizeof sky_pos);
     tick = 0;
     model_ctx = (struct model_render_ctx){
         .focal = 0x100, .far_clip = play.far_clip, .far_clip_obj = play.far_clip,
@@ -152,7 +155,7 @@ void landview_music(void)
 
 static void step(void)
 {
-    if (++tick > DEMO_TICKS)
+    if (tick == DEMO_TICKS)
         restart_demo();
     if (play.gs.draw_pass) {          /* vdp1_cmdlist_begin: this tick draws */
         vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
@@ -160,6 +163,9 @@ static void step(void)
         model_ctx.tick_count = play.gs.tick_count;
     }
     stage_demo_tick(&play);
+    if (tick > 0)       /* the game's sky starts a tick after the camera */
+        sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x);
+    tick++;
 }
 
 static void draw_terrain_cmd(const struct terrain_cmd *tc)
@@ -178,10 +184,9 @@ void landview_advance(unsigned ticks)
         step();
 }
 
-/* Stand-in for the game's sky scroll: a full turn pans the layer's width. */
 static void draw_sky(void)
 {
-    sky_draw((int)((uint16_t)play.cam.yaw * 512 >> 16), 400 - (play.cam.pitch >> 6));
+    sky_draw(sky_pos.nbg0_x >> 16, sky_pos.nbg0_y >> 16);
 }
 
 /* Like the Saturn, the game runs at 60 ticks a second and is drawn every
