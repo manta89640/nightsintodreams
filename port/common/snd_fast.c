@@ -81,10 +81,58 @@ static unsigned decay_rise(unsigned rate, uint32_t sc, unsigned n)
 /* The slot's envelope over the samples [sc, sc + n). Decays are worked out in
  * one go; attacks, which are short, and the last stretch before the decay
  * level, where the phase changes, go a sample at a time through the SCSP's own. */
+/* An attack, sample by sample as snd_envelope steps it, for up to n samples from
+ * sc; returns how many it took, fewer if the attack ended (the slot is then in
+ * its first decay). The same arithmetic without the rest of snd_envelope. */
+static unsigned attack_run(struct snd_slot *t, uint32_t sc, unsigned n)
+{
+    unsigned base = t->rate[EG_ATTACK], ks = snd_key_scale(t), level = t->eg_level;
+    bool loop_ends = t->lpslnk;
+    if (!base || base + ks >= 32) {
+        /* never clocked: it ends at once or not at all in these samples */
+        if (loop_ends ? t->in_loop : level == 0) {
+            t->eg_phase = EG_DECAY1;
+            return 1;
+        }
+        return n;
+    }
+    unsigned rate = base + ks > 31 ? 31 : base + ks, r = rate > 0x1E ? 0x1E : rate;
+    unsigned k = (0x18 - rate) >> 1;
+    uint32_t low_mask = rate < 0x18 ? (2u << k) - 1 : 0;
+    for (unsigned i = 0; i < n; i++, sc++) {
+        bool clock;
+        if (rate >= 0x18)
+            clock = !(sc & 1);
+        else if (rate & 1)
+            clock = !(sc & low_mask) && (sc >> (k + 1) & 3);
+        else
+            clock = (sc & low_mask) == 1u << k;
+        unsigned before = level;
+        if (clock) {
+            unsigned shift = rate > 0x18 ? ((32 - r) >> 1) + (r & 1 & sc >> 1) : 4;
+            int down = (int)level - (int)(level >> shift) - 1;
+            level = down < 0 ? 0 : (unsigned)down;
+        }
+        if (loop_ends ? t->in_loop : before == 0) {
+            t->eg_level = (uint16_t)level;
+            t->eg_phase = EG_DECAY1;
+            return i + 1;
+        }
+    }
+    t->eg_level = (uint16_t)level;
+    return n;
+}
+
 static void envelope_advance(struct snd_slot *t, uint32_t sc, unsigned n)
 {
     while (n) {
-        if (t->eg_phase != EG_ATTACK) {
+        if (t->eg_phase == EG_ATTACK) {
+            unsigned took = attack_run(t, sc, n);
+            sc += took;
+            n -= took;
+            continue;
+        }
+        {
             unsigned base = t->rate[t->eg_phase], level = t->eg_level;
             if (base) {
                 unsigned rate = base + snd_key_scale(t);
