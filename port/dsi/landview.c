@@ -34,6 +34,14 @@ static struct stage_play play;
 static struct stage_files files;
 static unsigned tick;
 
+/* The bodies' list (the game's list 0), kept from the last draw tick. */
+#define MODEL_CMDS 1024
+static struct vdp1_cmd model_cmds[MODEL_CMDS];
+static int32_t model_next[MODEL_CMDS];
+static struct vdp1_zsort_list model_zl;
+static struct model_render_ctx model_ctx;
+static struct player_draw_target body_draw;
+
 static void *load(const char *name, uint32_t *size)
 {
     size_t n = 0;
@@ -55,21 +63,32 @@ static bool load_demo(unsigned stage)
         files.nights = load("0NIGHTS", &files.nights_size);
     if (!files.plmot)
         files.plmot = load("PLMOT.PRS", &files.plmot_size);
+    if (!files.pcomh)
+        files.pcomh = load("PCOMH.PRS", &files.pcomh_size);
     snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
     files.prg = load(name, &files.prg_size);
     snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
     files.demo = load(name, &files.demo_size);
-    if (stage == 2)
-        files.rd_hdr = load("RD2PH.PRS", &files.rd_hdr_size);
+    snprintf(name, sizeof name, "RD%uPH.PRS", stage / 2 + 1);
+    files.rd_hdr = load(name, &files.rd_hdr_size);
     files.grd = landtex_land()->grd;
     files.grd_size = (uint32_t)landtex_land()->grd_size;
-    return files.nights && files.plmot && files.prg && files.demo && (stage != 2 || files.rd_hdr);
+    return files.nights && files.plmot && files.pcomh && files.prg && files.demo && files.rd_hdr;
 }
 
 static void restart_demo(void)
 {
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
     tick = 0;
+    model_ctx = (struct model_render_ctx){
+        .focal = 0x100, .far_clip = FAR_CLIP, .far_clip_obj = FAR_CLIP,
+        .fog_near = 0x140, .fog_scale = 0x555, .stage = state.stage,
+    };
+    body_draw = (struct player_draw_target){
+        .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
+    };
+    vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
+    play.draw = &body_draw;
 }
 
 static void enter_stage(void)
@@ -113,7 +132,22 @@ static void step(void)
 {
     if (++tick > DEMO_TICKS)
         restart_demo();
+    if (play.gs.draw_pass) {          /* vdp1_cmdlist_begin: this tick draws */
+        vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
+        body_draw.n_gouraud = 0;
+        model_ctx.tick_count = play.gs.tick_count;
+    }
     stage_demo_tick(&play);
+}
+
+static void draw_terrain_cmd(const struct terrain_cmd *tc)
+{
+    struct vdp1_cmd c = {
+        .ctrl = tc->ctrl, .pmod = tc->pmod, .colr = tc->colr, .srca = tc->srca, .size = tc->size,
+        .xa = tc->xa, .ya = tc->ya, .xb = tc->xb, .yb = tc->yb,
+        .xc = tc->xc, .yc = tc->yc, .xd = tc->xd, .yd = tc->yd, .grda = tc->grda,
+    };
+    vdp1_gx_draw(&c, tc->gouraud);
 }
 
 void landview_advance(unsigned ticks)
@@ -153,16 +187,18 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     terrain_render(&state, landtex_land(), &cam, &out);
     uint64_t t1 = plat_time_us();
 
+    /* vdp1_cmdlist_end: far buckets first, each with the terrain's list (1)
+     * before the bodies' (0). */
     vdp1_gx_begin();
-    for (unsigned i = 0; i < out.count; i++) {
-        const struct terrain_cmd *tc = &out.cmds[out.linked_order[i]];
-        struct vdp1_cmd c = {
-            .ctrl = tc->ctrl, .pmod = tc->pmod, .colr = tc->colr, .srca = tc->srca, .size = tc->size,
-            .xa = tc->xa, .ya = tc->ya, .xb = tc->xb, .yb = tc->yb,
-            .xc = tc->xc, .yc = tc->yc, .xd = tc->xd, .yd = tc->yd, .grda = tc->grda,
-        };
-        vdp1_gx_draw(&c, tc->gouraud);
+    unsigned ti = 0;
+    for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--) {
+        while (ti < out.count && out.cmds[out.linked_order[ti]].z_bucket >= b)
+            draw_terrain_cmd(&out.cmds[out.linked_order[ti++]]);
+        for (int32_t m = model_zl.head[b]; m >= 0; m = model_zl.next[m])
+            vdp1_gx_draw(&model_cmds[m], NULL);
     }
+    while (ti < out.count)
+        draw_terrain_cmd(&out.cmds[out.linked_order[ti++]]);
     unsigned drawn = vdp1_gx_end();
     while (GFX_STATUS & BIT(27))     /* geometry engine busy */
         ;

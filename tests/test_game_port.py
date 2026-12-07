@@ -128,6 +128,7 @@ HARNESS_C = r"""
 #include "camera.h"
 #include "mtx.h"
 #include "stage.h"
+#include "be.h"
 
 const uint8_t *land_patch(const struct land *l, unsigned g, unsigned row, unsigned col)
 {
@@ -463,6 +464,43 @@ static void hex(const uint8_t *p, int n)
     for (int i = 0; i < n; i++) printf("%02x", p[i]);
 }
 
+static uint32_t crc32(const uint8_t *p, uint32_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static void hex_crc(const uint8_t *p, uint32_t n)
+{
+    uint32_t c = crc32(p, n);
+    uint8_t b[4] = { (uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
+    hex(b, 4);
+}
+
+/* The player's draw this tick, as demo_trace records the game's. */
+static struct vdp1_cmd draw_cmds[1024];
+static int32_t draw_next[1024];
+static struct model_render_ctx draw_ctx;
+static struct vdp1_zsort_list draw_zl;
+static uint8_t draw_vram[0x80000];
+static struct player_draw_part draw_parts[PLAYER_DRAW_MAX_PARTS];
+static struct player_draw_target draw_target = {
+    .ctx = &draw_ctx, .zl = &draw_zl, .vram = draw_vram, .vram_size = sizeof draw_vram,
+    .parts = draw_parts,
+};
+
+static void draw_begin(void)
+{
+    vdp1_zsort_begin(&draw_zl, draw_cmds, draw_next, 1024, 1000, 0, 3);
+    draw_target.n_parts = 0;
+    draw_target.n_gouraud = 0;
+}
+
 static void print_state(const struct stage_play *sp, const char *tag)
 {
     uint8_t pl[80], r12[64], r13[64], cam[80], gcam[52];
@@ -471,6 +509,28 @@ static void print_state(const struct stage_play *sp, const char *tag)
     cam_pack(&sp->cam, cam, gcam);
     printf("%s", tag);
     hex(pl, 80); hex(r12, 64); hex(r13, 64); hex(cam, 80); hex(gcam, 52);
+    hex_crc(sp->morph.ram, sizeof sp->morph.ram);
+    /* The draw: each part's model address and matrix, then the Gouraud CRC. */
+    printf(" ");
+    for (unsigned i = 0; i < draw_target.n_parts; i++) {
+        const struct player_draw_part *d = &draw_parts[i];
+        printf("%08x", (unsigned)d->model);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++)
+                printf("%08x", (unsigned)d->m.m[r][c]);
+    }
+    if (!draw_target.n_parts)
+        printf("-");
+    static uint8_t gour[0x8000];
+    uint32_t gn = 0;
+    for (unsigned i = 0; i < draw_target.n_gouraud; i++) {
+        uint32_t a = draw_target.gouraud[i].start, b = draw_target.gouraud[i].end;
+        if (b > a && gn + (b - a) <= sizeof gour) {
+            memcpy(gour + gn, draw_vram + a, b - a);
+            gn += b - a;
+        }
+    }
+    hex_crc(gour, gn);
     /* Where the camera and player objects are in the lists. */
     printf(" ");
     for (int l = 0; l < OBJ_LIST_COUNT; l++) {
@@ -498,14 +558,26 @@ static void cmd_stage(char **a)
     f.grd_mut = grd_buf;
     f.plmot = slurp(a[3], &f.plmot_size);
     f.demo = slurp(a[4], &f.demo_size);
-    if (strcmp(a[5], "-") != 0) {
-        f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
-    }
-    int stage = atoi(a[6]), loading = atoi(a[7]), ticks = atoi(a[8]);
+    f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
+    f.pcomh = slurp(a[6], &f.pcomh_size);
+    uint32_t light_size = 0;
+    uint8_t *light = slurp(a[7], &light_size);   /* 280 bytes a tick: 2 x (dir, ramp) */
+    int stage = atoi(a[8]), loading = atoi(a[9]), ticks = atoi(a[10]);
     static struct stage_play sp;
     stage_demo_init(&sp, &f, (uint8_t)stage, loading);
+    sp.draw = &draw_target;
     print_state(&sp, "S");
     for (int t = 0; t < ticks; t++) {
+        for (int slot = 0; slot < 2; slot++) {
+            if ((uint32_t)(t + 1) * 280u > light_size)
+                break;
+            const uint8_t *l = light + t * 280 + slot * 140;
+            for (int k = 0; k < 3; k++)
+                sp.light_dir[slot][k] = (int32_t)be32(l + k * 4);
+            for (int k = 0; k < 64; k++)
+                sp.light_ramp[slot][k] = be16(l + 12 + k * 2);
+        }
+        draw_begin();
         stage_demo_tick(&sp);
         print_state(&sp, "T");
     }
@@ -581,6 +653,7 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "ground.c"),
         os.path.join(PORT_COMMON, "terrain.c"),
         os.path.join(PORT_COMMON, "stage.c"),
+        os.path.join(PORT_COMMON, "player_draw.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
            f"-I{PORT_COMMON}"] + c_files + ["-o", exe]
@@ -1148,7 +1221,9 @@ def test_ground(exe):
 # Byte ranges not compared: the work-block and pose pointers in the player
 # body, and the target pointer in the camera body (game addresses).
 POINTERS = {"pl": (8, 20), "cam": (16, 20)}
-FIELDS = ("pl", "r12", "r13", "cam", "gcam")
+FIELDS = ("pl", "r12", "r13", "cam", "gcam", "morph", "draw", "gouraud")
+STATE_FIELDS = ("pl", "r12", "r13", "cam", "gcam")
+DRAW_FIELDS = ("morph", "draw", "gouraud")
 GRD_STEMS = {0: "ALPS", 2: "SNOW", 4: "FORES", 6: "OCEAN", 8: "RUBBE", 10: "MAGNE"}
 
 
@@ -1172,17 +1247,19 @@ def _masked(name, data):
     return data
 
 
-def _first_diff(game, c_parts):
-    """The first differing field as (name, offset, game bytes, C bytes), or
-    None."""
+def _first_diff(game, c_parts, fields):
+    """The first differing field of `fields` as (name, offset, game bytes,
+    C bytes), or None. The lists are checked with the state fields."""
     for k, name in enumerate(FIELDS):
+        if name not in fields or name not in game:
+            continue
         g = _masked(name, game[name])
-        c = _masked(name, bytes.fromhex(c_parts[k]))
+        c = _masked(name, bytes.fromhex(c_parts[k].replace("-", "")))
         if g != c:
-            off = next(i for i in range(len(g)) if g[i] != c[i])
+            off = next((i for i in range(min(len(g), len(c))) if g[i] != c[i]), min(len(g), len(c)))
             off &= ~1
-            return name, off, g[off:off + 4].hex(), c[off:off + 4].hex()
-    if _game_lists(game) != c_parts[len(FIELDS)]:
+            return name, off, g[off:off + 4].hex() or "end", c[off:off + 4].hex() or "end"
+    if fields is STATE_FIELDS and _game_lists(game) != c_parts[len(FIELDS)]:
         return "lists", 0, _game_lists(game), c_parts[len(FIELDS)]
     return None
 
@@ -1190,28 +1267,43 @@ def _first_diff(game, c_parts):
 def replay_one(exe, stage, ticks):
     """Runs the demo in the game (tools/sh2sys, cached) and in the port from
     the same start. Returns (ticks matched, ticks compared, first divergence
-    or None); the start state counts as tick -1."""
+    or None, then the same two for the player's draw: the morph buffers, the
+    parts drawn and their Gouraud colours); the start state counts as tick -1."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     from sh2sys import demo_trace
     start, recs = demo_trace.record(stage, ticks)
-    rd_hdr = os.path.join(PRS_DIR, "RD2PH.BIN") if stage == 2 else "-"
+    with tempfile.NamedTemporaryFile(suffix=".light", delete=False) as lf:
+        # The player's light, as the game had it at each tick's draw.
+        for r in recs:
+            lf.write(r.get("light") or bytes(280))
+        light = lf.name
     files = [os.path.join(FILES_DIR, "0NIGHTS"),
              os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
              os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
              os.path.join(PRS_DIR, "PLMOT.BIN"),
              os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
-             rd_hdr]
-    out = subprocess.check_output(
-        [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
-        text=True).splitlines()
-    matched = 0
-    for t, (game, line) in enumerate(zip([start] + recs, out)):
-        diff = _first_diff(game, line.split()[1:])
-        if diff:
-            return matched, len(recs), (t - 1,) + diff
-        if t > 0:
-            matched += 1
-    return matched, len(recs), None
+             os.path.join(PRS_DIR, "RD%dPH.BIN" % (stage // 2 + 1)),
+             os.path.join(PRS_DIR, "PCOMH.BIN"),
+             light]
+    try:
+        out = subprocess.check_output(
+            [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
+            text=True).splitlines()
+    finally:
+        os.unlink(light)
+    result = []
+    for fields in (STATE_FIELDS, DRAW_FIELDS):
+        matched, div = 0, None
+        for t, (game, line) in enumerate(zip([start] + recs, out)):
+            diff = _first_diff(game, line.split()[1:], fields)
+            if diff:
+                div = (t - 1,) + diff
+                break
+            if t > 0:
+                matched += 1
+        result.append((matched, div))
+    (matched, div), (d_matched, d_div) = result
+    return matched, len(recs), div, d_matched, d_div
 
 
 # Ticks each demo is exact for, and why the next isn't:
@@ -1222,6 +1314,10 @@ def replay_one(exe, stage, ticks):
 #  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
 #  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
 EXACT_TICKS = {0: 1254, 2: 973, 4: 875, 6: 1491, 8: 939, 10: 1428}
+
+# Ticks the player's draw (morph buffers, parts drawn, Gouraud colours) is
+# exact for.
+EXACT_DRAW_TICKS = {0: 1255, 2: 1841, 4: 877, 6: 1491, 8: 939, 10: 1429}
 
 
 def test_demo_replay(exe, ticks, jobs):
@@ -1264,15 +1360,17 @@ def main():
         n_ground = test_ground(exe)
         print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
 
-        for stage, (matched, total, div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
+        for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
             name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]
-            line = f"  DEMO{stage:02d} ({name}): start state and {matched}/{total} ticks exact"
-            if div:
-                t, field, off, g, c = div
-                line += f"; first divergence at tick {t}: {field}+{off}: game {g}, C {c}"
-            want = min(EXACT_TICKS[stage], total)
-            assert matched >= want, f"DEMO{stage:02d} regressed: {matched} < {want} ticks exact\n{line}"
-            print(("  [PASS]" if matched >= want else "  [FAIL]") + line[1:])
+            for what, got, floor, dv in (("", matched, EXACT_TICKS, div),
+                                         (" draw:", d_matched, EXACT_DRAW_TICKS, d_div)):
+                line = f"  DEMO{stage:02d} ({name}){what} start state and {got}/{total} ticks exact"
+                if dv:
+                    t, field, off, g, c = dv
+                    line += f"; first divergence at tick {t}: {field}+{off}: game {g}, C {c}"
+                want = min(floor[stage], total)
+                assert got >= want, f"DEMO{stage:02d} regressed: {got} < {want} ticks exact\n{line}"
+                print("  [PASS]" + line[1:])
 
     dt = time.monotonic() - t0
     print(f"ALL GAME PORT TESTS PASSED ({dt:.2f}s)")

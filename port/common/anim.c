@@ -286,46 +286,138 @@ void anim_step(struct anim_state *st,
     }
 }
 
-void anim_morph_start(struct anim_morph_buf *mb,
-                      const uint8_t *const target_pts_be[ANIM_BONE_COUNT],
-                      const uint32_t part_npts[ANIM_BONE_COUNT],
-                      uint8_t duration)
-{
-    uint32_t sh = log2_floor(duration);
-    mb->timer = (duration >= 2u) ? (uint8_t)(duration - 2u) : 0u;
+#define MORPH_TABLE  0x0602AF64u /* D_0602AF64: {parts, duration, kind, next, next duration} */
 
-    uint32_t vi = 0;
-    int p;
-    for (p = 0; p < ANIM_BONE_COUNT; p++) {
-        uint32_t n = part_npts[p];
-        mb->part_npts[p] = n;
-        const uint8_t *tp = target_pts_be[p];
-        uint32_t i;
-        for (i = 0; i < n * 3u && vi < ANIM_MORPH_VERTS * 3u; i++, vi++) {
-            int32_t tgt = rd_be32s(tp + i * 4u);
-            int32_t cur = mb->verts[vi];
-            int32_t step = (tgt - cur) >> sh;
-            mb->verts[vi] = cur + step;
-            mb->delta[vi] = step;
+static uint8_t *morph_at(struct anim_morph *m, uint32_t addr)
+{
+    return m->ram + (addr - MORPH_RAM_BASE);
+}
+
+static void wr_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+/* No morph: NiGHTS is drawn with the form's own parts. */
+static void morph_show(struct anim_morph *m, const struct gmem *mem, uint32_t parts)
+{
+    const uint8_t *src = mem ? gmem_at(mem, parts, 60) : NULL;
+    if (src) {
+        memcpy(morph_at(m, MORPH_PARTS), src, 60);
+    }
+}
+
+/* func_0602B0A8 */
+void anim_morph_start(struct anim_morph *m, const struct gmem *mem,
+                      uint32_t parts, uint8_t dur, uint16_t obj_word6)
+{
+    const uint8_t *tp = mem ? gmem_at(mem, parts, 60) : NULL;
+    const uint8_t *bp = mem ? gmem_at(mem, NIGHTS_PARTS, 60) : NULL;
+    if (!tp || !bp) {
+        return;
+    }
+    /* Vertex-only targets borrow NiGHTS' polygons. The game patches the
+     * target's headers once, stopping at the first part that has its own;
+     * a target's parts have polygons all or none, so borrowing at read time
+     * gives the same headers. */
+    int borrow = ((obj_word6 >> 4) & 7u) == 0u;
+    unsigned sh = 0;
+    while (sh < 7u && !((dur >> sh) & 1u)) {
+        sh++;
+    }
+
+    uint32_t v = MORPH_VERTS;
+    for (unsigned p = 0; p < ANIM_BONE_COUNT; p++) {
+        const uint8_t *t = gmem_at(mem, rd_be32u(tp + p * 4u), 24);
+        const uint8_t *base = gmem_at(mem, rd_be32u(bp + p * 4u), 24);
+        if (!t || !base) {
+            return;
+        }
+        uint32_t polys = rd_be32u(t + 8), attrs = rd_be32u(t + 16);
+        if (borrow) {
+            if (polys == 0u) {
+                polys = rd_be32u(base + 8);
+                attrs = rd_be32u(base + 16);
+            } else {
+                borrow = 0;
+            }
+        }
+        uint32_t hdr = MORPH_HEADERS + p * 24u;
+        uint32_t n = rd_be32u(t + 4);
+        uint8_t *h = morph_at(m, hdr);
+        wr_be32(morph_at(m, MORPH_PARTS + p * 4u), hdr);
+        wr_be32(h + 0, v);
+        wr_be32(h + 4, n);
+        wr_be32(h + 8, polys);
+        memcpy(h + 12, t + 12, 4);
+        wr_be32(h + 16, attrs);
+        memcpy(h + 20, t + 20, 4);
+
+        const uint8_t *tv = gmem_at(mem, rd_be32u(t), n * 12u);
+        for (uint32_t i = 0; i < n * 3u && v < MORPH_DELTAS && tv; i++, v += 4u) {
+            uint8_t *cur = morph_at(m, v);
+            int32_t step = (rd_be32s(tv + i * 4u) - rd_be32s(cur)) >> sh;
+            wr_be32(cur, (uint32_t)(rd_be32s(cur) + step));
+            wr_be32(morph_at(m, v - MORPH_VERTS + MORPH_DELTAS), (uint32_t)step);
         }
     }
 }
 
-void anim_morph_step(struct anim_morph_buf *mb)
+/* One more step of the morph under way: each part's vertices, in order. */
+static void morph_advance(struct anim_morph *m)
 {
-    if (mb->timer == 0u) {
-        return;
-    }
-    mb->timer--;
-    uint32_t vi = 0;
-    int p;
-    for (p = 0; p < ANIM_BONE_COUNT; p++) {
-        uint32_t n = mb->part_npts[p] * 3u;
-        uint32_t i;
-        for (i = 0; i < n && vi < ANIM_MORPH_VERTS * 3u; i++, vi++) {
-            mb->verts[vi] += mb->delta[vi];
+    uint32_t v = MORPH_VERTS;
+    for (unsigned p = 0; p < ANIM_BONE_COUNT; p++) {
+        uint32_t n = rd_be32u(morph_at(m, MORPH_HEADERS + p * 24u + 4u)) * 3u;
+        for (uint32_t i = 0; i < n && v < MORPH_DELTAS; i++, v += 4u) {
+            uint8_t *cur = morph_at(m, v);
+            wr_be32(cur, (uint32_t)(rd_be32s(cur) + rd_be32s(morph_at(m, v - MORPH_VERTS + MORPH_DELTAS))));
         }
     }
+}
+
+void anim_morph_step(struct anim_morph *m, struct anim_state *st,
+                     uint16_t obj_word6, const struct gmem *mem)
+{
+    static const uint8_t none[8];
+    int8_t id = st->morph_id;
+    if (id >= 0) {
+        const uint8_t *e = mem ? gmem_at(mem, MORPH_TABLE + (uint32_t)id * 8u, 8) : NULL;
+        e = e ? e : none;
+        st->morph_id = (int8_t)((uint8_t)id | 0x80u);
+        st->morph_timer = 0;
+        if (e[4] == 0u) {
+            morph_show(m, mem, rd_be32u(e));
+            return;
+        }
+        st->morph_timer = (uint8_t)(e[4] - 2u);
+        anim_morph_start(m, mem, rd_be32u(e), e[4], obj_word6);
+        return;
+    }
+    if (st->morph_timer != 0u) {
+        st->morph_timer--;
+        morph_advance(m);
+        return;
+    }
+    const uint8_t *e = mem ? gmem_at(mem, MORPH_TABLE + ((uint8_t)id & 0x7Fu) * 8u, 8) : NULL;
+    e = e ? e : none;
+    if (e[5] == 4u) {
+        /* Chain to the next morph. */
+        st->morph_id = (int8_t)(e[6] | 0x80u);
+        st->morph_timer = 0;
+        if (e[7] != 0u) {
+            const uint8_t *n = gmem_at(mem, MORPH_TABLE + (uint32_t)e[6] * 8u, 8);
+            st->morph_timer = (uint8_t)(e[7] - 2u);
+            if (n) {
+                anim_morph_start(m, mem, rd_be32u(n), e[7], obj_word6);
+            }
+            return;
+        }
+    }
+    morph_show(m, mem, rd_be32u(e));
 }
 
 static void draw_bone_part(struct model_render_ctx *ctx,

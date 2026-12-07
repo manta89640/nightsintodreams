@@ -15,6 +15,7 @@
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
+#include "player_draw.h"
 #include "terrain.h"
 
 /* The game files a stage needs, as loaded. */
@@ -26,8 +27,10 @@ struct stage_files {
     const uint8_t *grd;      /* GRD*.BIN, at 0x00200000 */
     uint8_t *grd_mut;        /* writable copy of GRD*.BIN for stages that deform it (Rubber) */
     uint32_t grd_size;
-    const uint8_t *rd_hdr;   /* RD2PH.BIN, at 0x06098000 (Snow only; NULL otherwise) */
+    const uint8_t *rd_hdr;   /* RD*PH.BIN, at 0x06098000 */
     uint32_t rd_hdr_size;
+    const uint8_t *pcomh;    /* PCOMH.BIN, at 0x06080000 */
+    uint32_t pcomh_size;
     const uint8_t *plmot;    /* PLMOT.BIN */
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
@@ -45,6 +48,21 @@ struct stage_play {
     struct obj_node *pl_obj;
     struct obj_node *cam_obj;
     struct mtx_stack ms;
+    struct gmem mem;         /* the model data and morph buffers at their game addresses */
+    struct anim_morph morph; /* NiGHTS' morph buffers, shared by both NiGHTS */
+    /* Set by the caller to draw the player and the palace's NiGHTS on draw
+     * ticks, with the light slots (D_060FEAAC, D_060FEB0C: 0 for the player,
+     * 1 for the rest) until the light manager is ported. */
+    struct player_draw_target *draw;
+    int32_t light_dir[2][3];
+    uint16_t light_ramp[2][64];
+    struct {                 /* NiGHTS waiting in the Ideya Palace (player_obj_p2) */
+        struct obj_node *obj;
+        struct player_state ps; /* work blocks D_06021B8C, D_06021BCC; pose D_06021C0C */
+        uint8_t step;        /* its handler: 0 func_060221B0, 1 func_06022208, 2 waiting */
+        uint8_t wake;        /* r12+40: its reaction to the child (P2_*) */
+    } p2;
+    uint8_t p2_spawned;      /* the palace's obj+14 */
     struct terrain_state terrain;
     struct land land;
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */

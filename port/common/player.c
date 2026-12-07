@@ -1550,41 +1550,7 @@ static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
     }
 }
 
-/* func_0602AFD4: NiGHTS vertex-morph timer (morph_id / morph_timer). */
-static void flight_morph_step(struct player_state *ps, const struct player_world *w)
-{
-    if (!w->nights) {
-        return;
-    }
-    uint32_t tbl = 0x0602AF64u - 0x06004000u;
-    int8_t id = ps->anim.morph_id;
-    if (id >= 0) {
-        ps->anim.morph_id = (int8_t)((uint8_t)id | 0x80u);
-        ps->anim.morph_timer = 0;
-        uint32_t off = tbl + (uint32_t)(uint8_t)id * 8u;
-        if (off + 8u <= w->nights_size) {
-            uint8_t dur = w->nights[off + 4];
-            if (dur != 0u) {
-                ps->anim.morph_timer = (uint8_t)(dur - 2u);
-            }
-        }
-        return;
-    }
-    if (ps->anim.morph_timer != 0u) {
-        ps->anim.morph_timer--;
-        return;
-    }
-    uint32_t off = tbl + (uint32_t)((uint8_t)id & 0x7Fu) * 8u;
-    if (off + 8u <= w->nights_size && w->nights[off + 5] == 4u) {
-        uint8_t next_id = w->nights[off + 6];
-        uint8_t next_dur = w->nights[off + 7];
-        ps->anim.morph_id = (int8_t)(next_id | 0x80u);
-        ps->anim.morph_timer = (next_dur != 0u) ? (uint8_t)(next_dur - 2u) : 0u;
-    }
-}
-
-/* func_06024BE0: timers and the face, after any form's update. */
-static void player_common(struct player_state *ps, struct obj_node *obj,
+void player_common(struct player_state *ps, struct obj_node *obj,
                           const struct player_world *w)
 {
     uint8_t inv = (uint8_t)((uint32_t)obj->b.work64 >> 24);
@@ -1592,7 +1558,7 @@ static void player_common(struct player_state *ps, struct obj_node *obj,
         obj->b.work64 = (int32_t)(((uint32_t)obj->b.work64 & 0x00FFFFFFu) | ((uint32_t)(inv - 1) << 24));
     }
     if ((body_word6(obj) & 0x70u) == 0u) {
-        flight_morph_step(ps, w);
+        anim_morph_step(w->morph, &ps->anim, body_word6(obj), w->mem);
     }
     face_step(ps, obj, w);
     if (ps->trick & 15u) {
@@ -1715,11 +1681,8 @@ void player_update(struct player_state *ps, struct obj_node *obj,
 /* D_06021F28: which child each dream starts with. */
 static const uint8_t stage_child[12] = { 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1 };
 
-void player_init(struct player_state *ps, struct obj_node *obj,
-                 const struct player_world *w)
+void player_reset(struct player_state *ps, struct obj_node *obj)
 {
-    uint8_t stage = w->gs->stage;
-    /* func_060220A4 */
     memset(ps, 0, sizeof(*ps));
     obj->b.vx = 0;
     obj->b.vy = 0;
@@ -1729,7 +1692,17 @@ void player_init(struct player_state *ps, struct obj_node *obj,
     ps->r12_56 = (int32_t)0xFFE00000;
     ps->head_height = 34;
     ps->motion_wait = -1;
-    ps->anim.motion_cur = 0;
+}
+
+void player_init(struct player_state *ps, struct obj_node *obj,
+                 const struct player_world *w)
+{
+    uint8_t stage = w->gs->stage;
+    /* func_06021E2A first snaps NiGHTS' morph buffers to NiGHTS' own form. */
+    if (w->morph) {
+        anim_morph_start(w->morph, w->mem, NIGHTS_PARTS, 1, body_word6(obj));
+    }
+    player_reset(ps, obj);
 
     /* func_06021E2A, as the stage loader (game mode 13) runs it */
     ps->flags |= PLAYER_MOVE_LOCK | PLAYER_INPUT_LOCK;

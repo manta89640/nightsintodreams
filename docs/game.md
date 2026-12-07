@@ -107,16 +107,20 @@ overhangs `func_06010348`, `func_06010BA4`).
 It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
 with its own frame and all its objects; the port sets the stage up its own way
 (`stage_demo_init`) and runs its frame. The player object, its work blocks, the camera object,
-GBR's camera block and the two objects' places in the lists match from the start state on:
+GBR's camera block and the two objects' places in the lists match from the start state on
+(the first column below). Separately, the player's draw is compared: NiGHTS' morph buffers,
+each part `poly_draw_model` draws for the player or the palace's NiGHTS (model and matrix) and
+the Gouraud colours they write, with the game's own light fed to the port (second column,
+`EXACT_DRAW_TICKS`):
 
-| Demo | Exact ticks | First divergence |
-|---|---:|---|
-| DEMO00 (Alps) | 1254 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
-| DEMO02 (Snow) | 973 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
-| DEMO04 (Forest) | 875 | child triggers a stage object (`pl+30`, course `1`) |
-| DEMO06 (Ocean) | 1491 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
-| DEMO08 (Rubber) | 939 | child yaw differs by `0x200` near the Ideya Palace (`pl+4`) |
-| DEMO10 (Magnet) | 1428 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| Demo | Exact ticks | Draw exact | First divergence |
+|---|---:|---:|---|
+| DEMO00 (Alps) | 1254 | 1255 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO02 (Snow) | 973 | 1841 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
+| DEMO04 (Forest) | 875 | 877 | child triggers a stage object (`pl+30`, course `1`) |
+| DEMO06 (Ocean) | 1491 | 1491 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
+| DEMO08 (Rubber) | 939 | 939 | child yaw differs by `0x200` near the Ideya Palace (`pl+4`) |
+| DEMO10 (Magnet) | 1428 | 1429 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child
@@ -132,5 +136,13 @@ height `func_0603EF88`, Nightmaren #1 `func_060344F0`), and NiGHTS' normal fligh
 `func_06023954`, `func_0602AFD4`, `func_06025E7E`, `func_0602641C`). Not ported: the stage's
 interactive objects (rings, blue chips, Ideya Captures, enemies, currents, course triggers),
 tricks (`D_06024C60`), paraloops, and special camera curve opcodes (`-2..-6` in `func_06031BA4`).
+
+The draw adds: the player's light, form and body (`func_06028904`, `func_06028CC8`), NiGHTS'
+morph buffers (`func_0602AFD4`, `func_0602B0A8`), and the NiGHTS waiting in the Ideya Palace
+(`player_obj_p2`): spawned by the palace when the child comes within 256 units
+(`func_0603D9E8`), set up by `func_060221B0` and `func_06022208`, then turning to watch the child
+and waking up as it comes closer (`.L060222A0`, `func_06022390`..`func_06022564`). Not ported:
+the light manager (`func_0604E2B8`; the replay feeds the port the game's light slots), the
+special draw `func_06029518` (`r12+1` bit 1), and the face textures `func_0602B226` writes.
 curves for flight (`func_06031BA4`), Snow's overhangs (`func_06010348`) and the slave SH-2's and
 VBlank's drawing, which only the emulator runs.

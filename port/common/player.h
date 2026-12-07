@@ -111,6 +111,8 @@ struct player_world {
     uint32_t nights_size;
     int16_t cam_yaw;             /* the camera object's yaw (cam_obj+24) */
     uint8_t *dash_stock;         /* play_state[7]: boost bars available */
+    const struct gmem *mem;      /* model data: 0NIGHTS, PCOMH, RD*PH, the morph buffers */
+    struct anim_morph *morph;    /* NiGHTS' morph buffers, shared by every NiGHTS */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10
@@ -133,6 +135,15 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj);
  * (func_06021E2A via func_060220A4, as game mode 13 runs it). */
 void player_init(struct player_state *ps, struct obj_node *obj,
                  const struct player_world *w);
+
+/* func_060220A4: clears the work blocks and the object's motion for a new
+ * player-type object. */
+void player_reset(struct player_state *ps, struct obj_node *obj);
+
+/* func_06024BE0: what every player-type object does each tick after its
+ * form's update: timers, NiGHTS' morph, the face. */
+void player_common(struct player_state *ps, struct obj_node *obj,
+                   const struct player_world *w);
 
 /* Switch from child to NiGHTS when entering the Ideya Palace (func_06026880). */
 void player_enter_flight(struct player_state *ps, struct obj_node *obj,

@@ -64,6 +64,27 @@ static const uint16_t ideya_ang_ofs[6][4] = {
     { 0xA000, 0x2000, 0xE000, 0x6000 },
 };
 
+/* func_06028904 and func_06028CC8, for the caller's draw target. The player
+ * has light slot 0, every other body slot 1. */
+static void draw_body(struct stage_play *sp, const struct obj_node *obj,
+                      const struct player_state *ps, int slot)
+{
+    if (!sp->draw) {
+        return;
+    }
+    struct player_draw_env env = {
+        .mem = &sp->mem,
+        .light_dir = sp->light_dir[slot],
+        .light_ramp = sp->light_ramp[slot],
+        .cam_yaw = sp->cam.gbr_yaw,
+        .cam_pitch = sp->cam.pitch,
+        .stage = sp->gs.stage,
+        .draw_pass = sp->gs.draw_pass,
+        .two_player = 0,
+    };
+    player_draw(sp->draw, &env, &sp->ms, obj, ps);
+}
+
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
@@ -91,6 +112,7 @@ static void player_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     }
     sp->pw.cam_yaw = sp->cam.yaw;
     player_update(&sp->pl, obj, &sp->pw);
+    draw_body(sp, obj, &sp->pl, 0);
 }
 
 /* PRG5P 0x060BF3D8: spawn a damped sine ripple on Rubber's bounce amplitude. */
@@ -288,6 +310,190 @@ static void rubber_ripple_handler(struct obj_sys *sys, struct obj_node *obj, voi
 
 /* func_0603D9B6 / func_0603E438 / func_0603E4D0: Ideya Palace roof clamp,
  * child-to-NiGHTS dualization trigger, and camera distance ease-out. */
+/* D_0603BF0C: where NiGHTS waits in each dream's Ideya Palace. */
+static const int16_t p2_pos[6][3] = {
+    { 0x0FFF, 0x08CB, 0x0B40 }, { 0x14AB, 0x0A71, 0x069D }, { 0x1C05, 0x066B, 0x04C0 },
+    { 0x0DB5, 0x02CE, 0x0DE0 }, { 0x1454, 0x0409, 0x0B00 }, { 0x1200, 0x1874, 0x07D5 },
+};
+
+/* The palace NiGHTS' reactions to the child (r12+40), by the child's squared
+ * distance in whole units. Comments name each one's function. */
+enum {
+    P2_FAR,        /* func_06022390 */
+    P2_LEAVING,    /* func_060223D4 */
+    P2_NEAR,       /* func_06022444 */
+    P2_NEARER,     /* func_060224B8 */
+    P2_CLOSE,      /* func_06022508 */
+    P2_CLOSEST,    /* func_06022548 */
+    P2_DUALIZED,   /* func_06022564: the child has become NiGHTS */
+};
+
+static void p2_react(struct stage_play *sp, int32_t d2)
+{
+    struct player_state *ps = &sp->p2.ps;
+    int odd = (sp->gs.tick_count & 1u) != 0u;
+    int16_t look = odd ? 0x52 : 0x53;
+    switch (sp->p2.wake) {
+    case P2_FAR:
+        if (d2 < 0x10000) {
+            ps->anim.motion_req = odd ? 0x3A : 0x3B;
+            ps->anim.morph_id = 0;
+            sp->p2.wake = P2_NEAR;
+            ps->anim.alt_next = look;
+        }
+        break;
+    case P2_LEAVING:
+        if (d2 >= 0x24000) {
+            ps->anim.motion_req = 0x3C;
+            ps->anim.morph_id = 7;
+            sp->p2.wake = P2_FAR;
+        } else if (d2 < 0x10000) {
+            if (sp->dualized < 0) {
+                ps->anim.motion_req = 0x40;
+                sp->p2.wake = P2_DUALIZED;
+            } else {
+                ps->anim.motion_req = 0x55;
+                sp->p2.wake = P2_NEAR;
+                ps->anim.alt_next = look;
+            }
+        }
+        break;
+    case P2_NEAR:
+        if (d2 >= 0x10000) {
+            ps->anim.motion_req = 0x5D;
+            ps->anim.alt_next = 0x45;
+            sp->p2.wake = P2_LEAVING;
+        } else if (d2 < 0x9000) {
+            if (sp->dualized < 0) {
+                ps->anim.alt_next = 0x40;
+                sp->p2.wake = P2_DUALIZED;
+            } else {
+                ps->anim.motion_req = 0x43;
+                sp->p2.wake = P2_NEARER;
+                ps->anim.alt_next = look;
+            }
+        }
+        break;
+    case P2_NEARER:
+        if (d2 >= 0x9000) {
+            ps->anim.motion_req = 0x5D;
+            ps->anim.alt_next = 0x5B;
+            sp->p2.wake = P2_NEAR;
+        } else if (d2 < 0x4000) {
+            ps->anim.motion_req = look;
+            sp->p2.wake = P2_CLOSE;
+        }
+        break;
+    case P2_CLOSE:
+        if (d2 >= 0x4000) {
+            ps->anim.motion_req = 0x3F;
+            ps->anim.alt_next = 0x59;
+            sp->p2.wake = P2_NEARER;
+        } else if (d2 < 0x1000) {
+            ps->anim.motion_req = 0x57;
+            sp->p2.wake = P2_CLOSEST;
+        }
+        break;
+    case P2_CLOSEST:
+        if (d2 >= 0x1000) {
+            ps->anim.motion_req = 0x42;
+            sp->p2.wake = P2_CLOSE;
+        }
+        break;
+    case P2_DUALIZED:
+        if (d2 < 0x10000) {
+            sp->p2.wake = P2_LEAVING;
+        } else if (sp->pl.anim.motion_req == 0xAE) {
+            ps->anim.motion_req = 0x44;
+        }
+        break;
+    }
+}
+
+/* func_06022EE8: the palace NiGHTS' animation step, then its draw. */
+static void p2_animate_and_draw(struct stage_play *sp)
+{
+    struct obj_node *o = sp->p2.obj;
+    uint16_t word6 = (uint16_t)(o->b.work0[6] << 8 | o->b.work0[7]);
+    anim_step(&sp->p2.ps.anim, sp->pw.anim_dir, sp->pw.plmot, sp->pw.plmot_size,
+              &o->b.rot_x, o->b.rot_z, word6);
+    draw_body(sp, o, &sp->p2.ps, 1);
+}
+
+/* NiGHTS in the Ideya Palace: player-type code with its own work blocks,
+ * spawned by the palace when the child comes near. While the child is the
+ * child it turns to watch it and wakes up as it comes closer. */
+static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    struct player_state *ps = &sp->p2.ps;
+    const struct obj_node *pl = sp->pl_obj;
+
+    if (sp->p2.step == 0) {
+        /* func_060221B0: waits for a draw tick */
+        if (sp->gs.draw_pass == 0) {
+            return;
+        }
+        player_reset(ps, obj);
+        obj->b.work0[6] = 0x00;
+        obj->b.work0[7] = 0x01;
+        obj->b.gouraud = 0x190E;
+        ps->anim.morph_id = 7;
+        ps->anim.motion_req = 54;
+        ps->anim.motion_cur = 54;
+        ps->anim.blend_timer = 0;
+        ps->anim.frame = 0;
+        sp->p2.step = 1;
+        obj->handler_id = 0x06022208u;
+        p2_animate_and_draw(sp);
+        return;
+    }
+    if (sp->p2.step == 1) {
+        /* func_06022208, as motion 0x36 starts it: to its place in the palace */
+        const int16_t *pos = p2_pos[(sp->gs.stage >> 1) % 6u];
+        obj->b.x = (int32_t)pos[0] << 16;
+        obj->b.y = (int32_t)pos[1] << 16;
+        obj->b.z = (int32_t)pos[2] << 16;
+        obj->b.rot_x = obj->b.rot_y = obj->b.rot_z = 0;
+        sp->p2.wake = P2_FAR;
+        obj->b.work0[0] = 1;
+        obj->b.draw_flags |= OBJ_DRAW_HIDDEN;
+        sp->p2.step = 2;
+        obj->handler_id = 0x060222A0u;
+    }
+
+    /* .L060222A0 */
+    if ((pl->b.work0[7] & 0x70u) == 0u) {
+        return;   /* the player is NiGHTS */
+    }
+    /* Lights its colours only one tick in 17. */
+    if (--obj->b.work0[0] == 0) {
+        obj->b.work0[0] = 16;
+        obj->b.draw_flags ^= OBJ_DRAW_HIDDEN;
+        if (!(obj->b.draw_flags & OBJ_DRAW_HIDDEN)) {
+            obj->b.work0[0] = 1;
+        }
+    }
+    int32_t dx = pl->b.x - obj->b.x, dz = pl->b.z - obj->b.z;
+    int32_t d2 = math_mul_hi(dx, dx) + math_mul_hi(dz, dz);
+    if (d2 >= 0x27100) {
+        player_common(ps, obj, &sp->pw);
+        return;
+    }
+    obj->b.rot_x = math_atan2(dx, dz);
+    p2_react(sp, d2);
+    player_common(ps, obj, &sp->pw);
+    p2_animate_and_draw(sp);
+}
+
+/* obj_find_near_player for one player: the 3D distance against range. */
+static int near_player(const struct obj_node *pl, int32_t x, int32_t y, int32_t z, int32_t range)
+{
+    int32_t dx = pl->b.x - x, dy = pl->b.y - y, dz = pl->b.z - z;
+    return math_mul_hi(dx, dx) + math_mul_hi(dy, dy) + math_mul_hi(dz, dz) < math_mul_hi(range, range);
+}
+
 static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
@@ -301,6 +507,22 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     int32_t py = palace_pose[si].y;
     int32_t pz = palace_pose[si].z;
     struct obj_node *pl = sp->pl_obj;
+
+    /* func_0603D9E8: NiGHTS appears in the palace as the child comes near,
+     * and the Nightmaren manager is told. */
+    if (!sp->p2_spawned && near_player(pl, px, py, pz, 0x01000000)) {
+        sp->p2_spawned = 1;
+        sp->nightmaren.mgr_mask = 1;
+        sp->nightmaren.mgr_cmd = 2;
+        int failed = 0;
+        struct obj_node *n = obj_alloc(&sp->gs.objs, OBJ_LIST_MANAGER, &failed);
+        if (n) {
+            n->handler = p2_handler;
+            n->handler_id = 0x060221B0u;
+            sp->p2.obj = n;
+            sp->p2.step = 0;
+        }
+    }
 
     /* Keep player below palace roof when horizontally inside +-0x52. */
     int32_t ax = pl->b.x - px;
@@ -826,9 +1048,18 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->path.course_list_addr = path_stage_course_addr(stage);
     sp->ground.grd = f->grd_mut ? f->grd_mut : f->grd;
     sp->ground.grd_size = f->grd_size;
-    sp->ground.rd_hdr = f->rd_hdr;
-    sp->ground.rd_hdr_size = f->rd_hdr_size;
+    if (stage == 2) {        /* Snow's overhangs */
+        sp->ground.rd_hdr = f->rd_hdr;
+        sp->ground.rd_hdr_size = f->rd_hdr_size;
+    }
     sp->ground.stage = stage;
+    gmem_add(&sp->mem, MORPH_RAM_BASE, sp->morph.ram, sizeof sp->morph.ram);
+    gmem_add(&sp->mem, 0x06004000u, f->nights, f->nights_size);
+    gmem_add(&sp->mem, 0x06080000u, f->pcomh, f->pcomh_size);
+    gmem_add(&sp->mem, 0x06098000u, f->rd_hdr, f->rd_hdr_size);
+    gmem_add(&sp->mem, PRG_OVERLAY_BASE, f->prg, f->prg_size);
+    sp->pw.mem = &sp->mem;
+    sp->pw.morph = &sp->morph;
     if (stage == 8 && f->grd_mut && f->grd_size >= 8u) {
         sp->land.grd = f->grd_mut;
         sp->land.grd_size = f->grd_size;

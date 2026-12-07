@@ -6,13 +6,13 @@
 
 #include <stdint.h>
 
+#include "gmem.h"
 #include "model.h"
 #include "mtx.h"
 #include "vdp1_cmd.h"
 
 #define ANIM_BONE_COUNT   15
 #define ANIM_ANGLE_COUNT  45  /* 15 bones * 3 Euler axes (rz, ry, rx) */
-#define ANIM_MORPH_VERTS  306 /* vertices in all 15 NiGHTS parts */
 #define PLMOT_BASE_ADDR   0x002A0000u /* where the game loads PLMOT.BIN */
 
 /* Entry in the motion table D_06029ED4 (16 bytes, big-endian). */
@@ -46,12 +46,17 @@ struct anim_state {
     struct anim_pose pose;
 };
 
-/* Morph buffers: verts at D_06026CA4, delta at D_06027AB4. */
-struct anim_morph_buf {
-    int32_t verts[ANIM_MORPH_VERTS * 3];
-    int32_t delta[ANIM_MORPH_VERTS * 3];
-    uint32_t part_npts[ANIM_BONE_COUNT];
-    uint8_t timer;
+/* NiGHTS' morph buffers: an image of game RAM 0x06026B00..0x060288C4, big-endian
+ * as the game keeps it, so model headers in it can point into it. */
+#define MORPH_RAM_BASE 0x06026B00u
+#define MORPH_PARTS    0x06026B00u /* D_06026B00: the 15 parts drawn for NiGHTS */
+#define MORPH_HEADERS  0x06026B3Cu /* 15 model headers over the vertices below */
+#define MORPH_VERTS    0x06026CA4u /* the morphing vertices (300 at most) */
+#define MORPH_DELTAS   0x06027AB4u /* their per-tick steps */
+#define MORPH_RAM_END  0x060288C4u
+
+struct anim_morph {
+    uint8_t ram[MORPH_RAM_END - MORPH_RAM_BASE];
 };
 
 void anim_read_dir_entry(const uint8_t *dir_be, int16_t motion_id,
@@ -73,15 +78,18 @@ void anim_step(struct anim_state *st,
                const uint8_t *plmot, uint32_t plmot_size,
                int16_t *obj_rot_x, int16_t obj_rot_z, uint16_t obj_work6);
 
-/* Starts a linear morph from the current verts to the target parts
- * (big-endian) over `duration` ticks, a power of two (func_0602B0A8). */
-void anim_morph_start(struct anim_morph_buf *mb,
-                      const uint8_t *const target_pts_be[ANIM_BONE_COUNT],
-                      const uint32_t part_npts[ANIM_BONE_COUNT],
-                      uint8_t duration);
+#define NIGHTS_PARTS 0x06055BCCu /* D_06055BCC: NiGHTS' own form */
 
-/* func_0602AFD4 */
-void anim_morph_step(struct anim_morph_buf *mb);
+/* func_0602B0A8: point the drawn parts at headers over the morph vertices and
+ * take the first of dur steps (a power of two) toward the target parts. */
+void anim_morph_start(struct anim_morph *m, const struct gmem *mem,
+                      uint32_t parts, uint8_t dur, uint16_t obj_word6);
+
+/* func_0602AFD4: one tick of NiGHTS' form morph. Starts, steps or ends a
+ * morph by morph_id and morph_timer; the morph table and the target parts are
+ * read through mem (0NIGHTS, PCOMH, RD*PH). */
+void anim_morph_step(struct anim_morph *m, struct anim_state *st,
+                     uint16_t obj_word6, const struct gmem *mem);
 
 /* Draws the 15 parts posed by `pose` (func_06028CC8). bones_be holds each
  * bone's offset from its parent, 3 big-endian 16.16 values (e.g. 0x06055C08).
