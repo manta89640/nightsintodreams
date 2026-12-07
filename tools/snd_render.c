@@ -1,5 +1,5 @@
 /* Host harness for port/common/snd.c: renders one song to a WAV file.
- *   snd_render <x.SND bin> <x.SEQ bin> <seq bank offset> <song> <seconds> <out.wav>
+ *   snd_render <x.SND bin> <x.SEQ bin> <seq bank offset> <song> <seconds> <out.wav> <SDDRVS.TSK>
  * Built and driven by tools/snd_render.py. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,8 +28,8 @@ static void put16(FILE *f, unsigned v) { fputc(v, f); fputc(v >> 8, f); }
 
 int main(int argc, char **argv)
 {
-    if (argc != 7) {
-        fprintf(stderr, "usage: snd_render SND SEQ offset song seconds out.wav\n");
+    if (argc != 8) {
+        fprintf(stderr, "usage: snd_render SND SEQ offset song seconds out.wav SDDRVS.TSK\n");
         return 2;
     }
     size_t snd_size, seq_size;
@@ -41,6 +41,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "snd_render: cannot read input\n");
         return 1;
     }
+    size_t drv_size;
+    unsigned char *drv = slurp(argv[7], &drv_size);
+    if (drv)
+        snd_driver(drv, drv_size);
     static struct snd_banks banks;
     static struct snd_song s;
     snd_banks_parse(&banks, snd, snd_size);

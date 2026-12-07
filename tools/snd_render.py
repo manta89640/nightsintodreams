@@ -65,8 +65,9 @@ def main() -> int:
     build()
     OUT.mkdir(parents=True, exist_ok=True)
     out = OUT / f"{a.stage}_{a.song:02}.wav"
+    driver = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
     return subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
-                           str(out)]).returncode
+                           str(out), str(driver)]).returncode
 
 
 if __name__ == "__main__":

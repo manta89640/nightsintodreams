@@ -121,23 +121,61 @@ static uint32_t pitch_step(int cents)
     return r > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)r;
 }
 
+/* ---- pitch, as the driver computes it (SDDRVS.TSK 0x1486-0x14EE) ---------- */
+
+#define DRV_OCTAVES 0x3FE4      /* 256 bytes: OCT in the high nibble, note in the low */
+#define DRV_FNS     0x40A4      /* 12 x 128 bytes: low byte of FNS */
+static const uint8_t *drv;
+static size_t drv_size;
+
+void snd_driver(const uint8_t *tsk, size_t size)
+{
+    drv = size > DRV_FNS + 12 * 128 ? tsk : NULL;
+    drv_size = size;
+}
+
+static uint8_t drv_byte(size_t off)
+{
+    return off < drv_size ? drv[off] : 0;
+}
+
+/* pitch: 8.8 semitones from bend and fine tune. Index arithmetic is the driver's,
+ * including where it runs past the end of its octave table (the FM modulators
+ * of some voices sit there). */
+static uint32_t driver_step(unsigned key, unsigned unity, int pitch)
+{
+    if (!drv)
+        return pitch_step(((int)key - (int)unity) * 100 + pitch * 100 / 256);
+    unsigned word = (unsigned)pitch & 0xFFFF;
+    unsigned idx = ((word >> 8) + key + 96 - unity) & 255;
+    unsigned t = drv_byte(DRV_OCTAVES + idx);
+    int oct = (int8_t)(uint8_t)t >> 4;
+    unsigned fi = (((t << 8) | (word & 0xFF)) & 0x0FFE) >> 1;
+    unsigned fns = drv_byte(DRV_FNS + fi) + 256u * ((fi >= 495) + (fi >= 899) + (fi >= 1241));
+    /* SCSP: 2^OCT * (1024 + FNS) / 1024 source samples per output sample */
+    uint64_t step = (uint64_t)(1024 + fns) << 22;
+    step = oct >= 0 ? step << oct : step >> -oct;
+    return step > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)step;
+}
+
 static void voice_gain(struct snd_song *s, struct snd_voice *v, unsigned vel)
 {
     const uint8_t *l = v->layer;
     static const int16_t disdl_db[8] = { -1, 36, 30, 24, 18, 12, 6, 0 };
     unsigned disdl = l[24] >> 5, dipan = l[24] & 0x1F;
-    if (disdl_db[disdl] < 0) {
+
+    /* What the slot outputs (and what FM reads): total level, 0.375 dB a step, and velocity. */
+    v->level = gain_of(l[15] * 96) * (int32_t)vel / 127;
+
+    if (disdl_db[disdl] < 0) {                               /* no direct output: FM source only */
         v->gain_l = v->gain_r = 0;
         return;
     }
-    int32_t att = l[15] * 96 + disdl_db[disdl] * 256;        /* TL: 0.375 dB a step */
-    int32_t g = gain_of(att);
-    g = g * vel / 127 * s->volume[v->ch] / 127 * s->expression[v->ch] / 127;
+    int32_t g = gain_of(disdl_db[disdl] * 256);
+    g = g * s->volume[v->ch] / 127 * s->expression[v->ch] / 127;
 
-    int32_t pan_att = (dipan & 15) * 3 * 256;                /* 3 dB a step, 15 = mute */
+    int32_t pan_att = (dipan & 15) == 15 ? ATT_FULL : (dipan & 15) * 3 * 256;   /* 3 dB a step */
     int32_t gl = g, gr = g;
-    if ((dipan & 15) == 15)
-        pan_att = ATT_FULL;
     if (dipan & 0x10)
         gl = gl * gain_of(pan_att) >> 15;
     else
@@ -171,6 +209,7 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         return;
     const uint8_t *bank = s->banks->bank[s->bank[ch]];
     size_t bank_size = s->banks->size[s->bank[ch]];
+    struct snd_voice *prev = NULL;
 
     for (unsigned i = 0; i < layers; i++) {
         const uint8_t *l = voice + 4 + i * LAYER_BYTES;
@@ -199,9 +238,19 @@ static void note_on(struct snd_song *s, unsigned ch, unsigned key, unsigned vel,
         v->env_stage = ENV_ATTACK;
         v->bend_range = voice[0];
         /* At the layer's unity key the sample plays at 44.1 kHz. */
-        int cents = ((int)key - l[25]) * 100 + (int8_t)l[26] * 50 / 128;
-        v->step = pitch_step(cents);
+        v->unity = l[25];
+        v->fine = (int8_t)l[26];
+        v->step = driver_step(key, v->unity, v->fine);
         voice_gain(s, v, vel);
+        v->serial = ++s->serial;
+        v->mdl = l[16] >> 4;
+        /* A layer flagged 0x20 is modulated by the layer before it (the driver
+         * points its MDXSL/MDYSL at that slot); other FM layers feed back on themselves. */
+        if (v->mdl >= 5 && (l[2] & 0x20) && prev) {
+            v->fm_src = prev;
+            v->fm_src_serial = prev->serial;
+        }
+        prev = v;
     }
 }
 
@@ -252,39 +301,88 @@ static int32_t fetch(const struct snd_voice *v, uint32_t i)
     return v->pcm8 ? (int32_t)v->pcm8[i] * 256 : (int16_t)be16(v->pcm16 + i * 2);
 }
 
-static void mix_voice(struct snd_song *s, struct snd_voice *v, int32_t *acc, unsigned frames)
+/* Wraps a sample index into the sample: past the end it continues in the loop. */
+static bool wrap(const struct snd_voice *v, int64_t *i)
 {
-    uint64_t step = v->step;
-    if (s->bend[v->ch]) {
-        int cents = s->bend[v->ch] * (int)v->bend_range * 100 / 8192;
-        step = (uint64_t)v->step * pitch_step(cents) >> 32;
+    if (*i < 0)
+        *i = 0;
+    if (*i < (int64_t)v->loop_end)
+        return true;
+    uint32_t len = v->loop_end - v->loop_start;
+    if (v->loop_mode == 0 || !len)
+        return false;
+    *i = v->loop_start + (*i - v->loop_start) % len;
+    return true;
+}
+
+/* One sample of a slot: its output before the direct send, as FM sees it. */
+static int32_t slot_sample(struct snd_voice *v, uint32_t step)
+{
+    int32_t mod = 0;
+    if (v->mdl >= 5) {
+        /* MAME's SCSP: ((x + y) / 2) << 10 >> (26 - MDL) samples, doubled for 16-bit */
+        int32_t src = v->out_prev2;
+        if (v->fm_src)
+            src = v->fm_src->serial == v->fm_src_serial && v->fm_src->on ? v->fm_src->out : 0;
+        mod = (src << 10) >> (26 - v->mdl);
+        if (!v->pcm8)
+            mod <<= 1;
     }
 
-    for (unsigned f = 0; f < frames && v->on; f++) {
-        if ((f & (ENV_BLOCK - 1)) == 0)
-            envelope(v);
-        uint32_t i = (uint32_t)(v->pos >> 32);
-        if (i >= v->loop_end) {
-            if (v->loop_mode == 0) {
-                v->on = false;
-                break;
+    int64_t i = (int64_t)(v->pos >> 32);
+    if (!wrap(v, &i)) {
+        v->on = false;
+        return 0;
+    }
+    v->pos = (uint64_t)i << 32 | (uint32_t)v->pos;           /* keep the base position wrapped */
+    int64_t a_i = i + mod, b_i = a_i + 1;
+    int32_t a = wrap(v, &a_i) ? fetch(v, (uint32_t)a_i) : 0;
+    int32_t b = wrap(v, &b_i) ? fetch(v, (uint32_t)b_i) : a;
+    int32_t frac = (int32_t)((v->pos >> 17) & 0x7FFF);
+    int32_t smp = a + (((b - a) * frac) >> 15);
+
+    int32_t g = v->env_stage == ENV_ATTACK ? (int32_t)(v->attack >> 1) : gain_of(v->env);
+    smp = (smp * g >> 15) * v->level >> 15;
+    v->pos += step;
+    return smp;
+}
+
+static uint32_t voice_step(const struct snd_song *s, const struct snd_voice *v)
+{
+    if (!s->bend[v->ch])
+        return v->step;
+    int bend = s->bend[v->ch] * (int)v->bend_range * 256 / 8192;     /* 8.8 semitones */
+    return driver_step(v->key, v->unity, bend + v->fine);
+}
+
+/* All voices, a sample at a time: carriers read their modulator's output for the
+ * same sample, as the SCSP's slots do in order. */
+static void mix(struct snd_song *s, int32_t *acc, unsigned frames)
+{
+    uint32_t step[SND_VOICES];
+    for (int i = 0; i < SND_VOICES; i++)
+        step[i] = s->voice[i].on ? voice_step(s, &s->voice[i]) : 0;
+
+    for (unsigned f = 0; f < frames; f++, s->samples++) {
+        int32_t l = 0, r = 0;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < SND_VOICES; i++) {
+                struct snd_voice *v = &s->voice[i];
+                if (!v->on || (v->fm_src != NULL) != pass)
+                    continue;
+                if ((s->samples & (ENV_BLOCK - 1)) == 0)
+                    envelope(v);
+                if (!v->on)
+                    continue;
+                int32_t out = slot_sample(v, step[i]);
+                v->out_prev2 = v->out_prev;
+                v->out_prev = out;
+                v->out = out;
+                l += out * v->gain_l >> 15;
+                r += out * v->gain_r >> 15;
             }
-            uint32_t len = v->loop_end - v->loop_start;
-            if (!len) {
-                v->on = false;
-                break;
-            }
-            v->pos -= (uint64_t)len << 32;
-            i = (uint32_t)(v->pos >> 32);
-        }
-        int32_t a = fetch(v, i), b = fetch(v, i + 1 < v->loop_end ? i + 1 : v->loop_start);
-        int32_t frac = (int32_t)((v->pos >> 17) & 0x7FFF);
-        int32_t smp = a + (((b - a) * frac) >> 15);
-        int32_t g = v->env_stage == ENV_ATTACK ? (int32_t)(v->attack >> 1) : gain_of(v->env);
-        smp = smp * g >> 15;
-        acc[f * 2] += smp * v->gain_l >> 15;
-        acc[f * 2 + 1] += smp * v->gain_r >> 15;
-        v->pos += step;
+        acc[f * 2] = l;
+        acc[f * 2 + 1] = r;
     }
 }
 
@@ -500,10 +598,7 @@ void snd_render(struct snd_song *s, int16_t *out, unsigned frames)
             n = until;
         if (!n)
             n = 1;
-        memset(acc, 0, n * 2 * sizeof acc[0]);
-        for (int i = 0; i < SND_VOICES; i++)
-            if (s->voice[i].on)
-                mix_voice(s, &s->voice[i], acc, n);
+        mix(s, acc, n);
         for (unsigned f = 0; f < n * 2; f++) {
             int32_t x = acc[f] >> SND_MIX_SHIFT;
             out[f] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);

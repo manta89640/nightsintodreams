@@ -92,10 +92,39 @@ One track carries all 16 channels. Every event's delta comes before the event ta
 
 All 144 music variants play through without an unknown event.
 
+## Pitch, as the driver computes it
+
+From `SDDRVS.TSK` `0x1486`–`0x14EE`, run for each slot:
+
+1. `pitch` = the channel's bend (8.8 semitones, set by `0x35xx` from the bend value and the
+   voice's bend range) + the layer's fine tune (byte +26, in 1/256 semitone).
+2. `index` = ((`pitch` >> 8) + key + 96 − unity key) & 255.
+3. The byte at `0x3FE4 + index` gives OCT (high nibble, signed) and the note (low nibble).
+   Indexes 0–191 cover −8 to +7 octaves around the unity key. Past +95 semitones the driver
+   reads on into unrelated data, and some FM modulators depend on that: their unity key is 0, so
+   melody notes land there, back near octave 0. Doing the arithmetic properly instead puts them
+   8 octaves too high.
+4. FNS = the byte at `0x40A4 + ((note << 8 | (pitch & 0xFF)) & 0xFFE) / 2`, plus 256 for each of
+   the thresholds 495, 899 and 1241 it reaches (the table is 1024 × (2^(n/12) − 1)).
+5. The slot steps 2^OCT × (1024 + FNS) / 1024 samples per output sample, at 44.1 kHz.
+
+So the port reads both tables from the user's `SDDRVS.TSK` (`snd_driver`).
+
+## FM
+
+Many voices use the SCSP's FM: a slot adds another slot's recent output to its sample read
+position, scaled by its modulation level (layer byte +16, high nibble; 5 and up). In a two-layer
+voice the first layer is the modulator, with no direct output (send level 0), and the second,
+flagged `0x20` in byte +2, is the carrier; presumably the driver points the carrier's MDXSL/MDYSL
+at the modulator's slot. An FM layer without the flag feeds back on itself (MDXSL = MDYSL = 0
+reads the slot's own output from two samples back). The depth follows MAME's SCSP:
+`(x << 10) >> (26 − MDL)` samples, doubled for 16-bit samples. ALPS leans on it most.
+
 ## The port's player
 
-`port/common/snd.c` mixes up to 32 voices (the SCSP's slots) at 44.1 kHz: 8- and 16-bit PCM with
-loops and linear interpolation, pitch from the unity key, fine tune and pitch bend, an AR/D1R/
+`port/common/snd.c` mixes up to 32 voices (the SCSP's slots) at 44.1 kHz, a sample at a time
+with modulators before their carriers: 8- and 16-bit PCM with loops and linear interpolation,
+the driver's pitch computation, FM, an AR/D1R/
 D2R/RR envelope with MAME's SCSP rate tables, total level, direct send level and pan, and channel
 volume, expression and pan. Not modelled yet: velocity tables, pitch envelopes and LFOs, key rate
 scaling, reverse and ping-pong loops, mixer tables and the DSP (reverb). The envelope and level
