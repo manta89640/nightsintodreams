@@ -116,7 +116,7 @@ GBR's camera block and the two objects' places in the lists match from the start
 | DEMO00 (Alps) | 2183 | Capture #0 breaks on pass 2 (`pl+48`; needs paraloop chip suction `func_06017C90`) |
 | DEMO02 (Snow) | 973 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
 | DEMO04 (Forest) | 1852 | NiGHTS hits a stage object (`pl+0`, `0x00010000` vs `0x0007aad0`) |
-| DEMO06 (Ocean) | 1491 | NiGHTS enters Ocean's water/current (`pl+36` `vy` impulse) |
+| DEMO06 (Ocean) | 1818 | NiGHTS underwater dash / merman form (`pl+4`, `r12+9 = 0x0b`) |
 | DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
 | DEMO10 (Magnet) | 1709 | `r13+20` set (`0x0375` vs `0`) |
 

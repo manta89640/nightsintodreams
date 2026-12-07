@@ -1054,6 +1054,214 @@ static void capture0_idle_handler(struct obj_sys *sys, struct obj_node *obj, voi
     }
 }
 
+/* ---- Ocean (stage 6) geyser (PRG4P 0x060B0528 / 0x060B0554 / 0x060B08A0) ---- */
+
+static int32_t rd_w0_i32(const struct obj_node *o, int off)
+{
+    return (int32_t)(((uint32_t)o->b.work0[off] << 24) |
+                     ((uint32_t)o->b.work0[off + 1] << 16) |
+                     ((uint32_t)o->b.work0[off + 2] << 8) |
+                     (uint32_t)o->b.work0[off + 3]);
+}
+
+static void wr_w0_i32(struct obj_node *o, int off, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    o->b.work0[off] = (uint8_t)(u >> 24);
+    o->b.work0[off + 1] = (uint8_t)(u >> 16);
+    o->b.work0[off + 2] = (uint8_t)(u >> 8);
+    o->b.work0[off + 3] = (uint8_t)u;
+}
+
+static void geyser_drop_step_y(struct stage_play *sp, struct obj_node *obj)
+{
+    if (sp->gs.draw_pass != 0u) {
+        int32_t dy = obj->b.vy;
+        if (dy < (int32_t)0xFFF00000) {
+            dy = (int32_t)0xFFF00000;
+        }
+        obj->b.y += dy;
+    }
+}
+
+static void geyser_drop_fade(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    obj->b.vy += 0x00002800;
+    int16_t t = (int16_t)(((uint16_t)obj->b.work0[2] << 8) | obj->b.work0[3]);
+    t--;
+    if (t == 0) {
+        obj_free(sys, obj);
+        return;
+    }
+    obj->b.work0[2] = (uint8_t)((uint16_t)t >> 8);
+    obj->b.work0[3] = (uint8_t)t;
+    geyser_drop_step_y(sp, obj);
+}
+
+static void geyser_drop_fall(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    obj->b.vy += 0x00002800;
+    if (obj->b.vy >= 0x00020000) {
+        obj->b.anim_index = 0;
+        obj->b.work0[0] = 2;
+        obj->b.work0[2] = 0;
+        obj->b.work0[3] = 16;
+        obj->handler = geyser_drop_fade;
+        obj->handler_id = 0x060B0958u;
+    }
+    geyser_drop_step_y(sp, obj);
+}
+
+static void geyser_drop_rise(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    int32_t pidx = obj->b.work64;
+    if (pidx >= 0 && pidx < OBJ_POOL_COUNT) {
+        struct obj_node *par = &sys->pool[pidx];
+        int32_t py = rd_w0_i32(par, 4);
+        if (py >= 0 && obj->b.y < py) {
+            int32_t push = obj->b.vy >> 1;
+            if (push < sp->push_vy) {
+                sp->push_vy = push;
+            }
+            obj->b.vy -= (obj->b.vy >> 2);
+            par->b.anim_index = 0xFFu;
+        }
+    }
+    obj->b.vy += 0x00002800;
+    if (obj->b.vy >= (int32_t)0xFFFE0000) {
+        obj->b.anim_index = 0;
+        obj->b.work0[0] = 1;
+        obj->handler = geyser_drop_fall;
+        obj->handler_id = 0x060B0924u;
+    }
+    geyser_drop_step_y(sp, obj);
+}
+
+static void geyser_drop_init(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.anim_index = 0;
+    obj->b.work0[0] = 0;
+    obj->handler = geyser_drop_rise;
+    obj->handler_id = 0x060B08B8u;
+}
+
+static void geyser_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (obj->b.anim_timer == 0u) {
+        if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+            return;
+        }
+    }
+    struct obj_node *pl = sp->pl_obj;
+    if (obj->b.anim_timer == 0u) {
+        int16_t cnt = (int16_t)((uint32_t)obj->b.work76 >> 16);
+        if (obj->b.anim_index != 0u && pl->b.work0[6] == 0u &&
+            pl->b.course == obj->b.course) {
+            sp->pl.thrust -= (sp->pl.thrust >> 4);
+            cnt++;
+            if (cnt >= 30) {
+                sp->pl.anim.motion_req = 103;
+                cnt = 0;
+                obj->b.anim_timer = 1u;
+                obj->b.vx = pl->b.vx >> 1;
+                obj->b.vy = (int32_t)0xFFE80000 - fxmul(0x00000800, pl->b.y - obj->b.y);
+                obj->b.vz = (int32_t)0xFFF80000;
+                obj->b.work64 = pl->b.y;
+                obj->b.work68 = 0;
+                obj->b.work72 = 0;
+            }
+        }
+        obj->b.anim_index = 0u;
+        if (stage_obj_near_player_2d(sp, obj->b.x, obj->b.z, 0x00200000) >= 0) {
+            if (cnt != 0) {
+                cnt++;
+            }
+            wr_w0_i32(obj, 4, pl->b.y + 0x00100000);
+        } else {
+            wr_w0_i32(obj, 4, -1);
+            cnt = 0;
+        }
+        obj->b.work76 = (int32_t)(((uint32_t)(uint16_t)cnt << 16) |
+                                  ((uint32_t)obj->b.work76 & 0xFFFFu));
+    } else {
+        if (pl->b.work0[6] == 0u) {
+            obj->b.work68 += obj->b.vx;
+            obj->b.vy += 0x00006000;
+            obj->b.work64 += obj->b.vy;
+            obj->b.work72 += obj->b.vz;
+            if (obj->b.work72 > (int32_t)0xFE000000) {
+                sp->pl.flags |= PLAYER_FREE_FLIGHT;
+                pl->b.x = obj->b.x - obj->b.work68;
+                pl->b.y = obj->b.work64;
+                pl->b.z = obj->b.z + obj->b.work72;
+            } else {
+                int32_t ofs = (obj->b.course == 6) ? (int32_t)0xFD6F0000 : 0x07910000;
+                pl->b.course_pos = obj->b.course_pos + ofs + obj->b.work68;
+                pl->b.course = 9;
+                sp->pl.grav_y = obj->b.vy;
+                pl->b.vy = obj->b.vy;
+                sp->pl.flags &= (uint8_t)~PLAYER_FREE_FLIGHT;
+                obj->b.anim_timer = 0u;
+                sp->pl.anim.motion_req = 23;
+            }
+        } else {
+            sp->pl.grav_y = obj->b.vy;
+            pl->b.vy = obj->b.vy;
+            sp->pl.flags &= (uint8_t)~PLAYER_FREE_FLIGHT;
+            obj->b.anim_timer = 0u;
+            sp->pl.anim.motion_req = 23;
+        }
+    }
+
+    if ((sp->gs.tick_count & 1u) != 0u) {
+        int failed = 0;
+        struct obj_node *d = obj_alloc(sys, OBJ_LIST_EFFECT, &failed);
+        if (!failed) {
+            d->handler = geyser_drop_init;
+            d->handler_id = 0x060B08A0u;
+            d->b.work64 = (int32_t)(obj - sys->pool);
+            d->b.x = obj->b.x;
+            d->b.y = obj->b.y + (int32_t)0xFFF00000;
+            d->b.z = obj->b.z;
+            uint32_t seed = ((uint32_t)(uint16_t)obj->b.work16 << 16) | obj->b.color;
+            if (seed == 0u) {
+                seed = 0x2A6D365Au;
+            }
+            uint32_t r9 = seed * 41u;
+            uint32_t r0 = (r9 & 0xFFFFu) + ((r9 >> 16) | (r9 << 16));
+            uint32_t next = (r0 >> 16) | (r0 << 16);
+            if (r0 == next) {
+                next = (uint32_t)(-(int32_t)r0);
+            }
+            obj->b.work16 = (int16_t)(next >> 16);
+            obj->b.color = (uint16_t)next;
+            int32_t jitter = (int32_t)((r0 & 0x0001FFFFu) - 0x0000FFFFu);
+            d->b.vy = rd_w0_i32(obj, 0) + jitter;
+        }
+    }
+}
+
+static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    int16_t raw = (int16_t)(((uint16_t)obj->b.work0[4] << 8) | obj->b.work0[5]);
+    int32_t base_vy = fxmul((int32_t)raw << 8, (int32_t)0xFFF00000);
+    wr_w0_i32(obj, 0, base_vy);
+    wr_w0_i32(obj, 4, -1);
+    obj->b.anim_timer = 0u;
+    obj->b.work76 = 0;
+    obj->handler = geyser_handler;
+    obj->handler_id = 0x060B0554u;
+}
+
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
 static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
@@ -1065,7 +1273,7 @@ static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, vo
 static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *user)
 {
     (void)record_idx;
-    (void)user;
+    struct stage_play *sp = user;
     if (obj->handler_id == 0x0603D8A0u) {
         obj->handler = palace_init_handler;
         return;
@@ -1080,6 +1288,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
     }
     if (obj->handler_id == 0x06042B50u) {
         obj->handler = yellow_star_init_handler;
+        return;
+    }
+    if (sp->gs.stage == 6 && obj->handler_id == 0x060B0528u) {
+        obj->handler = geyser_init_handler;
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -1625,6 +1837,8 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->pw.nights_size = f->nights_size;
     sp->dash_stock = 40;
     sp->pw.dash_stock = &sp->dash_stock;
+    sp->pw.push_vx = &sp->push_vx;
+    sp->pw.push_vy = &sp->push_vy;
     sp->cw.ground = &sp->ground;
     sp->cw.nights = f->nights;
     sp->cw.nights_size = f->nights_size;

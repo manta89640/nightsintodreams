@@ -1370,7 +1370,7 @@ def replay_one(exe, stage, ticks):
 #  - DEMO04 (Forest) tick 875: child touches a course-trigger stage object (crs=1).
 #  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
 #  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
-EXACT_TICKS = {0: 2183, 2: 973, 4: 1852, 6: 1491, 8: 2909, 10: 1709}
+EXACT_TICKS = {0: 2183, 2: 973, 4: 1852, 6: 1818, 8: 2909, 10: 1709}
 
 
 def test_demo_replay(exe, ticks, jobs):

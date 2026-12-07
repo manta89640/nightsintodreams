@@ -111,6 +111,8 @@ struct player_world {
     uint32_t nights_size;
     int16_t cam_yaw;             /* the camera object's yaw (cam_obj+24) */
     uint8_t *dash_stock;         /* play_state[7]: boost bars available */
+    int32_t *push_vx;            /* GBR_PUSH_VX (0x240): one-tick impulse */
+    int32_t *push_vy;            /* GBR_PUSH_VY (0x244): one-tick impulse */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10

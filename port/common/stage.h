@@ -79,6 +79,8 @@ struct stage_play {
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
     uint8_t chips_held;      /* play_state[8]: blue chips held */
     int32_t chips_needed;    /* chips_needed: blue chips left to break Capture #0 */
+    int32_t push_vx;         /* GBR_PUSH_VX (0x240) */
+    int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
     uint32_t rng;            /* GBR+752: LCG RNG */
     uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */

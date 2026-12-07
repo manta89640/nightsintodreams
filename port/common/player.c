@@ -1708,10 +1708,12 @@ static void flight_move(struct player_state *ps, struct obj_node *obj,
     pf.thrust = ps->thrust;
     pf.inertia = ps->inertia;
     pf.grav_y = ps->grav_y;
-    pf.push_vx = 0;
-    pf.push_vy = 0;
+    pf.push_vx = w->push_vx ? *w->push_vx : 0;
+    pf.push_vy = w->push_vy ? *w->push_vy : 0;
     pf.input_flags = ps->held;
     player_step_velocity(&pf, obj);
+    if (w->push_vx) *w->push_vx = 0;
+    if (w->push_vy) *w->push_vy = 0;
     ps->boost_timer = pf.boost_timer;
     ps->pitch_ang = pf.pitch_ang;
     ps->inertia_ang = pf.inertia_ang;
