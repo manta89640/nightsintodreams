@@ -4,14 +4,11 @@
 #include <string.h>
 
 #include "be.h"
+#include "snd_internal.h"
 
 #define LAYER_BYTES 32
-#define TIMER_SEQ   88      /* samples between sequencer steps: the driver's timer B */
-/* Its main loop passes over 8 slots every timer A period of 179 samples, but
- * loses about one period in four: the sequencer interrupt clears timer A's flag
- * along with its own. On the reference the passes average 245-249 samples apart
- * over the six stage songs. */
-#define TIMER_PITCH 246
+#define TIMER_SEQ   SND_TIMER_SEQ
+#define TIMER_PITCH SND_TIMER_PITCH
 
 void (*snd_trace)(const struct snd_song *s, unsigned slot, bool on);
 
@@ -91,10 +88,6 @@ static uint16_t pitch_reg(unsigned key, unsigned unity, int pitch)
 }
 
 /* ---- SCSP slots ------------------------------------------------------------ */
-
-enum { EG_ATTACK, EG_DECAY1, EG_DECAY2, EG_RELEASE };
-
-#define EG_SILENT 0x3C0     /* the slot stops reading its sample from here */
 
 /* DISDL/EFSDL (6 dB a step, 0 off) and DIPAN/EFPAN (3 dB a step off the left,
  * or with bit 4 off the right; 15 mutes it) as left and right gains, 1.14. */
@@ -180,7 +173,7 @@ static void slot_write(struct snd_song *s, unsigned n, unsigned r, unsigned v)
 }
 
 /* Key rate scaling: added to every envelope rate. */
-static unsigned key_scale(const struct snd_slot *t)
+unsigned snd_key_scale(const struct snd_slot *t)
 {
     if (t->krs == 15)
         return 0;
@@ -189,7 +182,7 @@ static unsigned key_scale(const struct snd_slot *t)
 }
 
 /* KYONEX: every slot whose KYONB disagrees with what it is doing starts or releases. */
-static void key_execute(struct snd_song *s)
+void snd_key_execute(struct snd_song *s)
 {
     s->kyonex = false;
     for (unsigned n = 0; n < SND_SLOTS; n++) {
@@ -201,10 +194,11 @@ static void key_execute(struct snd_song *s)
         } else {
             t->eg_phase = EG_ATTACK;
             /* attacks start 60 dB down, except the fastest, which start at full level */
-            t->eg_level = t->rate[EG_ATTACK] + key_scale(t) >= 32 ? 0 : 0x280;
+            t->eg_level = t->rate[EG_ATTACK] + snd_key_scale(t) >= 32 ? 0 : 0x280;
             t->addr = t->frac = 0;
             t->in_loop = false;
             t->playing = true;
+            t->struck = true;
         }
         if (snd_trace)
             snd_trace(s, n, t->kyonb);
@@ -214,9 +208,9 @@ static void key_execute(struct snd_song *s)
 /* One sample of a slot's envelope. Rates below 0x18 move a step every 2^n samples
  * (odd rates on three of every four such), faster ones every other sample by
  * bigger steps; an attack closes a fraction of what is left instead. */
-static void envelope(struct snd_slot *t, uint32_t sc)
+void snd_envelope(struct snd_slot *t, uint32_t sc)
 {
-    unsigned level = t->eg_level, base = t->rate[t->eg_phase], ks = key_scale(t);
+    unsigned level = t->eg_level, base = t->rate[t->eg_phase], ks = snd_key_scale(t);
     unsigned rate = base + ks > 31 ? 31 : base + ks;
     bool clock;
     if (rate >= 0x18) {
@@ -253,7 +247,7 @@ static void envelope(struct snd_slot *t, uint32_t sc)
 }
 
 /* The slot's LFO counter (0-255) as a pitch offset and as an attenuation. */
-static int lfo_pitch(const struct snd_slot *t, uint32_t lfsr)
+int snd_lfo_pitch(const struct snd_slot *t, uint32_t lfsr)
 {
     unsigned c = t->lfo_count;
     int w;
@@ -269,7 +263,7 @@ static int lfo_pitch(const struct snd_slot *t, uint32_t lfsr)
     return ((int)(0x40 ^ t->fns >> 4) * w) >> 6;
 }
 
-static unsigned lfo_level(const struct snd_slot *t, uint32_t lfsr)
+unsigned snd_lfo_level(const struct snd_slot *t, uint32_t lfsr)
 {
     unsigned c = t->lfo_count, w;
     if (!t->alfos)
@@ -284,7 +278,7 @@ static unsigned lfo_level(const struct snd_slot *t, uint32_t lfsr)
 }
 
 /* A sample word of a slot's waveform, by index from its start address. */
-static int wave(const struct snd_banks *b, const struct snd_slot *t, int32_t i)
+int snd_wave(const struct snd_banks *b, const struct snd_slot *t, int32_t i)
 {
     if (t->pcm8) {
         uint32_t off = ((t->sa + (uint32_t)i) & 0xFFFFF) - SND_RAM_SND;
@@ -297,26 +291,6 @@ static int wave(const struct snd_banks *b, const struct snd_slot *t, int32_t i)
 /* ---- effect DSP ------------------------------------------------------------ */
 
 #define EXB_REGS 0x40       /* the .EXB's image of SCSP registers 0x700-0xBFF: COEF, MADRS, MPRO */
-
-/* One-bit fields of an MPRO step. Those of its low word keep their places in
- * snd_dsp_step.flags; those of the high word go where MASA was. */
-#define F_NXADR 0x00000001u
-#define F_ADRGB 0x00000002u
-#define F_IWT   0x00000004u
-#define F_XSEL  0x00000008u
-#define F_TWT   0x00000010u
-#define F_YSEL  0x00000060u
-#define F_NOFL  0x00000100u
-#define F_BSEL  0x00010000u
-#define F_ZERO  0x00020000u
-#define F_NEGB  0x00040000u
-#define F_YRL   0x00080000u
-#define F_FRCL  0x00400000u
-#define F_ADRL  0x00800000u
-#define F_EWT   0x10000000u
-#define F_MRT   0x20000000u
-#define F_MWT   0x40000000u
-#define F_TABLE 0x80000000u
 
 static int32_t sext(int32_t v, unsigned bits)
 {
@@ -492,10 +466,10 @@ static void sample(struct snd_song *s, int16_t *out)
         if (t->eg_level >= EG_SILENT && !t->egbypass)
             t->playing = false;
         if (t->eg_level < 0x3FF || t->eg_phase != EG_RELEASE)
-            envelope(t, sc);
+            snd_envelope(t, sc);
     }
     if (s->kyonex)
-        key_execute(s);
+        snd_key_execute(s);
     for (unsigned n = 0; n < SND_SLOTS; n++) {
         struct snd_slot *t = &s->slot[n];
         if (!t->playing)
@@ -525,12 +499,12 @@ static void sample(struct snd_song *s, int16_t *out)
             }
             uint32_t p0 = fm + (t->frac >> 8), p1 = fm + (s->slot[(n + 1) & 31].frac >> 8);
             int32_t i = t->addr;
-            int s0 = wave(b, t, i + sext((int32_t)(p0 >> 6), 11));
-            int s1 = wave(b, t, i + 1 + sext((int32_t)(p1 >> 6), 11));
+            int s0 = snd_wave(b, t, i + sext((int32_t)(p0 >> 6), 11));
+            int s1 = snd_wave(b, t, i + 1 + sext((int32_t)(p1 >> 6), 11));
             unsigned f = p0 & 63;
             if (!t->noise && !t->silent)
                 smp = (int16_t)((s0 * (int)(64 - f) + s1 * (int)f) >> 6);
-            unsigned step = (((0x400u ^ t->fns) + (unsigned)lfo_pitch(t, s->lfsr)) << (t->oct ^ 8)) >> 4;
+            unsigned step = (((0x400u ^ t->fns) + (unsigned)snd_lfo_pitch(t, s->lfsr)) << (t->oct ^ 8)) >> 4;
             step += t->frac;
             t->addr = (uint16_t)(t->addr + (step >> 14));
             t->frac = step & 0x3FFF;
@@ -550,7 +524,7 @@ static void sample(struct snd_song *s, int16_t *out)
             /* envelope, total level and tremolo add up: 6 dB every 64 */
             unsigned att = (t->eg_phase == EG_ATTACK && t->eghold) || t->egbypass ? 0 : t->eg_level;
             att += (unsigned)t->tl << 2;
-            att += lfo_level(t, s->lfsr);
+            att += snd_lfo_level(t, s->lfsr);
             if (att > 0x3FF)
                 att = 0x3FF;
             smp = (smp * (int)((att & 63) ^ 127)) >> ((att >> 6) + 7);
@@ -598,7 +572,7 @@ static void set_byte(struct snd_song *s, unsigned n, unsigned r, bool high, unsi
 static void key_off(struct snd_song *s, unsigned n)
 {
     slot_write(s, n, 0, (s->slot[n].reg[0] & 0x07FF) | 0x1000);
-    key_execute(s);
+    snd_key_execute(s);
 }
 
 /* The slot's total level from its loudness (0-255) and the song's level offset (0x39EE). */
@@ -1033,7 +1007,7 @@ static void set_bend(struct snd_channel *c, unsigned val)
 
 /* The driver's main loop, every timer A period: bend and vibrato reach the pitch
  * register of 8 slots a pass, for notes still held (0x140E). */
-static void pitch_pass(struct snd_song *s)
+void snd_pitch_pass(struct snd_song *s)
 {
     unsigned first = s->group * 8;
     s->group = (s->group + 1) & 3;
@@ -1226,7 +1200,7 @@ static void dispatch(struct snd_song *s)
  * queues the events; the main loop acts on them once it returns. A loop mark is
  * dealt with as it is read, though, one event ahead: the pans it forgets include
  * none of this step's, so a pan set just before the mark outlives it. */
-static void sequencer(struct snd_song *s)
+void snd_sequencer(struct snd_song *s)
 {
     for (unsigned i = 0; i < 32; i++) {
         struct snd_note_off *o = &s->off[i];
@@ -1315,11 +1289,11 @@ void snd_render(struct snd_song *s, int16_t *out, unsigned frames)
     for (; frames; frames--, out += 2) {
         if (--s->timer_seq == 0) {
             s->timer_seq = TIMER_SEQ;
-            sequencer(s);
+            snd_sequencer(s);
         }
         if (--s->timer_pitch == 0) {
             s->timer_pitch = TIMER_PITCH;
-            pitch_pass(s);
+            snd_pitch_pass(s);
         }
         sample(s, out);
     }
