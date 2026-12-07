@@ -110,6 +110,7 @@ struct player_world {
     const uint8_t *nights;       /* 0NIGHTS, for the game's tables */
     uint32_t nights_size;
     int16_t cam_yaw;             /* the camera object's yaw (cam_obj+24) */
+    uint8_t *dash_stock;         /* play_state[7]: boost bars available */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10
@@ -132,6 +133,11 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj);
  * (func_06021E2A via func_060220A4, as game mode 13 runs it). */
 void player_init(struct player_state *ps, struct obj_node *obj,
                  const struct player_world *w);
+
+/* Switch from child to NiGHTS when entering the Ideya Palace (func_06026880). */
+void player_enter_flight(struct player_state *ps, struct obj_node *obj,
+                         const struct player_world *w,
+                         int32_t course_pos, int8_t course, int32_t y);
 
 /* The player's object handler (func_060225E0). */
 void player_update(struct player_state *ps, struct obj_node *obj,

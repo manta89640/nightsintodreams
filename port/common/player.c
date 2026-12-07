@@ -947,6 +947,642 @@ static void face_step(struct player_state *ps, const struct obj_node *obj,
     }
 }
 
+/* ---- NiGHTS flight (mode 0, func_06022774) ---- */
+
+/* D_06023C64, D_06023C84, D_06023C94: digital steering angle, octant, turn rate. */
+static const uint16_t flight_dir_ang[16] = {
+    0x0000, 0x0000, 0x8000, 0x0000, 0x4000, 0x2000, 0x6000, 0x4000,
+    0xC000, 0xE000, 0xA000, 0xC000, 0x0000, 0x0000, 0x0000, 0x0000,
+};
+static const uint8_t flight_dir_oct[16] = {
+    0, 0, 4, 0, 2, 1, 3, 0, 6, 7, 5, 0, 0, 0, 0, 0,
+};
+static const uint16_t flight_turn_rate[8] = {
+    0x0100, 0x0200, 0x0400, 0x0600, 0x0800, 0x0600, 0x0400, 0x0200,
+};
+
+/* D_06024AB2: flight motion table [trigger_pose 0..3][angle_sector 0..15]. */
+static const uint16_t flight_motion_tbl[4][16] = {
+    { 0x1B, 0x1A, 0x18, 0x19, 0x19, 0x1E, 0x1C, 0x1B,
+      0x1B, 0x1A, 0x1D, 0x18, 0x19, 0x19, 0x17, 0x1B },
+    { 0xD4, 0xDA, 0xDA, 0xE0, 0xE0, 0xDD, 0xDD, 0xD7,
+      0xD7, 0xD1, 0xCB, 0xC5, 0xC5, 0xC8, 0xCE, 0xD4 },
+    { 0xD5, 0xDB, 0xDB, 0xE2, 0xE2, 0xDE, 0xDE, 0xD8,
+      0xD8, 0xD2, 0xCC, 0xC6, 0xC6, 0xC9, 0xCF, 0xD5 },
+    { 0xD6, 0xDC, 0xDC, 0xE1, 0xE1, 0xDF, 0xDF, 0xD9,
+      0xD9, 0xD3, 0xCD, 0xC7, 0xC7, 0xCA, 0xD0, 0xD6 },
+};
+
+static uint16_t body_word4_u(const struct obj_node *obj)
+{
+    return (uint16_t)(((uint16_t)obj->b.work0[4] << 8) | obj->b.work0[5]);
+}
+
+static void set_body_word4(struct obj_node *obj, uint16_t v)
+{
+    obj->b.work0[4] = (uint8_t)(v >> 8);
+    obj->b.work0[5] = (uint8_t)v;
+}
+
+static void flight_dash_stop(struct player_state *ps)
+{
+    ps->dash = 0;
+    ps->dash_timer = 0;
+    if ((ps->trick & 0xFFu) == 3u) {
+        ps->anim.morph_id = 11;
+        ps->anim.alt_next = 100;
+    } else {
+        ps->anim.morph_id = 0;
+        ps->anim.alt_next = 23;
+    }
+}
+
+static void flight_dash_accel(struct player_state *ps)
+{
+    int32_t step = 0x00004000;
+    int32_t cap = (ps->dash & 2) ? 0x00038000 : 0x00050000;
+    int32_t t = ps->thrust + step;
+    if (t >= cap) {
+        t = (t - step) - (step >> 6);
+    }
+    ps->thrust = t;
+}
+
+/* func_06024172 / func_060242B0: drill dash and normal thrust buildup. */
+static void flight_dash_step(struct player_state *ps, const struct player_world *w)
+{
+    uint8_t stock = w->dash_stock ? *w->dash_stock : 0;
+    if (ps->dash < 0) {
+        /* func_060242B0: forced/no-stock dash countdown */
+        uint8_t t = (uint8_t)(ps->dash_timer - 1);
+        ps->dash_timer = t;
+        if (t == 0) {
+            ps->dash_timer = 30;
+            if (ps->dash & 2) {
+                flight_dash_stop(ps);
+                return;
+            }
+            ps->dash = (int8_t)(ps->dash & 127);
+            if ((int8_t)stock <= 0 || ps->anim.motion_req == 0x0064) {
+                flight_dash_stop(ps);
+                return;
+            }
+        }
+        flight_dash_accel(ps);
+        return;
+    }
+    if (ps->dash == 0) {
+        if (ps->anim.morph_id != -119 && (ps->flags & 0x80u) == 0u &&
+            (ps->trig & 0x70u) != 0u && ps->anim.motion_req != 51) {
+            uint8_t btns = (uint8_t)(ps->trig & 0x70u);
+            ps->dash_timer = 30;
+            if ((int8_t)stock > 0) {
+                if (w->dash_stock) {
+                    *w->dash_stock = (uint8_t)(stock - 1);
+                }
+                ps->dash = (int8_t)(btns | 1u);
+                ps->anim.morph_id = 1;
+                ps->anim.motion_req = 51;
+                ps->anim.alt_next = 51;
+                return;
+            }
+            ps->dash = (int8_t)(btns | 130u);
+            ps->anim.motion_req = 51;
+            ps->anim.alt_next = 23;
+            return;
+        }
+        if ((ps->held & 0x0Fu) != 0u) {
+            int32_t t = ps->thrust + 0x00002000;
+            if (t >= 0x00028000) {
+                t = (t - 0x00002000) - (0x00002000 >> 4);
+            }
+            ps->thrust = t;
+        }
+        return;
+    }
+    /* Holding dash button */
+    uint8_t btns = (uint8_t)(ps->dash & 0x70u);
+    if ((ps->held & btns) == 0u) {
+        flight_dash_stop(ps);
+        return;
+    }
+    uint8_t t = (uint8_t)(ps->dash_timer - 1);
+    ps->dash_timer = t;
+    if (t == 0) {
+        ps->dash_timer = 30;
+        if ((int8_t)stock <= 0) {
+            flight_dash_stop(ps);
+            return;
+        }
+        if (w->dash_stock) {
+            *w->dash_stock = (uint8_t)(stock - 1);
+        }
+    }
+    flight_dash_accel(ps);
+}
+
+/* func_06023A8A / func_06023C40: steer flight direction (obj+4, obj+26). */
+static void flight_steer(struct player_state *ps, struct obj_node *obj)
+{
+    int16_t mreq = ps->anim.motion_req;
+    if (mreq == 0x006D || mreq == 0x00F5 || mreq == 0x00FA ||
+        (mreq >= 0x00D4 && mreq <= 0x00DF) || ps->steer_lock != 0u) {
+        return;
+    }
+    if (ps->thrust == 0) {
+        uint16_t rz = (uint16_t)(obj->b.rot_z + 0x0800);
+        if (rz <= 0x1000u) {
+            if (mreq == 78 || mreq == 79) {
+                return;
+            }
+            if (mreq == 54) {
+                uint8_t h = (uint8_t)(ps->held & 0xFFu);
+                if (h == 4) {
+                    if (obj->b.rot_x >= 0) {
+                        ps->anim.motion_req = 78;
+                        return;
+                    }
+                } else if (h == 8) {
+                    if (obj->b.rot_x < 0) {
+                        ps->anim.motion_req = 79;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    uint16_t dir = ps->held & 0x0Fu;
+    uint16_t target;
+    int32_t rate;
+    if (dir == 0u) {
+        /* func_06023C40: no direction held */
+        if (ps->dash != 0) {
+            return;
+        }
+        target = (ps->flight_flags & 1u) ? 0x8000u : 0x0000u;
+        rate = 0x0200;
+        if (ps->thrust != 0) {
+            obj->b.rot_z = (int16_t)body_word4_u(obj);
+            return;
+        }
+    } else {
+        target = flight_dir_ang[dir];
+        uint32_t cur_oct = ((uint32_t)(uint16_t)(obj->b.rot_z + 0x1000) >> 13) & 7u;
+        uint32_t diff_oct = ((uint32_t)flight_dir_oct[dir] - cur_oct) & 7u;
+        rate = (int32_t)flight_turn_rate[diff_oct];
+        if ((ps->flags & 97u) == 0u && (ps->pad_type == 7u || ps->pad_type == 5u)) {
+            int32_t ax = ((int32_t)ps->analog[0] - 128) << 8;
+            int32_t ay = ((int32_t)ps->analog[1] - 128) << 8;
+            int16_t a = math_atan2(ax, ay);
+            target = (uint16_t)(-(int32_t)a - 0x4000);
+            rate = 0x0400;
+        }
+        if (ps->dash != 0) {
+            rate >>= 3;
+        }
+    }
+    if (ps->mode == 8) {
+        rate <<= 1;
+    }
+    uint32_t cur = body_word4_u(obj);
+    if (cur != (uint32_t)target) {
+        uint32_t d = ((uint32_t)target - cur) & 0xFFFFu;
+        if (d >= 0x8000u && !(d == 0x8000u && obj->b.rot_x >= 0)) {
+            rate = -rate;
+        }
+        int32_t old_s = ((int32_t)cur - (int32_t)target) >= 0 ? 1 : 0;
+        int32_t nxt = (int32_t)cur + rate;
+        int32_t new_s = (nxt - (int32_t)target) >= 0 ? 1 : 0;
+        if (old_s + new_s == 1) {
+            cur = target;
+        } else {
+            cur = (uint32_t)nxt & 0xFFFFu;
+        }
+    }
+    set_body_word4(obj, (uint16_t)cur);
+    obj->b.rot_z = (int16_t)cur;
+}
+
+/* func_060248A2: L/R roll poses and upside-down flip timer. */
+static void flight_flip_and_roll_pose(struct player_state *ps, struct obj_node *obj)
+{
+    int16_t rz = obj->b.rot_z;
+    int16_t rx = obj->b.rot_x;
+    int16_t mreq = ps->anim.motion_req;
+    uint8_t hi_held = (uint8_t)(ps->held >> 8);
+    if ((hi_held & 0x18u) != 0u) {
+        if (mreq == 80 || mreq == 81) {
+            uint8_t hi_trig = (uint8_t)(ps->trig >> 8);
+            if ((hi_trig & 0x18u) != 0u) {
+                ps->anim.motion_req = (hi_trig & 0x08u) ? 80 : 81;
+            }
+            return;
+        }
+        if (rz == 0 && (mreq == 54 || mreq == 0x00F8)) {
+            uint8_t hi_trig = (uint8_t)(ps->trig >> 8);
+            if ((hi_trig & 0x18u) != 0u) {
+                ps->anim.motion_req = (hi_trig & 0x08u) ? 80 : 81;
+                return;
+            }
+        }
+    }
+    if ((rx & 0x7FFF) != 0) {
+        obj->b.rot_x = (int16_t)(rx + ((int32_t)ps->flip_speed << 8));
+        return;
+    }
+    if ((rz & 0x7FFF) != 0 && ((rz < 0 && rx < 0) || (rz >= 0 && rx >= 0))) {
+        uint8_t ft = (uint8_t)(ps->flip_timer - 1);
+        ps->flip_timer = ft;
+        if (ft != 0) {
+            return;
+        }
+        int8_t sp = ((body_word6(obj) & 0x70u) == 0x30u) ? -4 : 4;
+        ps->flip_speed = sp;
+        obj->b.rot_x = (int16_t)(rx + ((int32_t)sp << 8));
+    }
+    ps->flip_timer = 60;
+}
+
+/* func_06024826: yaw_bank and roll_bank visual banking. */
+static void flight_bank(struct player_state *ps, const struct obj_node *obj)
+{
+    int32_t dyaw = (int16_t)(ps->prev_yaw - obj->b.rot_y);
+    ps->prev_yaw = obj->b.rot_y;
+    dyaw <<= 5;
+    int32_t yb = ps->yaw_bank;
+    if (dyaw >= 0) {
+        if (yb != dyaw) {
+            yb += (yb >= dyaw) ? -0x0100 : 0x0100;
+        }
+    } else {
+        yb -= (yb >= dyaw) ? 0x0100 : -0x0100;
+    }
+    ps->yaw_bank = (int16_t)yb;
+
+    int32_t droll = (int32_t)ps->prev_roll - (int32_t)obj->b.rot_z;
+    ps->prev_roll = obj->b.rot_z;
+    if (obj->b.rot_x < 0) {
+        droll = -droll;
+    }
+    int32_t droll_orig = droll;
+    droll <<= 1;
+    if (droll >= 0) {
+        droll = (droll << 1) + droll_orig;
+    }
+    int32_t rb = ps->roll_bank;
+    if (droll >= 0) {
+        if (rb != droll) {
+            rb += (rb >= droll) ? -0x0100 : 0x0100;
+        }
+    } else {
+        rb -= (rb >= droll) ? 0x0100 : -0x0100;
+    }
+    ps->roll_bank = (int16_t)rb;
+}
+
+/* func_06024952: L/R trigger acrobatics and flight motion selection. */
+static void flight_triggers(struct player_state *ps, struct obj_node *obj)
+{
+    int r5 = 0;
+    uint8_t v0;
+    if ((ps->flags & 32u) == 0u && ps->pad_type == 7u) {
+        v0 = ps->analog[2];
+    } else {
+        v0 = ((ps->held >> 8) & 8u) ? 0xFFu : 0u;
+    }
+    uint8_t h0 = 0;
+    if (v0 >= 1u) {
+        r5 = 1;
+        h0 = ps->trig_hold[0];
+        if (h0 < 32u && v0 >= 0xFFu) {
+            h0++;
+        }
+    }
+    ps->trig_hold[0] = h0;
+
+    uint8_t v1;
+    if ((ps->flags & 32u) == 0u && ps->pad_type == 7u) {
+        v1 = ps->analog[3];
+    } else {
+        v1 = ((ps->held >> 8) & 16u) ? 0xFFu : 0u;
+    }
+    uint8_t h1 = 0;
+    int trig_boost = 0;
+    if (v1 >= 1u) {
+        r5 += 2;
+        h1 = ps->trig_hold[1];
+        if (h1 < 32u && v1 >= 0xFFu) {
+            h1++;
+            if (v0 >= 0xFFu) {
+                ps->trig_hold[1] = h1;
+                if (ps->trig_hold[0] < 32u && (ps->flags & 1u) == 0u &&
+                    ps->thrust != 0 && ps->inertia >= 0x00018000 &&
+                    ((ps->trig_hold[0] & 0x20u) == 0u && (ps->trig_hold[1] & 0x20u) == 0u)) {
+                    ps->trig_hold[0] = 0x20u;
+                    ps->trig_hold[1] = 0x20u;
+                    trig_boost = 1;
+                }
+            } else {
+                ps->trig_hold[1] = h1;
+            }
+        } else {
+            ps->trig_hold[1] = h1;
+        }
+    } else {
+        ps->trig_hold[1] = 0;
+    }
+
+    if (trig_boost) {
+        /* .L06024B32: L+R loop/boost trick */
+        if (ps->dash != 0) {
+            ps->anim.morph_id = -128;
+            ps->anim.morph_timer = 0;
+            ps->anim.alt_next = 23;
+            ps->dash = 0;
+            ps->dash_timer = 0;
+        }
+        ps->mode = 24;
+        ps->inertia += ps->thrust;
+        ps->thrust = 0;
+        int16_t m = (ps->inertia >= 0x00080000) ? 38 : 37;
+        int16_t add_z = 0x4000;
+        if (obj->b.rot_z >= 0) {
+            add_z = -0x4000;
+            if (obj->b.rot_x >= 0) m += 2;
+        } else if (obj->b.rot_x < 0) {
+            m += 2;
+        }
+        ps->anim.motion_req = m;
+        obj->b.rot_z = (int16_t)(obj->b.rot_z + add_z);
+        return;
+    }
+
+    if (ps->dash != 0) {
+        return;
+    }
+    if ((int)ps->trigger_pose == r5) {
+        if (r5 == 0) {
+            return;
+        }
+        int16_t mreq = ps->anim.motion_req;
+        if (mreq != ps->anim.alt_next || (mreq >= 0x00D4 && mreq <= 0x00DF)) {
+            return;
+        }
+        r5 = 0;
+    } else {
+        ps->trigger_pose = (uint8_t)r5;
+    }
+    int16_t rz = obj->b.rot_z;
+    if (obj->b.rot_x < 0) {
+        rz = (int16_t)(-rz);
+    }
+    uint32_t sec = ((uint32_t)(uint16_t)rz >> 12) & 15u;
+    int16_t want = (int16_t)flight_motion_tbl[r5][sec];
+    int16_t cur = ps->anim.motion_req;
+    if (cur == want) {
+        return;
+    }
+    if (cur >= 0x00C5 && cur <= 0x00E2) {
+        ps->anim.alt_next = want;
+        return;
+    }
+    ps->anim.motion_req = want;
+    if (want >= 0x00D4 && want <= 0x00DF) {
+        ps->anim.alt_next = want;
+    } else {
+        ps->anim.alt_next = (int16_t)flight_motion_tbl[0][sec];
+    }
+}
+
+/* func_06024530: idle/flight motion transition + L/R triggers. */
+static void flight_motion_and_triggers(struct player_state *ps, struct obj_node *obj)
+{
+    if (ps->motion_wait >= 0) {
+        return;
+    }
+    int16_t m = ps->anim.motion_req;
+    int16_t alt = 0;
+    if (m == 60) alt = 0x00FB;
+    else if (m == 61) alt = 0x00FC;
+    else if (m == 54 || m == 64) alt = 0x00F8;
+
+    if (alt != 0) {
+        if ((body_word6(obj) & 0x70u) == 0x30u) {
+            ps->anim.motion_req = alt;
+        }
+        if (ps->thrust != 0) {
+            ps->anim.motion_req = 23;
+            ps->trigger_pose = 0;
+        }
+        return;
+    }
+    if (m == 0x00FB || m == 0x00FC || m == 0x00F8) {
+        if (ps->thrust != 0) {
+            ps->anim.motion_req = 23;
+            ps->trigger_pose = 0;
+        }
+        return;
+    }
+    if ((m >= 23 && m <= 30) || m == 55 || m == 56 ||
+        m == 0x00E7 || m == 0x00E8 || m == 0x00E9) {
+        if ((ps->thrust & ~127) == 0) {
+            ps->anim.motion_req = ((body_word6(obj) & 0x70u) == 0x30u) ? 0x00F8 : 54;
+            ps->trigger_pose = 0;
+            return;
+        }
+        flight_triggers(ps, obj);
+        return;
+    }
+    if (m == 0x0033 || (m >= 0x00C5 && m <= 0x00E2)) {
+        flight_triggers(ps, obj);
+        return;
+    }
+    if (m >= 0x00C5) {
+        ps->trigger_pose = 0;
+    }
+}
+
+/* func_06023954: integrate course_pos (or x/z) and y by scale * velocity. */
+static void flight_integrate(const struct player_state *ps, struct obj_node *obj)
+{
+    if (ps->flags & PLAYER_MOVE_LOCK) {
+        return;
+    }
+    int32_t sc = (int32_t)obj->b.gfx;
+    if ((ps->flags & PLAYER_FREE_FLIGHT) == 0u) {
+        obj->b.course_pos += math_fxmul(sc, obj->b.vx);
+        obj->b.y += math_fxmul(sc, obj->b.vy);
+        return;
+    }
+    int32_t s, c;
+    math_sincos_fx((int16_t)(obj->b.rot_y + 0x4000), &s, &c);
+    int32_t v = math_fxmul(sc, obj->b.vx);
+    obj->b.x += math_fxmul(v, s);
+    obj->b.z += math_fxmul(v, c);
+    obj->b.y += math_fxmul(sc, obj->b.vy);
+}
+
+/* func_0602604E: skim pose when scraping ceiling/floor. */
+static void flight_skim_pose(struct player_state *ps, const struct obj_node *obj,
+                             const struct player_world *w, int16_t flip_bias)
+{
+    if (ps->mode != 0) {
+        return;
+    }
+    uint8_t st = w->gs->stage;
+    if ((st & 1u) != 0u || st == 2 || st == 8 || st == 12 || st == 14) {
+        if (ps->anim.motion_req >= 0x00C5 && ps->anim.motion_req <= 0x00E2) {
+            ps->anim.motion_req = 23;
+        }
+        return;
+    }
+    int16_t a = obj->b.rot_x;
+    if (obj->b.rot_z >= 0) {
+        a = (int16_t)(a + (int16_t)0x8000);
+    }
+    a = (int16_t)(a + flip_bias);
+    ps->anim.motion_req = (a >= 0) ? 56 : 55;
+}
+
+/* func_06025E7E / func_0602641C: flight floor & ceiling collision. */
+static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
+                                  const struct player_world *w)
+{
+    if (!w->ground || !w->path) {
+        return;
+    }
+    int32_t fl_f, cl_f, fl_b, cl_b;
+    if ((ps->flags & 9u) == 0u) {
+        struct path_sample pf, pb;
+        path_eval(w->path, obj->b.course, obj->b.course_pos + (16 << 16), &pf);
+        ground_height(w->ground, pf.x, pf.z, obj->b.y, &fl_f, &cl_f);
+        path_eval(w->path, obj->b.course, obj->b.course_pos - (16 << 16), &pb);
+        ground_height(w->ground, pb.x, pb.z, obj->b.y, &fl_b, &cl_b);
+    } else {
+        int32_t s, c;
+        math_sincos_fx((int16_t)(-(obj->b.rot_y + 0x4000)), &s, &c);
+        s = -s; c = -c;
+        int32_t dx = math_fxmul(16 << 16, s);
+        int32_t dz = math_fxmul(16 << 16, c);
+        ground_height(w->ground, obj->b.x + dx, obj->b.z - dz, obj->b.y, &fl_f, &cl_f);
+        ground_height(w->ground, obj->b.x - dx, obj->b.z + dz, obj->b.y, &fl_b, &cl_b);
+    }
+    int16_t ceil_ang = (int16_t)(math_atan2(32 << 16, fl_b - fl_f) + (int16_t)0x8000);
+    int16_t floor_ang = math_atan2(32 << 16, cl_b - cl_f);
+
+    if (ps->flags & PLAYER_MOVE_LOCK) {
+        return;
+    }
+    int32_t sc = (int32_t)obj->b.gfx;
+
+    /* Floor/low-Y check (r6 = max(fl_f, fl_b) -> r4=fl_b, r6=fl_f in asm) */
+    int32_t lo = (fl_f >= fl_b) ? fl_f : fl_b;
+    int32_t pen_lo = lo - (obj->b.y - math_fxmul(sc, 32 << 16));
+    if (pen_lo > 0) {
+        obj->b.y += pen_lo;
+        if (ps->dash == 0) {
+            int16_t diff = (int16_t)(obj->b.rot_z + (int16_t)0x8000 - ceil_ang);
+            int16_t ofs = (diff >= 0) ? 0x4000 : -0x4000;
+            int16_t ang = (int16_t)(ceil_ang - ofs);
+            set_body_word4(obj, (uint16_t)ang);
+            ps->inertia_ang = ang;
+            ps->pitch_ang = ang;
+            flight_skim_pose(ps, obj, w, (int16_t)0x8000);
+        } else {
+            int16_t ang = (int16_t)((ceil_ang << 1) - (int16_t)(body_word4_u(obj) + 0x8000u));
+            set_body_word4(obj, (uint16_t)ang);
+            obj->b.rot_z = ang;
+            ps->inertia_ang = ang;
+            ps->pitch_ang = ang;
+            ps->hit_cooldown = 0;
+            if ((body_word6(obj) & 0x70u) == 0u) {
+                ps->anim.motion_req = 52;
+            }
+        }
+    }
+
+    /* Ceiling/high-Y check (r7 = min(cl_f, cl_b)) */
+    int32_t hi = (cl_f >= cl_b) ? cl_b : cl_f;
+    int32_t head = math_fxmul(sc, (int32_t)ps->head_height << 16);
+    int32_t pen_hi = hi - (obj->b.y + head);
+    if (pen_hi == 0) {
+        ps->grav_y = 0;
+        ps->vel_extra = 0;
+    } else if (pen_hi < 0) {
+        obj->b.y += pen_hi;
+        if (ps->motion_wait < 0) {
+            if (ps->dash == 0) {
+                int16_t diff = (int16_t)(obj->b.rot_z + (int16_t)0x8000 - floor_ang);
+                int16_t ofs = (diff >= 0) ? 0x4000 : -0x4000;
+                if (ps->thrust != 0) {
+                    int16_t ang = (int16_t)(floor_ang - ofs);
+                    set_body_word4(obj, (uint16_t)ang);
+                    ps->inertia_ang = ang;
+                    ps->pitch_ang = ang;
+                    flight_skim_pose(ps, obj, w, 0);
+                }
+            } else {
+                int16_t ang = (int16_t)((floor_ang << 1) - (int16_t)(body_word4_u(obj) + 0x8000u));
+                set_body_word4(obj, (uint16_t)ang);
+                obj->b.rot_z = ang;
+                ps->inertia_ang = ang;
+                ps->pitch_ang = ang;
+                ps->hit_cooldown = 0;
+                if ((body_word6(obj) & 0x70u) == 0u) {
+                    ps->anim.motion_req = 52;
+                }
+            }
+            ps->grav_y = 0;
+            ps->vel_extra = 0;
+        }
+    }
+    if (pen_hi <= 0 && (ps->thrust + ps->inertia) == 0 && obj->b.rot_z == 0) {
+        uint8_t st = w->gs->stage;
+        if (st != 2 && st != 8 && st != 12 && st != 14 && (st & 1u) == 0u) {
+            int16_t m = ps->anim.motion_req;
+            if ((body_word6(obj) & 0x70u) == 0x30u) {
+                if (m == 0x00F8) ps->anim.motion_req = 0x00FB;
+            } else if (m == 54) {
+                ps->anim.motion_req = 60;
+            }
+        }
+    }
+}
+
+/* func_0602AFD4: NiGHTS vertex-morph timer (morph_id / morph_timer). */
+static void flight_morph_step(struct player_state *ps, const struct player_world *w)
+{
+    if (!w->nights) {
+        return;
+    }
+    uint32_t tbl = 0x0602AF64u - 0x06004000u;
+    int8_t id = ps->anim.morph_id;
+    if (id >= 0) {
+        ps->anim.morph_id = (int8_t)((uint8_t)id | 0x80u);
+        ps->anim.morph_timer = 0;
+        uint32_t off = tbl + (uint32_t)(uint8_t)id * 8u;
+        if (off + 8u <= w->nights_size) {
+            uint8_t dur = w->nights[off + 4];
+            if (dur != 0u) {
+                ps->anim.morph_timer = (uint8_t)(dur - 2u);
+            }
+        }
+        return;
+    }
+    if (ps->anim.morph_timer != 0u) {
+        ps->anim.morph_timer--;
+        return;
+    }
+    uint32_t off = tbl + (uint32_t)((uint8_t)id & 0x7Fu) * 8u;
+    if (off + 8u <= w->nights_size && w->nights[off + 5] == 4u) {
+        uint8_t next_id = w->nights[off + 6];
+        uint8_t next_dur = w->nights[off + 7];
+        ps->anim.morph_id = (int8_t)(next_id | 0x80u);
+        ps->anim.morph_timer = (next_dur != 0u) ? (uint8_t)(next_dur - 2u) : 0u;
+    }
+}
+
 /* func_06024BE0: timers and the face, after any form's update. */
 static void player_common(struct player_state *ps, struct obj_node *obj,
                           const struct player_world *w)
@@ -955,10 +1591,12 @@ static void player_common(struct player_state *ps, struct obj_node *obj,
     if (inv != 0) {
         obj->b.work64 = (int32_t)(((uint32_t)obj->b.work64 & 0x00FFFFFFu) | ((uint32_t)(inv - 1) << 24));
     }
-    /* NiGHTS' vertex morph (form 0) is not ported: the children have none. */
+    if ((body_word6(obj) & 0x70u) == 0u) {
+        flight_morph_step(ps, w);
+    }
     face_step(ps, obj, w);
     if (ps->trick & 15u) {
-        return;   /* trick moves (D_06024C60): NiGHTS only, not ported */
+        return;   /* trick moves (D_06024C60): not ported */
     }
     if (!(w->gs->stage & 1) && ps->anim.motion_req == 0x3D) {
         /* Idle long enough and NiGHTS gets bored: the high half counts. */
@@ -972,12 +1610,96 @@ static void player_common(struct player_state *ps, struct obj_node *obj,
     ps->trick = 0;
 }
 
+static void flight_move(struct player_state *ps, struct obj_node *obj,
+                        const struct player_world *w)
+{
+    flight_dash_step(ps, w);
+
+    /* func_06024606 -> func_06024612 */
+    struct player_flight_state pf;
+    pf.boost_timer = ps->boost_timer;
+    pf.pitch_ang = ps->pitch_ang;
+    pf.inertia_ang = ps->inertia_ang;
+    pf.thrust = ps->thrust;
+    pf.inertia = ps->inertia;
+    pf.grav_y = ps->grav_y;
+    pf.push_vx = 0;
+    pf.push_vy = 0;
+    pf.input_flags = ps->held;
+    player_step_velocity(&pf, obj);
+    ps->boost_timer = pf.boost_timer;
+    ps->pitch_ang = pf.pitch_ang;
+    ps->inertia_ang = pf.inertia_ang;
+    ps->thrust = pf.thrust;
+    ps->inertia = pf.inertia;
+    ps->grav_y = pf.grav_y;
+
+    flight_steer(ps, obj);
+    flight_flip_and_roll_pose(ps, obj);
+    flight_bank(ps, obj);
+    flight_motion_and_triggers(ps, obj);
+    flight_integrate(ps, obj);
+}
+
+void player_enter_flight(struct player_state *ps, struct obj_node *obj,
+                         const struct player_world *w,
+                         int32_t course_pos, int8_t course, int32_t y)
+{
+    /* func_06026880 */
+    obj->b.work0[6] = 0;
+    obj->b.work0[7] = 0;
+    ps->mode = PLAYER_MODE_FLIGHT;
+    ps->anim.motion_req = 22;
+    obj->b.rot_x = 0;
+    obj->b.rot_z = 0;
+    set_body_word4(obj, 0);
+    ps->steer_lock = 0;
+    ps->flight_flags = 0;
+    ps->flags = 0;
+    ps->thrust = 0;
+    ps->inertia = 0;
+    ps->trick = 0;
+    obj->b.work0[0] = 0;
+    obj->b.work0[1] = 0;
+    obj->b.work0[2] = 0;
+    obj->b.work0[3] = 0;
+    obj->b.vx = 0;
+    obj->b.vy = 0;
+    obj->b.vz = 0;
+    ps->action = 0;
+    ps->motion_wait = -1;
+    ps->anim.morph_id = 0;
+    obj->b.gfx = 0x00010000u;
+    obj->b.course_pos = course_pos;
+    obj->b.course = course;
+    obj->b.y = y;
+    ps->face[0] = 0;
+    ps->face[1] = 1;
+    face_step(ps, obj, w);
+}
+
 void player_update(struct player_state *ps, struct obj_node *obj,
                    const struct player_world *w)
 {
     end_motion_wait(ps);
     if (!(ps->flags & PLAYER_INPUT_LOCK)) {
         read_pad(ps, &w->gs->pad1);
+    }
+    if (ps->mode == PLAYER_MODE_FLIGHT) {
+        flight_move(ps, obj, w);
+        player_common(ps, obj, w);
+        if (ps->hit_cooldown != 0u) {
+            ps->hit_cooldown--;
+        }
+        if ((ps->flags & PLAYER_FREE_FLIGHT) == 0u && w->path) {
+            path_place_obj(w->path, obj);
+        }
+        if (w->anim_dir && w->plmot) {
+            anim_step(&ps->anim, w->anim_dir, w->plmot, w->plmot_size,
+                      &obj->b.rot_x, obj->b.rot_z, body_word6(obj));
+        }
+        flight_ground_collide(ps, obj, w);
+        return;
     }
     if (ps->mode == PLAYER_MODE_CHILD) {
         child_move(ps, obj, w);

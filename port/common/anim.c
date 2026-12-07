@@ -247,7 +247,7 @@ void anim_step(struct anim_state *st,
                 if (obj_rot_x && *obj_rot_x < 0) {
                     rz = (int16_t)(-rz);
                 }
-                uint32_t idx = (((uint16_t)rz >> 12) & 7u);
+                uint32_t idx = (((uint16_t)rz >> 13) & 7u);
                 if ((rz & 0x1FFF) == 0) {
                     idx += 8u;
                 }

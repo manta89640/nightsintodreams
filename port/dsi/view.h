@@ -19,7 +19,8 @@ struct landview_stats {
     unsigned draw_us;           /* translating and submitting the list */
 };
 
-void landview_enter(void);      /* camera over the middle of the stage */
+void landview_enter(void);      /* the stage's demo, from its start */
+void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */
 void landview_frame(uint32_t pad_held, uint32_t pad_pressed, struct landview_stats *stats);
 

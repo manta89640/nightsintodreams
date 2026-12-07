@@ -128,6 +128,12 @@ HARNESS_C = r"""
 #include "camera.h"
 #include "mtx.h"
 #include "stage.h"
+
+const uint8_t *land_patch(const struct land *l, unsigned g, unsigned row, unsigned col)
+{
+    (void)l; (void)g; (void)row; (void)col;
+    return NULL;
+}
 #include "terrain.h"
 
 static uint8_t *slurp(const char *path, uint32_t *out_sz)
@@ -361,6 +367,32 @@ static void cmd_math(void)
             printf("%u %d %d %d %d %d %d\n",
                    (unsigned)pf.boost_timer, (int)pf.thrust, (int)pf.inertia,
                    (int)pf.grav_y, (int)obj.b.vx, (int)obj.b.vy, (int)pf.inertia_ang);
+        } else if (line[0] == 'D') {
+            int x0, z0, x1, z1;
+            sscanf(line + 2, "%d %d %d %d", &x0, &z0, &x1, &z1);
+            printf("%d\n", (int)math_dist2d((int16_t)x0, (int16_t)z0, (int16_t)x1, (int16_t)z1));
+        } else if (line[0] == 'H') {
+            int stage, course, cpos;
+            sscanf(line + 2, "%d %d %d", &stage, &course, &cpos);
+            static uint8_t *nights_buf = NULL;
+            static uint32_t nights_sz = 0;
+            if (!nights_buf) {
+                nights_buf = slurp("extracted/usa/files/0NIGHTS", &nights_sz);
+            }
+            struct cam_state cs;
+            struct obj_node pl;
+            struct cam_world cw;
+            memset(&pl, 0, sizeof(pl));
+            memset(&cw, 0, sizeof(cw));
+            cam_init(&cs, (uint8_t)stage, 0);
+            cs.y_smooth_flag = 0;
+            pl.b.course = (int8_t)course;
+            pl.b.course_pos = (int32_t)cpos;
+            pl.b.y = 0x05000000;
+            cw.stage = (uint8_t)stage;
+            cw.nights = nights_buf;
+            cw.nights_size = nights_sz;
+            printf("%d\n", (int)cam_stage_height(&cs, &pl, &cw));
         } else if (line[0] == 'C') {
             int stage, aspect, px, py, pz, pvx, pvy, pyaw, hy, yofs;
             sscanf(line + 2, "%d %d %d %d %d %d %d %d %d %d",
@@ -458,12 +490,18 @@ static void print_state(const struct stage_play *sp, const char *tag)
 static void cmd_stage(char **a)
 {
     struct stage_files f;
+    memset(&f, 0, sizeof(f));
     f.nights = slurp(a[0], &f.nights_size);
     f.prg = slurp(a[1], &f.prg_size);
-    f.grd = slurp(a[2], &f.grd_size);
+    uint8_t *grd_buf = slurp(a[2], &f.grd_size);
+    f.grd = grd_buf;
+    f.grd_mut = grd_buf;
     f.plmot = slurp(a[3], &f.plmot_size);
     f.demo = slurp(a[4], &f.demo_size);
-    int stage = atoi(a[5]), loading = atoi(a[6]), ticks = atoi(a[7]);
+    if (strcmp(a[5], "-") != 0) {
+        f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
+    }
+    int stage = atoi(a[6]), loading = atoi(a[7]), ticks = atoi(a[8]);
     static struct stage_play sp;
     stage_demo_init(&sp, &f, (uint8_t)stage, loading);
     print_state(&sp, "S");
@@ -473,25 +511,31 @@ static void cmd_stage(char **a)
     }
 }
 
-/* ---- Ground heights (func_0601030C) ---- */
-static void cmd_ground(const char *grd_path, int stage)
+/* ---- Ground heights (func_0601030C, func_06010348) ---- */
+static void cmd_ground(const char *grd_path, const char *rd_hdr_path, int stage)
 {
     struct ground g;
     memset(&g, 0, sizeof(g));
     uint8_t *grd = slurp(grd_path, &g.grd_size);
+    uint8_t *rd_hdr = NULL;
     g.grd = grd;
+    if (strcmp(rd_hdr_path, "-") != 0) {
+        rd_hdr = slurp(rd_hdr_path, &g.rd_hdr_size);
+        g.rd_hdr = rd_hdr;
+    }
     g.stage = (uint8_t)stage;
     char line[128];
     while (fgets(line, sizeof(line), stdin)) {
-        long x, z;
-        if (sscanf(line, "%ld %ld", &x, &z) == 2) {
+        long x, z, y;
+        if (sscanf(line, "%ld %ld %ld", &x, &z, &y) == 3) {
             int32_t c, fl;
-            ground_height(&g, (int32_t)x, (int32_t)z, 0, &c, &fl);
+            ground_height(&g, (int32_t)x, (int32_t)z, (int32_t)y, &c, &fl);
             printf("%d %d %u\n", (int)c, (int)fl,
-                   (unsigned)ground_surface(&g, (int32_t)x, (int32_t)z, 0));
+                   (unsigned)ground_surface(&g, (int32_t)x, (int32_t)z, (int32_t)y));
         }
     }
     free(grd);
+    free(rd_hdr);
 }
 
 int main(int argc, char **argv)
@@ -507,10 +551,10 @@ int main(int argc, char **argv)
         cmd_paths(argv[2], atoi(argv[3]));
     } else if (strcmp(argv[1], "math") == 0) {
         cmd_math();
-    } else if (strcmp(argv[1], "stage") == 0 && argc >= 10) {
+    } else if (strcmp(argv[1], "stage") == 0 && argc >= 11) {
         cmd_stage(argv + 2);
-    } else if (strcmp(argv[1], "ground") == 0 && argc >= 4) {
-        cmd_ground(argv[2], atoi(argv[3]));
+    } else if (strcmp(argv[1], "ground") == 0 && argc >= 5) {
+        cmd_ground(argv[2], argv[3], atoi(argv[4]));
     } else {
         return 1;
     }
@@ -535,6 +579,7 @@ def build_harness(tmpdir):
         os.path.join(PORT_COMMON, "model.c"),
         os.path.join(PORT_COMMON, "sprite.c"),
         os.path.join(PORT_COMMON, "ground.c"),
+        os.path.join(PORT_COMMON, "terrain.c"),
         os.path.join(PORT_COMMON, "stage.c"),
     ]
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -854,6 +899,19 @@ def test_math_vel_cam(exe, nights_bytes):
     for x, y in atan_cases:
         queries.append(("A", f"A {x} {y}\n", (x, y)))
 
+    for stage in (0, 2, 4, 6, 8, 10):
+        for course in range(5):
+            for _ in range(2):
+                cpos = rng.randint(0, 0x04000000)
+                queries.append(("H", f"H {stage} {course} {cpos}\n", (stage, course, cpos)))
+
+    for _ in range(100):
+        x0 = rng.randint(-0x4000, 0x4000)
+        z0 = rng.randint(-0x4000, 0x4000)
+        x1 = rng.randint(-0x4000, 0x4000)
+        z1 = rng.randint(-0x4000, 0x4000)
+        queries.append(("D", f"D {x0} {z0} {x1} {z1}\n", (x0, z0, x1, z1)))
+
     for _ in range(100):
         cur = rng.randint(-32768, 32767)
         tgt = rng.randint(-32768, 32767)
@@ -952,6 +1010,31 @@ def test_math_vel_cam(exe, nights_bytes):
             x, y = args
             r = _s16(s.call(ADDR_MATH_ATAN2, r2=x & 0xFFFFFFFF, r3=y & 0xFFFFFFFF))
             assert c_lines[idx] == str(r), f"atan2({x},{y}): C={c_lines[idx]} SH2={r}"
+        elif kind == "H":
+            st, crs, cpos = args
+            for a in range(CAM_ADDR, CAM_ADDR + 80, 4):
+                s.wr(a, 4, 0)
+            for a in range(PL_ADDR, PL_ADDR + 80, 4):
+                s.wr(a, 4, 0)
+            s.wr(ADDR_GBR + 20, 1, st)
+            s.wr(ADDR_GBR + 63, 1, 0)
+            s.wr(ADDR_GBR + 28, 2, 0)
+            s.wr(ADDR_GBR + 200, 4, 0x05000000)
+            s.wr(0x0602FF48, 4, 0)
+            s.wr(0x060F3064, 4, PL_ADDR)
+            s.wr(CAM_ADDR + 16, 4, PL_ADDR)
+            s.wr(PL_ADDR + 31, 1, crs & 0xFF)
+            s.wr(PL_ADDR + 52, 4, 0x05000000)
+            s.wr(PL_ADDR + 60, 4, cpos & 0xFFFFFFFF)
+            fn = s.rd(0x06031298 + st * 4, 4)
+            s.call(fn, r1=CAM_ADDR)
+            game_y = _s32(s.r[6])
+            assert c_lines[idx] == str(game_y), f"height_curve({args}): C={c_lines[idx]} SH2={game_y}"
+        elif kind == "D":
+            x0, z0, x1, z1 = args
+            r = _s32(s.call(0x06007D4A, r2=x0 & 0xFFFFFFFF, r3=z0 & 0xFFFFFFFF,
+                            r4=x1 & 0xFFFFFFFF, r5=z1 & 0xFFFFFFFF))
+            assert c_lines[idx] == str(r), f"dist2d({args}): C={c_lines[idx]} SH2={r}"
         elif kind == "S":
             cur, tgt, step = args
             ret = _s32(s.call(ADDR_ANGLE_STEP, r8=cur & 0xFFFF, r9=tgt & 0xFFFF, r10=step & 0xFFFF))
@@ -1004,30 +1087,42 @@ def _ground_points(stage):
     """The stage loaded by the game, and its points: random ones over the
     map and just off it, and the corners of quads."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
-    from sh2sys.stage import StageSys
+    from sh2sys.stage import StageSys, GBR
     s = StageSys(stage)
     for buf in (0, 0x200):
         s.wr(0x060FBBFC + buf, 1, 0)   # no solid objects registered
     obj = 0x060F4000
-    s.wr(obj + 52, 4, 0)
+    h_fn = s.rd(GBR + 544, 4)
+    s_fn = s.rd(GBR + 548, 4)
     rng = random.Random(0x6E64 + stage)
     pts = []
     for _ in range(300):
-        pts.append((rng.randint(-0x01000000, 0x28000000), rng.randint(-0x01000000, 0x28000000)))
+        pts.append((rng.randint(-0x01000000, 0x28000000), rng.randint(-0x01000000, 0x28000000), 0))
     for _ in range(100):
         pts.append((rng.randint(0, 0x1F) << 24 | rng.randint(0, 7) << 21,
-                    rng.randint(0, 0x1F) << 24 | rng.randint(0, 7) << 21))
+                    rng.randint(0, 0x1F) << 24 | rng.randint(0, 7) << 21, 0))
+    if stage == 2:
+        # Exercise Snow's overhangs (ice arch, bridge strips, cave strips) above & below
+        for _ in range(100):
+            pts.append((rng.randint(0x11630000, 0x16FD0000),
+                        rng.randint(0x06830000, 0x117D0000),
+                        rng.randint(0x04000000, 0x10000000)))
+        for _ in range(100):
+            pts.append((rng.randint(0x02400000, 0x0BBF0000),
+                        rng.randint(0x01DF0000, 0x10FF0000),
+                        rng.randint(0x04000000, 0x12000000)))
     out = []
-    for x, z in pts:
+    for x, z, y in pts:
+        s.wr(obj + 52, 4, y & 0xFFFFFFFF)
         s.r[1] = obj
         s.r[2] = x & 0xFFFFFFFF
         s.r[3] = z & 0xFFFFFFFF
-        s.run(0x0601030C)
+        s.run(h_fn)
         ceil, floor = _s32(s.r[4]), _s32(s.r[5])
         s.r[1] = obj
         s.r[2] = x & 0xFFFFFFFF
         s.r[3] = z & 0xFFFFFFFF
-        s.run(0x06010BA0)
+        s.run(s_fn)
         out.append(f"{ceil} {floor} {s.r[4] & 0xFFFFFFFF}")
     return pts, out
 
@@ -1037,11 +1132,12 @@ def test_ground(exe):
     for stage, name, _prg, _demo in NORMAL_STAGES:
         pts, game = _ground_points(stage)
         grd = os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage])
+        rd_hdr = os.path.join(PRS_DIR, "RD2PH.BIN") if stage == 2 else "-"
         c_out = subprocess.check_output(
-            [exe, "ground", grd, str(stage)],
-            input="".join(f"{x} {z}\n" for x, z in pts), text=True).splitlines()
-        for (x, z), g, c in zip(pts, game, c_out):
-            assert g == c, f"ground {name} ({x:#x}, {z:#x}): game {g}, C {c}"
+            [exe, "ground", grd, rd_hdr, str(stage)],
+            input="".join(f"{x} {z} {y}\n" for x, z, y in pts), text=True).splitlines()
+        for (x, z, y), g, c in zip(pts, game, c_out):
+            assert g == c, f"ground {name} ({x:#x}, {z:#x}, {y:#x}): game {g}, C {c}"
             total += 1
     return total
 
@@ -1098,11 +1194,13 @@ def replay_one(exe, stage, ticks):
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     from sh2sys import demo_trace
     start, recs = demo_trace.record(stage, ticks)
+    rd_hdr = os.path.join(PRS_DIR, "RD2PH.BIN") if stage == 2 else "-"
     files = [os.path.join(FILES_DIR, "0NIGHTS"),
              os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
              os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
              os.path.join(PRS_DIR, "PLMOT.BIN"),
-             os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN")]
+             os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
+             rd_hdr]
     out = subprocess.check_output(
         [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
         text=True).splitlines()
@@ -1117,12 +1215,13 @@ def replay_one(exe, stage, ticks):
 
 
 # Ticks each demo is exact for, and why the next isn't:
-#  - tick 362: the opening's cutscene (func_060329D6) points the camera at a
-#    Nightmaren object (handler func_060344F0) from a fixed point; neither is
-#    ported.
-#  - DEMO08, tick 3: Rubber's floor gives under the child (a stage object
-#    moves the GRD heights in RAM); not ported.
-EXACT_TICKS = {0: 362, 2: 362, 4: 362, 6: 362, 8: 3, 10: 362}
+#  - DEMO00 (Alps) tick 1254, DEMO10 (Magnet) tick 1428: NiGHTS hits a stage
+#    object (Ideya Capture / ring, flags=0x30, motion 0x48); stage objects not ported.
+#  - DEMO02 (Snow) tick 973: NiGHTS touches a stage object (r12+18 = 0x753e).
+#  - DEMO04 (Forest) tick 875: child touches a course-trigger stage object (crs=1).
+#  - DEMO06 (Ocean) tick 1491: NiGHTS enters a boost/water current (vy impulse).
+#  - DEMO08 (Rubber) tick 939: child yaw diverges by 0x200 near the Ideya Palace.
+EXACT_TICKS = {0: 1254, 2: 973, 4: 875, 6: 1491, 8: 939, 10: 1428}
 
 
 def test_demo_replay(exe, ticks, jobs):

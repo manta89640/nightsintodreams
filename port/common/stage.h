@@ -11,9 +11,11 @@
 #include "camera.h"
 #include "game.h"
 #include "ground.h"
+#include "landscape.h"
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
+#include "terrain.h"
 
 /* The game files a stage needs, as loaded. */
 struct stage_files {
@@ -22,7 +24,10 @@ struct stage_files {
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     const uint8_t *grd;      /* GRD*.BIN, at 0x00200000 */
+    uint8_t *grd_mut;        /* writable copy of GRD*.BIN for stages that deform it (Rubber) */
     uint32_t grd_size;
+    const uint8_t *rd_hdr;   /* RD2PH.BIN, at 0x06098000 (Snow only; NULL otherwise) */
+    uint32_t rd_hdr_size;
     const uint8_t *plmot;    /* PLMOT.BIN */
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
@@ -40,15 +45,56 @@ struct stage_play {
     struct obj_node *pl_obj;
     struct obj_node *cam_obj;
     struct mtx_stack ms;
+    struct terrain_state terrain;
+    struct land land;
+    const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
+    uint32_t prg_size;
+    struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */
+        uint8_t state;
+        int16_t timer;
+        int32_t val;
+        int32_t cap;
+        int16_t x, amp, z;
+        uint16_t grid;
+        struct {
+            uint8_t active;
+            int16_t amp;
+            uint16_t phase;
+            uint16_t step;
+            int16_t decay;
+        } ripple[2];
+    } rubber;
     uint8_t opening_state;   /* the dream's opening (func_060324F8 on) */
     int16_t opening_timer;
-    int16_t opening_signal;  /* D_060329D2: -1 once the last Ideya has flown off */
+    int16_t opening_signal;  /* D_060329D2: -1 Ideya gone, -2 cutscene done */
+    int16_t opening_done;    /* D_060329D4: 1 once opening cutscene ends */
+    int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS */
+    uint8_t dash_stock;      /* play_state[7]: boost bars available */
+    uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
+    const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */
+    uint32_t nights_size;
     struct {                 /* the four Ideya taken from the child */
         uint8_t phase;       /* 0 none, then the handler's steps */
         int16_t delay;
-        int32_t radius;      /* distance from the child */
-        int32_t speed;
+        int16_t angle;       /* obj+12 */
+        int16_t yaw;         /* obj+24 */
+        int32_t x, y, z;     /* obj+48..56 */
+        int32_t radius;      /* obj+60: distance from child, or target y */
+        int32_t speed;       /* obj+32 */
     } ideya[4];
+    struct {                 /* Nightmaren #1 (D_060F30B0, func_060344F0) */
+        uint8_t mgr_mask;    /* D_060F30A8[0]+0 */
+        int8_t mgr_cmd;      /* D_060F30A8[0]+1 */
+        int32_t target_x, target_y, target_z; /* manager+16..24 (slot 1) */
+        int8_t state;        /* obj+1 */
+        int16_t rot_x;       /* obj+22 */
+        int32_t vx, vy, vz;  /* obj+32..40 */
+        int32_t x, y, z;     /* obj+48..56 */
+        int32_t dist_rem;    /* obj+60 */
+        uint16_t ang0, ang1, ang2; /* obj+64..68 */
+        int16_t speed_w;     /* obj+70 */
+        int32_t orbit_r;     /* obj+72 */
+    } nightmaren;
 };
 
 /* Loads stage (0, 2, ..., 10) for its demo. While the game loads, the

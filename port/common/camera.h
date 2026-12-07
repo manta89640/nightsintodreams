@@ -22,6 +22,9 @@ int math_angle_step_toward(int16_t *cur, int16_t target, int16_t step);
 /* Integer square root, rounded down (math_sqrt, 0x06007CF0). */
 uint32_t math_sqrt(uint32_t v);
 
+/* 2D integer distance between (x0, z0) and (x1, z1) (math_dist2d, 0x06007D30). */
+uint32_t math_dist2d(int16_t x0, int16_t z0, int16_t x1, int16_t z1);
+
 /* The same for plain 32-bit values (func_06031DE0). */
 int math_step_toward(int32_t *cur, int32_t target, int32_t step);
 
@@ -50,20 +53,26 @@ struct cam_state {
     int16_t sin_yaw, cos_yaw;     /* 2.14 */
     int16_t sin_pitch, cos_pitch; /* 2.14 */
     int16_t focal;           /* GBR_CAM_FOCAL */
+    int16_t gbr_yaw;         /* GBR_CAM_YAW: yaw in mode 0, look_yaw in mode 1 */
     int16_t focus_yaw;       /* GBR_CAM_FOCUS_YAW */
     uint8_t stage;
     uint8_t y_smooth_flag;   /* cam_obj+5 */
     uint8_t aspect_mode;     /* D_060CB001: 0 = 4:3, 1 = 16:9, 2 = 1:1 */
     uint16_t flags;          /* GBR_CAM_FLAGS */
+    uint32_t ctrl_flags;     /* D_0602FF48: bit 2 = look at fixed target, bit 3 = lock L/R */
+    int32_t fixed_x, fixed_y, fixed_z; /* D_0602FF3C: camera position in mode 1 */
 };
 
 /* What the camera reads from the rest of the game besides its target. */
 struct cam_world {
     const struct ground *ground;
+    const uint8_t *nights;   /* 0NIGHTS, at 0x06004000, for height curves */
+    uint32_t nights_size;
     uint8_t stage;
     int8_t demo_mode;        /* GBR_DEMO_MODE */
     uint16_t debug_flags;    /* GBR_DEBUG_FLAGS */
     uint16_t pad_trig;       /* GBR_PAD1_TRIG */
+    int32_t look_x, look_y, look_z; /* active_cam_obj pos when ctrl_flags & 4 */
 };
 
 /* func_0602FF50 */
@@ -72,6 +81,10 @@ void cam_init(struct cam_state *cs, uint8_t stage, uint8_t two_player);
 /* Height at course_pos on a piecewise-linear curve of big-endian s16 values
  * {y0, len, y1, len, ...}, ending with a negative len (func_06031BA4). */
 int32_t cam_eval_height_curve(const uint8_t *curve_be, int32_t course_pos);
+
+/* Per-stage flight camera target height (func_06031298 / func_06031BA4). */
+int32_t cam_stage_height(struct cam_state *cs, const struct obj_node *target,
+                         const struct cam_world *w);
 
 /* One tick of the chase camera following `target` (func_06030344).
  * target_height_y is the height to track: from cam_eval_height_curve, or

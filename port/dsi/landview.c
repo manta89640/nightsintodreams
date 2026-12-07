@@ -1,8 +1,8 @@
 /*
- * Landscape viewer: a stand-in player flies along the stage's course
- * (path_place_obj), the game's chase camera follows it (cam_update_chase),
- * the game's terrain renderer builds the VDP1 list (terrain_render), and
- * vdp1_gx draws it. Only the stand-in player isn't the game's code.
+ * Landscape viewer: the stage's attract demo, run by the port's game code
+ * (stage_demo_init, stage_demo_tick: exact to the game for its first 362
+ * ticks, see docs/game.md), seen through the game's camera, with the
+ * landscape built by the game's terrain renderer and drawn by vdp1_gx.
  */
 #include <nds.h>
 #include <stdio.h>
@@ -10,9 +10,7 @@
 #include <string.h>
 
 #include "common/asset.h"
-#include "common/camera.h"
-#include "common/mtx.h"
-#include "common/player.h"
+#include "common/stage.h"
 #include "common/terrain.h"
 #include "landtex.h"
 #include "music.h"
@@ -24,66 +22,54 @@
 #define LIST0_BASE 0x060DC000u   /* the game's VDP1 list buffers (CMDLINK is relative) */
 #define LIST1_BASE 0x060E2000u
 #define LIST_BUDGET 758          /* GBR_VDP1_LEFT1 for a 0x6000-byte list */
+#define FAR_CLIP 0x03000000      /* GBR_FAR_CLIP_OBJ */
+#define LOADING_FRAMES 20        /* what the game takes to load each stage in sh2sys */
+#define DEMO_TICKS 3600
 
 static uint8_t *vram;            /* image of VDP1 VRAM */
 static struct terrain_state state;
 static struct terrain_out out;
 static struct terrain_cam cam;
-static struct cam_state chase;
-static struct path_table course;
-static uint8_t *prg;               /* PRGnP: the course tables */
-static size_t prg_size;
-static struct obj_node player;     /* stand-in: just a position on the course */
+static struct stage_play play;
+static struct stage_files files;
+static unsigned tick;
 
-static void place_player(void)
+static void *load(const char *name, uint32_t *size)
 {
-    path_place_obj(&course, &player);          /* x, z and heading from course_pos */
+    size_t n = 0;
+    void *p = asset_load(name, &n);
+    *size = (uint32_t)n;
+    return p;
 }
 
-static void follow(void)
-{
-    cam_update_chase(&chase, &player, player.b.y, NULL, &cam);
-    cam.far_clip = 0x03000000;                 /* GBR_FAR_CLIP_OBJ at stage start */
-    cam.player_x = player.b.x;                 /* stage hooks read the player */
-    cam.player_y = player.b.y;
-    cam.player_z = player.b.z;
-}
-
-static void settle_camera(void)
-{
-    cam_init(&chase, state.stage, 0);
-    for (int i = 0; i < 120; i++)              /* let the camera swing in behind */
-        follow();
-}
-
-static void start_course(unsigned stage)
+/* The demo's files; the landscape (GRD) is landtex's. */
+static bool load_demo(unsigned stage)
 {
     char name[24];
-    free(prg);
-    snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
-    prg = asset_load(name, &prg_size);
-    course = (struct path_table){ prg, (uint32_t)prg_size, PRG_OVERLAY_BASE,
-                                  path_stage_course_addr((uint8_t)stage), 0 };
-    memset(&player, 0, sizeof player);
-    player.b.course = 0;
-    player.b.course_pos = 0x00400000;
-    place_player();
+    free((void *)files.prg);
+    free((void *)files.demo);
+    free((void *)files.rd_hdr);
+    files.prg = files.demo = files.rd_hdr = NULL;
 
-    /* Stand-in for the game's start height (being ported): the height, in
-     * steps of 64 units, at which the game's renderer shows the most terrain. */
-    int32_t best_y = 0x02000000;
-    unsigned best = 0;
-    for (int32_t y = 0; y <= 0x06000000; y += 0x00400000) {
-        player.b.y = y;
-        settle_camera();
-        terrain_render(&state, landtex_land(), &cam, &out);
-        if (out.count > best) {
-            best = out.count;
-            best_y = y;
-        }
-    }
-    player.b.y = best_y;
-    settle_camera();
+    if (!files.nights)
+        files.nights = load("0NIGHTS", &files.nights_size);
+    if (!files.plmot)
+        files.plmot = load("PLMOT.PRS", &files.plmot_size);
+    snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
+    files.prg = load(name, &files.prg_size);
+    snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
+    files.demo = load(name, &files.demo_size);
+    if (stage == 2)
+        files.rd_hdr = load("RD2PH.PRS", &files.rd_hdr_size);
+    files.grd = landtex_land()->grd;
+    files.grd_size = (uint32_t)landtex_land()->grd_size;
+    return files.nights && files.plmot && files.prg && files.demo && (stage != 2 || files.rd_hdr);
+}
+
+static void restart_demo(void)
+{
+    stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
+    tick = 0;
 }
 
 static void enter_stage(void)
@@ -103,7 +89,9 @@ static void enter_stage(void)
     }
     vdp1_gx_upload_end();
 
-    start_course(stage);
+    if (!load_demo(stage))
+        plat_log("Demo %02u: files missing\n", stage);
+    restart_demo();
     bool sky = sky_load(stage);
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */
@@ -121,28 +109,44 @@ void landview_music(void)
     music_play(stems[landtex_stage()]);
 }
 
+static void step(void)
+{
+    if (++tick > DEMO_TICKS)
+        restart_demo();
+    stage_demo_tick(&play);
+}
+
+void landview_advance(unsigned ticks)
+{
+    while (ticks--)
+        step();
+}
+
 /* Stand-in for the game's sky scroll: a full turn pans the layer's width. */
 static void draw_sky(void)
 {
-    sky_draw((int)((uint16_t)chase.yaw * 512 >> 16), 400 - (chase.pitch >> 6));
+    sky_draw((int)((uint16_t)play.cam.yaw * 512 >> 16), 400 - (play.cam.pitch >> 6));
 }
 
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
+    (void)held;
     if (pressed & PAD_Z) {
         music_stop();                       /* loading takes longer than the music is rendered ahead */
         landtex_load(landtex_stage() + 1);
         enter_stage();
         landview_music();
     }
-    if (held & PAD_RIGHT) player.b.course_pos += 0x00040000;
-    if (held & PAD_LEFT)  player.b.course_pos -= 0x00040000;
-    if (player.b.course_pos < 0)
-        player.b.course_pos = 0;
-    if (held & PAD_UP)    player.b.y += 4 << 16;
-    if (held & PAD_DOWN)  player.b.y -= 4 << 16;
-    place_player();
-    follow();
+    if (pressed & PAD_A)
+        restart_demo();
+    step();
+
+    const struct obj_body *pl = &play.pl_obj->b;
+    cam_fill_terrain_cam(&play.cam, &cam);
+    cam.far_clip = FAR_CLIP;
+    cam.player_x = pl->x;                   /* stage hooks read the player */
+    cam.player_y = pl->y;
+    cam.player_z = pl->z;
     draw_sky();
 
     uint64_t t0 = plat_time_us();

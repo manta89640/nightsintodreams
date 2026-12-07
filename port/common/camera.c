@@ -132,7 +132,7 @@ int32_t cam_eval_height_curve(const uint8_t *curve_be, int32_t course_pos)
         int32_t slen_i = (int32_t)rd_be16s(curve_be);
         curve_be += 2;
         if (slen_i < 0) {
-            return y0 << 16;
+            return y0;
         }
         int32_t slen = slen_i << 16;
         accum += slen;
@@ -338,6 +338,14 @@ uint32_t math_sqrt(uint32_t v)
     return root >> 1;
 }
 
+/* math_dist2d (0x06007D30) */
+uint32_t math_dist2d(int16_t x0, int16_t z0, int16_t x1, int16_t z1)
+{
+    int16_t dx = (int16_t)((uint16_t)x1 - (uint16_t)x0);
+    int16_t dz = (int16_t)((uint16_t)z1 - (uint16_t)z0);
+    return math_sqrt((uint32_t)((int32_t)dx * (int32_t)dx + (int32_t)dz * (int32_t)dz));
+}
+
 static inline int32_t shl32(int32_t v, unsigned n)
 {
     return (int32_t)((uint32_t)v << n);
@@ -445,6 +453,107 @@ static void cam_lead(struct cam_state *cs, const struct obj_node *t,
     *oy = cs->lead_vx;
 }
 
+/* func_060310C4: camera mode 1, watching a target from fixed_x/y/z. */
+static void cam_look_fixed(struct cam_state *cs, const struct obj_node *target,
+                           const struct cam_world *w, struct mtx_stack *ms)
+{
+    int32_t tx, ty, tz;
+    if (cs->ctrl_flags & 4u) {
+        tx = w->look_x;
+        ty = w->look_y;
+        tz = w->look_z;
+    } else {
+        uint8_t form = target_form(target);
+        if (form != 0 && !(cs->ctrl_flags & 8u)) {
+            uint8_t hi = (uint8_t)(w->pad_trig >> 8);
+            if (hi & 24u) {
+                int16_t d = 0;
+                if (hi & 16u) {
+                    d = 0x4000;
+                }
+                if (hi & 8u) {
+                    d = (int16_t)0xC000;
+                }
+                cs->yaw_offset = (int16_t)((uint16_t)(cs->yaw_offset + d) & 0xC000u);
+            }
+        }
+        cs->focus_yaw = form ? 0 : target->b.rot_y;
+        int16_t want = (int16_t)(cs->lead_yaw + cs->yaw_offset + cs->focus_yaw);
+        cs->yaw = (cs->stage & 1u) ? want : turn_yaw(cs->yaw, want, cs->yaw_speed);
+        tx = target->b.x;
+        ty = target->b.y;
+        tz = target->b.z;
+    }
+
+    cs->x = cs->fixed_x;
+    cs->y = cs->fixed_y;
+    cs->z = cs->fixed_z;
+
+    cs->look_yaw = math_atan2(tz - cs->z, tx - cs->x);
+    int32_t sy, cy;
+    math_sincos(cs->look_yaw, &sy, &cy);
+    cs->sin_yaw = (int16_t)sy;
+    cs->cos_yaw = (int16_t)cy;
+
+    uint32_t hd = math_dist2d((int16_t)((uint32_t)cs->x >> 16),
+                              (int16_t)((uint32_t)cs->z >> 16),
+                              (int16_t)((uint32_t)tx >> 16),
+                              (int16_t)((uint32_t)tz >> 16));
+    cs->pitch = math_atan2(shl32((int32_t)hd, 16), ty - cs->y);
+    int32_t sp, cp;
+    math_sincos(cs->pitch, &sp, &cp);
+    cs->sin_pitch = (int16_t)sp;
+    cs->cos_pitch = (int16_t)cp;
+
+    cs->track_y = ty;
+    cs->gbr_yaw = cs->look_yaw;
+
+    if (ms) {
+        mtx_pop(ms);
+        mtx_push_identity(ms);
+        mtx_rot_x(ms, cs->pitch);
+        mtx_rot_y(ms, (int16_t)(-cs->look_yaw));
+        mtx_translate(ms, -cs->x, -cs->y, -cs->z);
+    }
+}
+
+int32_t cam_stage_height(struct cam_state *cs, const struct obj_node *target,
+                         const struct cam_world *w)
+{
+    static const uint32_t curve_tbl[6] = {
+        0x060312E4u, 0x060313F8u, 0x06031560u,
+        0x060316D4u, 0x060318D0u, 0x06031A14u,
+    };
+    int32_t want_y = target->b.y;
+    if ((w->stage & 1u) == 0u && (w->stage >> 1) < 6u && w->nights &&
+        !(w->stage == 4 && (cs->ctrl_flags & 1u) != 0u)) {
+        if (!(w->stage == 10 && target->b.course == 13) &&
+            (w->debug_flags & 2u) == 0u && cs->zoom_state == 0u) {
+            cs->pitch_offset = 0;
+            cs->yaw_offset = 0;
+        }
+        cs->zoom_req = 0;
+        if (cs->yaw_speed < 0x0200) {
+            cs->yaw_speed = 0x0200;
+        }
+        uint32_t tbl_addr = curve_tbl[w->stage >> 1];
+        uint32_t entry_off = (tbl_addr - 0x06004000u) + (uint32_t)(uint8_t)target->b.course * 4u;
+        if (entry_off + 4u <= w->nights_size) {
+            uint32_t caddr = ((uint32_t)w->nights[entry_off] << 24) |
+                             ((uint32_t)w->nights[entry_off + 1] << 16) |
+                             ((uint32_t)w->nights[entry_off + 2] << 8) |
+                             (uint32_t)w->nights[entry_off + 3];
+            if (caddr >= 0x06004000u && caddr - 0x06004000u + 2u <= w->nights_size) {
+                const uint8_t *cp = w->nights + (caddr - 0x06004000u);
+                if (rd_be16s(cp) >= 0) {
+                    want_y = cam_eval_height_curve(cp, target->b.course_pos);
+                }
+            }
+        }
+    }
+    return want_y;
+}
+
 void cam_follow(struct cam_state *cs, const struct obj_node *target,
                 const struct cam_world *w, struct mtx_stack *ms)
 {
@@ -452,6 +561,11 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
     cs->y_smooth_flag = stage_y_smooth[cs->stage & 15u];
     if (!(cs->flags & 1u) && form != 0) {
         cs->lead_yaw = 0;
+    }
+
+    if (cs->mode == 1) {
+        cam_look_fixed(cs, target, w, ms);
+        return;
     }
 
     int32_t ox = 0, oy = 0;
@@ -496,9 +610,7 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
             want_y = low;
         }
     } else {
-        /* NiGHTS: the stage's height curves (func_06031298, func_06031BA4)
-         * are not ported yet; follow the target's height. */
-        want_y = target->b.y;
+        want_y = cam_stage_height(cs, target, w);
         smooth = cs->y_smooth_flag != 0;
     }
 
@@ -572,6 +684,7 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
     int32_t rz = shl32((int32_t)(int16_t)cy * dz, 2);
     cs->x = cs->aim_x - math_fxmul(dist_scaled, rx);
     cs->z = cs->aim_z + math_fxmul(dist_scaled, rz);
+    cs->gbr_yaw = cs->yaw;
 
     if (ms) {
         mtx_pop(ms);
@@ -629,7 +742,7 @@ void cam_pack(const struct cam_state *cs, uint8_t body[80], uint8_t gbr_cam[52])
     put16be(gbr_cam + 0x1C, (uint16_t)cs->focal);
     put16be(gbr_cam + 0x1E, (uint16_t)cs->focal);
     put16be(gbr_cam + 0x20, (uint16_t)cs->pitch);
-    put16be(gbr_cam + 0x22, (uint16_t)cs->yaw);
+    put16be(gbr_cam + 0x22, (uint16_t)cs->gbr_yaw);
     put32be(gbr_cam + 0x24, (uint32_t)cs->focus_x);
     put32be(gbr_cam + 0x28, (uint32_t)cs->focus_y);
     put32be(gbr_cam + 0x2C, (uint32_t)cs->focus_z);

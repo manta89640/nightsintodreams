@@ -89,9 +89,10 @@ Next:
       1702–2729 vertices per frame, under a third of the DS's 2048 / 6144 for the terrain.
 - [x] Exact terrain on the DSi: `terrain.c` builds the game's VDP1 list and `port/dsi/vdp1_gx.c`
       draws VDP1 command lists on the DS 3D engine (painter's order, colour tables mirrored into
-      the texture palette bank, textures converted once per stage). The game's chase camera
-      (`cam_update_chase`) follows a stand-in player on the course; its start height is a
-      stand-in until the game's stage start and player update are ported. 7-12 ms a frame.
+      the texture palette bank, textures converted once per stage). The viewer plays each
+      stage's attract demo through the port's game code (`stage_demo_tick`: the child, its
+      camera, the opening; exact for 362 ticks, [game.md](game.md)), so the camera is the game's.
+      240–340 commands at demo tick 300, 6–11 ms to build the list, 2–3 ms to draw it.
 - [x] How much VDP2 VRAM each stage uses and what fits the DS 2D engines ([vdp2.md](vdp2.md))
 - [x] Sky layer (NBG0) behind the landscape: `port/common/vdp2.c` decodes a VDP2 layer (cell
       size, colour depth, 1- and 2-word pattern names, flips, CRAM palettes) into an RGB555 image;
