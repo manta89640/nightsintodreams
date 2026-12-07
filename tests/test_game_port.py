@@ -1,27 +1,18 @@
 #!/usr/bin/env python3
-"""Differential test: port/common/{obj,game,anim,player,camera}.c vs. original SH-2.
-
-Verifies bit-for-bit against tools/sh2sys running the real 0NIGHTS binary and
-extracted stage data (PRG1P..PRG6P, PLMOT.BIN, DEMO00..DEMO10):
-  1. Object system (obj_init, obj_alloc, obj_free, obj_move_to_list,
-     obj_run_list with self-free, obj_free_list, obj_free_level_lists,
-     obj_free_load_lists, obj_chain_alloc, obj_chain_free, pool exhaustion)
-  2. DEMO input replay (game_demo_step vs. func_0602FD70) across DEMO00..DEMO10
-  3. Skeleton animation (anim_step vs. func_06029B94/06029DCE/06029E08) and
-     vertex morphing (anim_morph_start/step vs. func_0602AFD4) on PLMOT.BIN
-  4. Course path evaluation (path_eval 0x06018EB4, path_place_obj 0x06018E8C)
-     across all 6 normal-stage PRG*P.BIN overlays
-  5. Math, velocity, and chase camera (sh2_atan2 0x06007C1C,
-     sh2_angle_step_toward 0x06031DFE, cam_eval_height_curve func_06031BA4,
-     player_step_velocity func_06024612, cam_update_normal func_06030344)
-  6. Frame-by-frame DEMO replay across all 6 normal-stage DEMOs
-     (DEMO00, DEMO02, DEMO04, DEMO06, DEMO08, DEMO10), comparing the player
-     object, animation state and object count every frame.
-     CAVEAT: this replays real SH-2 leaf routines (demo input, func_06024612,
-     path_place_obj, the animation step) from a synthetic start, joined by glue
-     written in this file that mirrors player_flight_step. It checks the C
-     glue against that Python glue, not against the game's own player update,
-     which is not run. It is not yet a test of the game's frame.
+"""Checks port/common/{obj,game,anim,player,camera}.c against the game's own
+SH-2 code, run in tools/sh2sys on 0NIGHTS and the extracted stage data:
+  1. the object system
+  2. DEMO input (func_0602FD70), DEMO00..DEMO10
+  3. the animation step (func_06029B94) on PLMOT.BIN
+  4. path_eval and path_place_obj on all 6 normal stages
+  5. math_atan2, math_angle_step_toward, flight velocity (func_06024612) and
+     the chase camera (func_06030344)
+  6. frame-by-frame replay of the 6 normal-stage DEMOs.
+     CAVEAT: this runs the game's routines (demo input, func_06024612,
+     path_place_obj, the animation step) from a made-up start, joined by
+     Python glue that copies player_flight_step. It checks the C glue against
+     that Python glue, not against the game's player update, which isn't run.
+     It is not a test of the game's frame.
 """
 import argparse
 import os
@@ -40,7 +31,7 @@ PRS_DIR = os.path.join(ROOT, "extracted", "usa", "prs")
 FILES_DIR = os.path.join(ROOT, "extracted", "usa", "files")
 PORT_COMMON = os.path.join(ROOT, "port", "common")
 
-# Saturn addresses from 0NIGHTS
+# Addresses in 0NIGHTS
 ADDR_GBR = 0x060FFC00
 ADDR_MATH_ATAN2 = 0x06007C1C
 ADDR_MTX_INIT = 0x0600C9C8
@@ -77,7 +68,7 @@ ADDR_CAM_INIT = 0x0602FF50
 ADDR_CAM_UPDATE = 0x06030344
 ADDR_CAM_HEIGHT_EVAL = 0x06031BA4
 ADDR_ASPECT_PATCH = 0x0601EA2C
-ADDR_MTX_TOP = 0x060FFE00  # GBR+0x200 holds mtx stack ptr (GBR_MTX)
+ADDR_MTX_TOP = 0x060FFE00
 ADDR_ANGLE_STEP = 0x06031DFE
 ADDR_CAM_LEAD_VX = 0x0602FF30
 ADDR_CAM_TRACK_Y = 0x0602FF34
@@ -146,20 +137,20 @@ static uint8_t *slurp(const char *path, uint32_t *out_sz)
 }
 
 /* ---- Test 1: obj_* ---- */
-static uint32_t g_run_log[512];
-static uint32_t g_run_log_n = 0;
+static uint32_t run_log[512];
+static uint32_t run_log_n = 0;
 
 static void obj_cb_record(struct obj_sys *os, struct obj_node *o, void *user)
 {
     (void)os;
     (void)user;
-    g_run_log[g_run_log_n++] = (uint32_t)o->b.work0[3];
+    run_log[run_log_n++] = (uint32_t)o->b.work0[3];
 }
 
 static void obj_cb_self_free(struct obj_sys *os, struct obj_node *o, void *user)
 {
     (void)user;
-    g_run_log[g_run_log_n++] = (uint32_t)o->b.work0[3] | 0x8000u;
+    run_log[run_log_n++] = (uint32_t)o->b.work0[3] | 0x8000u;
     obj_free(os, o);
 }
 
@@ -169,7 +160,6 @@ static void cmd_obj(void)
     obj_init(&os);
     printf("INIT %d\n", os.count);
 
-    /* Allocate 12 objects across lists 0..7 */
     struct obj_node *nodes[12];
     int failed = 0;
     for (int i = 0; i < 12; i++) {
@@ -178,21 +168,18 @@ static void cmd_obj(void)
         nodes[i]->handler = (i == 3 || i == 7) ? obj_cb_self_free : obj_cb_record;
         nodes[i]->b.work0[3] = (uint8_t)(10 + i);
     }
-    /* Move node 0 from list 0 to list 3 */
     obj_move_to_list(&os, nodes[0], OBJ_LIST_EFFECT);
-    /* Free node 5 */
     obj_free(&os, nodes[5]);
 
-    /* Run all lists (nodes 3 and 7 self-free!) */
-    g_run_log_n = 0;
+    /* Nodes 3 and 7 free themselves. */
+    run_log_n = 0;
     for (int l = 0; l < OBJ_LIST_COUNT; l++) {
         obj_run_list(&os, (enum obj_list_id)l, NULL);
     }
-    printf("RUN %u", g_run_log_n);
-    for (uint32_t i = 0; i < g_run_log_n; i++) printf(" %u", g_run_log[i]);
+    printf("RUN %u", run_log_n);
+    for (uint32_t i = 0; i < run_log_n; i++) printf(" %u", run_log[i]);
     printf(" COUNT %d\n", os.count);
 
-    /* Chain alloc 5 nodes onto a chain, then chain free */
     int32_t chain_head = -1;
     uint32_t ch_ok = 0;
     for (int i = 0; i < 5; i++) {
@@ -204,13 +191,12 @@ static void cmd_obj(void)
     obj_chain_free(&os, &chain_head);
     printf("CHAIN_FREE %d\n", os.count);
 
-    /* Free load lists, then free level lists */
     obj_free_load_lists(&os);
     printf("FREE_LOAD %d\n", os.count);
     obj_free_level_lists(&os);
     printf("FREE_LEVEL %d\n", os.count);
 
-    /* Exhaust pool */
+    /* Run the pool dry. */
     obj_init(&os);
     uint32_t ok = 0;
     for (int i = 0; i < 400; i++) {
@@ -331,12 +317,12 @@ static void cmd_math(void)
         if (line[0] == 'A') {
             int x, y;
             sscanf(line + 2, "%d %d", &x, &y);
-            printf("%d\n", (int)sh2_atan2((int32_t)x, (int32_t)y));
+            printf("%d\n", (int)math_atan2((int32_t)x, (int32_t)y));
         } else if (line[0] == 'S') {
             int cur, tgt, step;
             sscanf(line + 2, "%d %d %d", &cur, &tgt, &step);
             int16_t c = (int16_t)cur;
-            int r = sh2_angle_step_toward(&c, (int16_t)tgt, (int16_t)step);
+            int r = math_angle_step_toward(&c, (int16_t)tgt, (int16_t)step);
             printf("%d %d\n", (int)c, r);
         } else if (line[0] == 'V') {
             struct player_flight_state pf;
@@ -375,13 +361,13 @@ static void cmd_math(void)
             memset(&pl, 0, sizeof(pl));
             cam_init(&cs, (uint8_t)stage, 0);
             cs.aspect_mode = (uint8_t)aspect;
-            cs.y_smooth_flag = 0; /* hy is exact post-smooth track_y from SH-2 */
+            cs.y_smooth_flag = 0; /* hy is the game's already-smoothed track_y */
             cs.yaw_offset = (int16_t)yofs;
             pl.b.x = px; pl.b.y = py; pl.b.z = pz;
             pl.b.vx = pvx; pl.b.vy = pvy;
             pl.b.rot_y = (int16_t)pyaw;
             mtx_init(&ms);
-            cam_update_normal(&cs, &pl, hy, &ms, &tc);
+            cam_update_chase(&cs, &pl, hy, &ms, &tc);
             const struct mtx34 *m = mtx_top(&ms);
             printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                    cs.x, cs.y, cs.z, (int)cs.pitch, (int)cs.yaw,
@@ -444,7 +430,7 @@ static void cmd_replay(const char *prg_path, const char *demo_path,
         player_flight_step(&pf, pl, &pt, &gs.pad1);
         anim_step(&as, dir, plmot, plmot_sz, &rot_x, pl->b.rot_z, 0);
         mtx_init(&ms);
-        cam_update_normal(&cs, pl, pl->b.y, &ms, &tc);
+        cam_update_chase(&cs, pl, pl->b.y, &ms, &tc);
 
         printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                t,
@@ -537,36 +523,20 @@ def test_obj(exe, nights_bytes):
     out = subprocess.check_output([exe, "obj"], text=True).strip().splitlines()
     s = make_sys(nights_bytes)
 
-    # Place two tiny SH-2 callbacks in scratch HWRAM (0x060F8000):
-    # cb_record (0x060F8000): logs obj->b.state (r1+3) to 0x060F9000[count++]
-    #   Actually even simpler: let's test obj_init, obj_alloc, obj_free,
-    #   obj_move_to_list, obj_chain_alloc, obj_chain_free, obj_free_load_lists,
-    #   obj_free_level_lists, exhaustion directly, and put a minimal SH-2
-    #   rts-stub for obj_run_list (including a self-freeing stub!).
+    # Two SH-2 handlers in scratch RAM. Both log body byte 3 to LOG_BUF; the
+    # second ORs in 0x8000 and then jumps to obj_free on its own node.
     CB_REC = 0x060F8000
     CB_FREE = 0x060F8020
     LOG_CNT = 0x060F9000
     LOG_BUF = 0x060F9004
 
-    # cb_record:
-    #   mov.b @(3,r1),r0   (0x8413)
-    #   extu.b r0,r0       (0x600C)
-    #   mov.l @(pc),r2     (0xD203) -> LOG_CNT
-    #   mov.l @r2,r3       (0x6322)
-    #   mov.l @(pc),r4     (0xD403) -> LOG_BUF
-    #   shll2 r3           (0x4308)
-    #   mov.l r0,@(r4,r3)? no: add r4,r3 (0x334C), mov.l r0,@r3 (0x2302)
-    #   mov.l @r2,r3       (0x6322)
-    #   add #1,r3          (0x7301)
-    #   rts                (0x000B)
-    #   mov.l r3,@r2       (0x2232)
     rec_code = struct.pack(
         ">HHHHHHHHHHHHII",
         0x8413,  # +00: mov.b @(3,r1),r0
         0x600C,  # +02: extu.b r0,r0
-        0xD204,  # +04: mov.l @(16+4=20->+24),r2  (pc=4+4=8, +16=24)
+        0xD204,  # +04: mov.l @(+18),r2
         0x6322,  # +06: mov.l @r2,r3
-        0xD404,  # +08: mov.l @(16+8=24->+28),r4  (pc=8+4=12, +16=28)
+        0xD404,  # +08: mov.l @(+1C),r4
         0x4308,  # +0A: shll2 r3
         0x334C,  # +0C: add r4,r3
         0x2302,  # +0E: mov.l r0,@r3
@@ -579,52 +549,23 @@ def test_obj(exe, nights_bytes):
     )
     s.load_bin(CB_REC, rec_code)
 
-    # cb_self_free: logs state | 0x8000, then tail-calls obj_free(r4=r1)
-    # +00: mov.b @(3,r1),r0    0x8413
-    # +02: extu.b r0,r0        0x600C
-    # +04: mov.w @(pc),r5      0x950C -> 0x8000 at +1E (pc=4+4=8, +22=30=0x1E? wait 0x1E-8=22=11*2 -> 0x950B)
-    # Simpler: put 0x8000 in a .long!
     free_code = struct.pack(
         ">HHHHHHHHHHHHHHHHIIII",
         0x8413,  # +00: mov.b @(3,r1),r0
         0x600C,  # +02: extu.b r0,r0
-        0xD507,  # +04: mov.l @(28+8=36->+0x24),r5  (pc=8, +28=36=0x24)
+        0xD506,  # +04: mov.l @(+20),r5
         0x205B,  # +06: or r5,r0
-        0xD207,  # +08: mov.l @(28+12=40->+0x28),r2 (pc=12, +28=40=0x28)
+        0xD206,  # +08: mov.l @(+24),r2
         0x6322,  # +0A: mov.l @r2,r3
-        0xD407,  # +0C: mov.l @(28+16=44->+0x2C),r4 (pc=16, +28=44=0x2C)
+        0xD406,  # +0C: mov.l @(+28),r4
         0x4308,  # +0E: shll2 r3
         0x334C,  # +10: add r4,r3
         0x2302,  # +12: mov.l r0,@r3
         0x6322,  # +14: mov.l @r2,r3
         0x7301,  # +16: add #1,r3
         0x2232,  # +18: mov.l r3,@r2
-        0xD002,  # +1A: mov.l @(8+28->wait pc=0x1A+4=0x1E&~3=0x1C, +8=0x24? no +2*4=+8 -> 0x24!)
-        0x402B,  # +1C: jmp @r0 (obj_free takes r1=body_ptr directly!)
-        0x0009,  # +1E: nop
-        0x00008000,    # +20 (0x20: pc=4+4=8 -> disp=(0x20-8)/4 = 6!)
-        LOG_CNT,       # +24 (pc=8+4=12 -> disp=(0x24-12)/4 = 6!)
-        LOG_BUF,       # +28 (pc=12+4=16 -> disp=(0x28-16)/4 = 6!)
-        ADDR_OBJ_FREE, # +2C (pc=0x1A+4=0x1E&~3=0x1C -> disp=(0x2C-0x1C)/4 = 4!)
-    )
-    # Fix displacements:
-    free_code = struct.pack(
-        ">HHHHHHHHHHHHHHHHIIII",
-        0x8413,  # +00
-        0x600C,  # +02
-        0xD506,  # +04: pc=8, +24 = 0x20
-        0x205B,  # +06
-        0xD206,  # +08: pc=12, +24 = 0x24
-        0x6322,  # +0A
-        0xD406,  # +0C: pc=16, +24 = 0x28
-        0x4308,  # +0E
-        0x334C,  # +10
-        0x2302,  # +12
-        0x6322,  # +14
-        0x7301,  # +16
-        0x2232,  # +18
-        0xD004,  # +1A: pc=0x1E&~3=0x1C, +16 = 0x2C
-        0x402B,  # +1C: jmp @r0 (obj_free takes r1=body_ptr directly!)
+        0xD004,  # +1A: mov.l @(+2C),r0
+        0x402B,  # +1C: jmp @r0 (obj_free takes the body in r1)
         0x0009,  # +1E: nop
         0x00008000,    # +20
         LOG_CNT,       # +24
@@ -642,8 +583,8 @@ def test_obj(exe, nights_bytes):
         lid = i % 8
         cb = CB_FREE if i in (3, 7) else CB_REC
         s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * lid)
-        ptr = s.r[3] + 16  # body ptr (node + 16)
-        s.wr(ptr - 4, 4, cb)  # handler is at node+12 = body-4
+        ptr = s.r[3] + 16  # body
+        s.wr(ptr - 4, 4, cb)  # handler
         s.wr(ptr + 3, 1, 10 + i)
         nodes.append(ptr)
 
@@ -655,8 +596,8 @@ def test_obj(exe, nights_bytes):
         s.call(ADDR_OBJ_RUN_LIST, r2=ADDR_OBJ_LIST_HEADS + 8 * l)
     log_n = s.rd(LOG_CNT, 4)
     log_vals = [s.rd(LOG_BUF + 4 * i, 4) for i in range(log_n)]
-    sh2_run = "RUN " + str(log_n) + "".join(f" {v}" for v in log_vals) + f" COUNT {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[1] == sh2_run, f"obj_run_list mismatch:\n  C  : {out[1]}\n  SH2: {sh2_run}"
+    game_run = "RUN " + str(log_n) + "".join(f" {v}" for v in log_vals) + f" COUNT {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[1] == game_run, f"obj_run_list mismatch:\n  C  : {out[1]}\n  SH2: {game_run}"
 
     CHAIN_HEAD = 0x060F9800
     s.wr(CHAIN_HEAD, 4, 0)
@@ -665,20 +606,20 @@ def test_obj(exe, nights_bytes):
         s.call(ADDR_OBJ_CHAIN_ALLOC, r1=CHAIN_HEAD)
         if s.t == 0:
             ch_ok += 1
-    sh2_ca = f"CHAIN_ALLOC {ch_ok} {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[2] == sh2_ca, f"obj_chain_alloc mismatch: C={out[2]} SH2={sh2_ca}"
+    game_ca = f"CHAIN_ALLOC {ch_ok} {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[2] == game_ca, f"obj_chain_alloc mismatch: C={out[2]} SH2={game_ca}"
 
     s.call(ADDR_OBJ_CHAIN_FREE, r1=CHAIN_HEAD)
-    sh2_cf = f"CHAIN_FREE {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[3] == sh2_cf, f"obj_chain_free mismatch: C={out[3]} SH2={sh2_cf}"
+    game_cf = f"CHAIN_FREE {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[3] == game_cf, f"obj_chain_free mismatch: C={out[3]} SH2={game_cf}"
 
     s.call(ADDR_OBJ_FREE_LOAD)
-    sh2_fl = f"FREE_LOAD {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[4] == sh2_fl, f"obj_free_load mismatch: C={out[4]} SH2={sh2_fl}"
+    game_fl = f"FREE_LOAD {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[4] == game_fl, f"obj_free_load mismatch: C={out[4]} SH2={game_fl}"
 
     s.call(ADDR_OBJ_FREE_LEVEL)
-    sh2_fv = f"FREE_LEVEL {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[5] == sh2_fv, f"obj_free_level mismatch: C={out[5]} SH2={sh2_fv}"
+    game_fv = f"FREE_LEVEL {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[5] == game_fv, f"obj_free_level mismatch: C={out[5]} SH2={game_fv}"
 
     s.call(ADDR_OBJ_INIT)
     ok = 0
@@ -686,8 +627,8 @@ def test_obj(exe, nights_bytes):
         s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * (i & 7))
         if s.t == 0:
             ok += 1
-    sh2_ex = f"EXHAUST {ok} {s.rd(ADDR_OBJ_COUNT, 4)}"
-    assert out[6] == sh2_ex, f"exhaust mismatch: C={out[6]} SH2={sh2_ex}"
+    game_ex = f"EXHAUST {ok} {s.rd(ADDR_OBJ_COUNT, 4)}"
+    assert out[6] == game_ex, f"exhaust mismatch: C={out[6]} SH2={game_ex}"
     return 7
 
 
@@ -719,9 +660,9 @@ def test_demo_input(exe, nights_bytes, ticks=600):
             tr = s.rd(ADDR_PAD_RAW + 14, 1)
             tl = s.rd(ADDR_PAD_RAW + 15, 1)
             dofs = s.rd(ADDR_DEMO_PTR, 4) - ADDR_DEMO_BUF
-            sh2_line = f"{t} {pad_type} {held} {trig} {sx} {sy} {tr} {tl} {dofs}"
-            assert c_lines[t] == sh2_line, (
-                f"DEMO {demo_file} tick {t} mismatch:\n  C  : {c_lines[t]}\n  SH2: {sh2_line}"
+            game_line = f"{t} {pad_type} {held} {trig} {sx} {sy} {tr} {tl} {dofs}"
+            assert c_lines[t] == game_line, (
+                f"DEMO {demo_file} tick {t} mismatch:\n  C  : {c_lines[t]}\n  SH2: {game_line}"
             )
             total += 1
     return total
@@ -736,7 +677,7 @@ def test_anim(exe, nights_bytes):
     with open(plmot_path, "rb") as f:
         plmot_bytes = f.read()
 
-    # Select 20 diverse motions (looping, chaining, blending, hold, fmt 0/>0/<0)
+    # Picked to cover looping, chaining, blending, holding and all 3 keyframe formats.
     cases = [
         (0, 16, 0), (1, 16, 0), (2, 16, 0), (3, 16, 0),
         (9, 30, 0), (10, 20, 0), (11, 20, 0), (12, 20, 0),
@@ -759,7 +700,6 @@ def test_anim(exe, nights_bytes):
     OBJ_ADDR = 0x060F4000
     ANIM_ADDR = 0x060F4200
     POSE_ADDR = 0x060F4400
-    # Clear and initialize anim struct (cur_motion = -1)
     for a in range(OBJ_ADDR, POSE_ADDR + 0x200, 4):
         s.wr(a, 4, 0)
     s.wr(OBJ_ADDR + 16, 4, POSE_ADDR)
@@ -779,11 +719,11 @@ def test_anim(exe, nights_bytes):
             ty = _s32(s.rd(POSE_ADDR + 4, 4))
             tz = _s32(s.rd(POSE_ADDR + 8, 4))
             angs = [_s16(s.rd(POSE_ADDR + 12 + 2 * j, 2)) for j in range(45)]
-            sh2_line = f"{cur_m} {frame} {blend} {mflag} {tx} {ty} {tz}" + "".join(f" {a}" for a in angs)
-            assert c_out[idx] == sh2_line, (
+            game_line = f"{cur_m} {frame} {blend} {mflag} {tx} {ty} {tz}" + "".join(f" {a}" for a in angs)
+            assert c_out[idx] == game_line, (
                 f"anim motion={req} tick={t} mismatch:\n"
                 f"  C  : {c_out[idx][:120]}\n"
-                f"  SH2: {sh2_line[:120]}"
+                f"  SH2: {game_line[:120]}"
             )
             idx += 1
     return idx
@@ -825,7 +765,7 @@ def test_paths(exe, nights_bytes):
                 x = _s32(s.r[6])
                 z = _s32(s.r[7])
                 yaw = _s16(s.r[12])
-                sh2_line = f"{x} {z} {yaw}"
+                game_line = f"{x} {z} {yaw}"
             else:
                 for a in range(OBJ_ADDR, OBJ_ADDR + 64, 4):
                     s.wr(a, 4, 0)
@@ -837,10 +777,10 @@ def test_paths(exe, nights_bytes):
                 yaw = _s16(s.rd(OBJ_ADDR + 24, 2))
                 oc = _s8(s.rd(OBJ_ADDR + 31, 1))
                 op = _s32(s.rd(OBJ_ADDR + 60, 4))
-                sh2_line = f"{x} {z} {yaw} {oc} {op}"
-            assert c_lines[idx] == sh2_line, (
+                game_line = f"{x} {z} {yaw} {oc} {op}"
+            assert c_lines[idx] == game_line, (
                 f"path stage={name} mode={mode} c={course} pos=0x{cpos & 0xFFFFFFFF:X} b={bflags}:\n"
-                f"  C  : {c_lines[idx]}\n  SH2: {sh2_line}"
+                f"  C  : {c_lines[idx]}\n  SH2: {game_line}"
             )
             total += 1
     return total
@@ -853,7 +793,7 @@ def test_math_vel_cam(exe, nights_bytes):
     rng = random.Random(0xC0DE5A70)
     queries = []
 
-    # 200 atan2 cases (including axes, diagonals, large values; skip (0,0) which overflows DIVU in SH-2)
+    # (0, 0) is skipped: it overflows the SH-2 divider.
     atan_cases = [(1, 0), (-1, 0), (0, 1), (0, -1), (1000, 1000), (-1000, 1000), (1000, -1000), (-1000, -1000)]
     for _ in range(192):
         x = rng.randint(-0x4000000, 0x4000000)
@@ -864,14 +804,12 @@ def test_math_vel_cam(exe, nights_bytes):
     for x, y in atan_cases:
         queries.append(("A", f"A {x} {y}\n", (x, y)))
 
-    # 100 angle_step_toward cases
     for _ in range(100):
         cur = rng.randint(-32768, 32767)
         tgt = rng.randint(-32768, 32767)
         step = rng.randint(1, 0x4000)
         queries.append(("S", f"S {cur} {tgt} {step}\n", (cur, tgt, step)))
 
-    # 200 player_step_velocity (func_06024612) cases
     for _ in range(200):
         bt = rng.choice([0, 1, 5, 20])
         pa = rng.randint(-32768, 32767)
@@ -887,9 +825,8 @@ def test_math_vel_cam(exe, nights_bytes):
         args = (bt, pa, ia, th, in_, gy, pvx, pvy, fl, vx, vy)
         queries.append(("V", "V " + " ".join(str(a) for a in args) + "\n", args))
 
-    # 90 cam_update_normal (func_06030344) cases: 6 normal stages x 15 states
-    # We run SH-2 first to capture the stage height curve's resulting track_y
-    # and compare all 12 camera fields + all 12 view matrix elements bit-for-bit!
+    # Chase camera: 15 cases per normal stage. The game runs first so the C
+    # side can be given its smoothed track_y.
     cam_cases = []
     for stage, _name, _prg, _demo in NORMAL_STAGES:
         for _ in range(15):
@@ -903,7 +840,7 @@ def test_math_vel_cam(exe, nights_bytes):
             cam_cases.append((stage, aspect, px, py, pz, pvx, pvy, pyaw))
 
     s = make_sys(nights_bytes)
-    sh2_cam_lines = []
+    game_cam_lines = []
     for stage, aspect, px, py, pz, pvx, pvy, pyaw in cam_cases:
         PL_ADDR = 0x060F4400
         CAM_ADDR = 0x060F4500
@@ -928,17 +865,11 @@ def test_math_vel_cam(exe, nights_bytes):
         s.wr(CAM_ADDR + 4, 1, 0)
         s.call(ADDR_MTX_INIT)
         s.call(ADDR_CAM_UPDATE, r1=CAM_ADDR)
-        # Capture post-smoothing track_y from SH-2; to feed exact height_y into C
-        # we also pass y_smooth_flag=0 in C (or exact pre-smooth height_y).
-        # Even better: when y_smooth_flag == 1, SH-2's func_06030532 clamps track_y
-        # to +-0x01000000 of target_y, so passing raw height_y from stage curve
-        # requires PRG*P; passing SH-2's resulting track_y directly with y_smooth=0
-        # tests every single line of pitch, yaw, rotation, aspect, and view matrix!
         ty = _s32(s.rd(ADDR_CAM_TRACK_Y, 4))
         yofs = _s16(s.rd(CAM_ADDR + 20, 2))
         mtx_ptr = s.rd(ADDR_GBR + 0x78, 4)
         m_vals = [_s32(s.rd(mtx_ptr + 4 * k, 4)) for k in range(12)]
-        sh2_vals = [
+        game_vals = [
             _s32(s.rd(ADDR_GBR + 160, 4)),
             _s32(s.rd(ADDR_GBR + 164, 4)),
             _s32(s.rd(ADDR_GBR + 168, 4)),
@@ -952,9 +883,9 @@ def test_math_vel_cam(exe, nights_bytes):
             _s16(s.rd(ADDR_GBR + 180, 2)),
             _s16(s.rd(ADDR_GBR + 184, 2)),
         ] + m_vals
-        sh2_cam_lines.append(" ".join(str(v) for v in sh2_vals))
+        game_cam_lines.append(" ".join(str(v) for v in game_vals))
         args = (stage, aspect, px, py, pz, pvx, pvy, pyaw, ty, yofs)
-        queries.append(("C", "C " + " ".join(str(a) for a in args) + "\n", len(sh2_cam_lines) - 1))
+        queries.append(("C", "C " + " ".join(str(a) for a in args) + "\n", len(game_cam_lines) - 1))
 
     c_lines = subprocess.check_output(
         [exe, "math"], input="".join(q[1] for q in queries), text=True
@@ -975,8 +906,8 @@ def test_math_vel_cam(exe, nights_bytes):
             cur, tgt, step = args
             ret = _s32(s.call(ADDR_ANGLE_STEP, r8=cur & 0xFFFF, r9=tgt & 0xFFFF, r10=step & 0xFFFF))
             new_cur = _s16(s.r[8])
-            sh2_line = f"{new_cur} {ret}"
-            assert c_lines[idx] == sh2_line, f"angle_step({args}): C={c_lines[idx]} SH2={sh2_line}"
+            game_line = f"{new_cur} {ret}"
+            assert c_lines[idx] == game_line, f"angle_step({args}): C={c_lines[idx]} SH2={game_line}"
         elif kind == "V":
             bt, pa, ia, th, in_, gy, pvx, pvy, fl, vx, vy = args
             for a in range(OBJ_ADDR, W13_ADDR + 64, 4):
@@ -994,7 +925,7 @@ def test_math_vel_cam(exe, nights_bytes):
             s.wr(ADDR_GBR + 576, 4, pvx & 0xFFFFFFFF)
             s.wr(ADDR_GBR + 580, 4, pvy & 0xFFFFFFFF)
             s.call(ADDR_PLAYER_VEL, r1=OBJ_ADDR, r12=W12_ADDR, r13=W13_ADDR)
-            sh2_line = (
+            game_line = (
                 f"{s.rd(W13_ADDR + 0, 1)} "
                 f"{_s32(s.rd(W13_ADDR + 40, 4))} "
                 f"{_s32(s.rd(W13_ADDR + 44, 4))} "
@@ -1003,14 +934,14 @@ def test_math_vel_cam(exe, nights_bytes):
                 f"{_s32(s.rd(OBJ_ADDR + 36, 4))} "
                 f"{_s16(s.rd(W13_ADDR + 10, 2))}"
             )
-            assert c_lines[idx] == sh2_line, (
-                f"player_step_velocity({args}):\n  C  : {c_lines[idx]}\n  SH2: {sh2_line}"
+            assert c_lines[idx] == game_line, (
+                f"player_step_velocity({args}):\n  C  : {c_lines[idx]}\n  SH2: {game_line}"
             )
         elif kind == "C":
-            sh2_line = sh2_cam_lines[args]
-            assert c_lines[idx] == sh2_line, (
-                f"cam_update_normal case {args} ({cam_cases[args]}) mismatch:\n"
-                f"  C  : {c_lines[idx]}\n  SH2: {sh2_line}"
+            game_line = game_cam_lines[args]
+            assert c_lines[idx] == game_line, (
+                f"cam_update_chase case {args} ({cam_cases[args]}) mismatch:\n"
+                f"  C  : {c_lines[idx]}\n  SH2: {game_line}"
             )
         total += 1
     return total
@@ -1020,10 +951,8 @@ def test_math_vel_cam(exe, nights_bytes):
 # Test 6: Frame-by-frame DEMO replay (DEMO00, 02, 04, 06, 08, 10)
 # ---------------------------------------------------------------------------
 def test_demo_replay(exe, nights_bytes, ticks=300):
-    """Run all 6 normal-stage DEMOs frame-by-frame in both C and SH-2 leaf
-    routines (func_0602FD70, func_06024612, path_place_obj, func_06029B94),
-    joined by the Python glue below. See the module docstring: the glue
-    mirrors player_flight_step and is not the game's player update."""
+    """See the caveat in the module docstring: the glue below copies
+    player_flight_step and is not the game's player update."""
     plmot_path = os.path.join(PRS_DIR, "PLMOT.BIN")
     nights_path = os.path.join(FILES_DIR, "0NIGHTS")
     with open(plmot_path, "rb") as f:
@@ -1053,14 +982,13 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
         s.wr(ADDR_DEMO_PTR, 4, ADDR_DEMO_BUF)
         s.wr(ADDR_BRANCH_FLAGS, 2, 0)
 
-        # Initialize object pool & allocate player + camera objects
         s.call(ADDR_OBJ_INIT)
         s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * 2)
         pl_addr = s.r[3] + 16
         s.call(ADDR_OBJ_ALLOC, r2=ADDR_OBJ_LIST_HEADS + 8 * 1)
         _cam_addr = s.r[3] + 16
 
-        # Player flight work structs in scratch HWRAM
+        # Player work structs in scratch RAM
         W12_ADDR = 0x060F4200
         W13_ADDR = 0x060F4300
         POSE_ADDR = 0x060F4400
@@ -1072,14 +1000,12 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
         s.wr(pl_addr + 52, 4, 0x00800000)  # y
         s.call(ADDR_PATH_PLACE_OBJ, r1=pl_addr)
 
-        # Anim init: cur_motion = -1, req_motion = 9
-        s.wr(W12_ADDR + 24, 2, 0xFFFF)
-        s.wr(W12_ADDR + 22, 2, 9)
+        s.wr(W12_ADDR + 24, 2, 0xFFFF)  # motion_cur = -1
+        s.wr(W12_ADDR + 22, 2, 9)       # motion_req = flight
 
         matched = 0
         first_div = None
         for t in range(ticks):
-            # 1. DEMO input step (SH-2)
             s.call(ADDR_DEMO_STEP)
             pad_type = s.rd(ADDR_PAD_RAW + 2, 1)
             held = s.rd(ADDR_GBR + 76, 2)
@@ -1087,7 +1013,7 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
             sx = s.rd(ADDR_PAD_RAW + 12, 1)
             sy = s.rd(ADDR_PAD_RAW + 13, 1)
 
-            # Compute input direction & dash identically to player_flight_step
+            # Same steps as player_flight_step
             dx = 0
             dy = 0
             if pad_type == 7:
@@ -1111,10 +1037,8 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
                 s.wr(W13_ADDR + 0, 1, 8)
             s.wr(W12_ADDR + 14, 2, in_flags & 0xFFFF)
 
-            # 2. Velocity integration (SH-2 func_06024612)
             s.call(ADDR_PLAYER_VEL, r1=pl_addr, r12=W12_ADDR, r13=W13_ADDR)
 
-            # 3. Course advancement & height clamp + path_place_obj (SH-2)
             vx = _s32(s.rd(pl_addr + 32, 4))
             vy = _s32(s.rd(pl_addr + 36, 4))
             cpos = _s32(s.rd(pl_addr + 60, 4)) + vx
@@ -1127,12 +1051,10 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
             s.wr(pl_addr + 52, 4, py & 0xFFFFFFFF)
             s.call(ADDR_PATH_PLACE_OBJ, r1=pl_addr)
 
-            # 4. Animation step (SH-2 func_06029B94)
             s.call(ADDR_ANIM_STEP, r1=pl_addr, r12=W12_ADDR)
 
-            # Compare player state, anim state, and obj_count against C
             c_parts = [int(v) for v in c_lines[t].split()]
-            sh2_pl = [
+            game_pl = [
                 t,
                 _s32(s.rd(pl_addr + 48, 4)),
                 _s32(s.rd(pl_addr + 52, 4)),
@@ -1143,17 +1065,17 @@ def test_demo_replay(exe, nights_bytes, ticks=300):
                 _s8(s.rd(pl_addr + 31, 1)),
                 _s32(s.rd(pl_addr + 60, 4)),
             ]
-            sh2_anim = [
+            game_anim = [
                 _s16(s.rd(W12_ADDR + 24, 2)),
                 _s16(s.rd(W12_ADDR + 26, 2)),
                 s.rd(ADDR_OBJ_COUNT, 4),
             ]
             c_pl = c_parts[0:9]
             c_anim = c_parts[14:17]
-            if c_pl == sh2_pl and c_anim == sh2_anim:
+            if c_pl == game_pl and c_anim == game_anim:
                 matched += 1
             else:
-                first_div = (t, c_pl, sh2_pl, c_anim, sh2_anim)
+                first_div = (t, c_pl, game_pl, c_anim, game_anim)
                 break
 
         results.append((demo_file, name, matched, ticks, first_div))

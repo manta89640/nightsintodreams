@@ -1,11 +1,10 @@
-/* Exact 4097-entry atan LUT matching 0NIGHTS atan_table (0x0600A604).
- * Verified 0/4097 mismatches: ceil(atan(i/4096) * 65536 / (2*pi)). */
+/* atan_table (0x0600A604): ceil(atan(i / 4096) * 0x10000 / (2 * pi)). */
 #ifndef PORT_COMMON_ATAN_LUT_H
 #define PORT_COMMON_ATAN_LUT_H
 
 #include <stdint.h>
 
-static const uint16_t k_sh2_atan_lut[4097] = {
+static const uint16_t atan_table[4097] = {
        0,    3,    6,    8,   11,   13,   16,   18,   21,   23,   26,   29,
       31,   34,   36,   39,   41,   44,   46,   49,   51,   54,   57,   59,
       62,   64,   67,   69,   72,   74,   77,   79,   82,   85,   87,   90,

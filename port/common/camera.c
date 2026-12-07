@@ -1,7 +1,4 @@
-/* Exact integer C port of math_atan2 (0x06007C1C), math_angle_step_toward
- * (0x06031DFE), and the normal-stage chase camera (0602FF50.s, 06030098.s,
- * 06031298.s).
- */
+/* asm/game/0602FF50.s, 06030098.s, 06031298.s */
 #include "camera.h"
 
 #include <string.h>
@@ -13,8 +10,9 @@ static inline int16_t rd_be16s(const uint8_t *p)
     return (int16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
-int16_t sh2_atan2(int32_t x, int32_t y)
+int16_t math_atan2(int32_t x, int32_t y)
 {
+    /* Fold into the first octant, look up atan(y / x), then unfold. */
     uint32_t oct = 0;
     if (x < 0) {
         x = -x;
@@ -36,7 +34,7 @@ int16_t sh2_atan2(int32_t x, int32_t y)
     if (idx > 4096u) {
         idx = 4096u;
     }
-    uint16_t t = k_sh2_atan_lut[idx];
+    uint16_t t = atan_table[idx];
 
     switch (oct) {
     case 0: return (int16_t)t;
@@ -51,7 +49,7 @@ int16_t sh2_atan2(int32_t x, int32_t y)
     }
 }
 
-int sh2_angle_step_toward(int16_t *cur, int16_t target, int16_t step)
+int math_angle_step_toward(int16_t *cur, int16_t target, int16_t step)
 {
     int16_t diff = (int16_t)((uint16_t)target - (uint16_t)*cur);
     if (diff > 0) {
@@ -72,7 +70,7 @@ int sh2_angle_step_toward(int16_t *cur, int16_t target, int16_t step)
     }
 }
 
-int sh2_step_toward_s32(int32_t *cur, int32_t target, int32_t step)
+int math_step_toward(int32_t *cur, int32_t target, int32_t step)
 {
     if (*cur > target) {
         *cur -= step;
@@ -91,18 +89,18 @@ int sh2_step_toward_s32(int32_t *cur, int32_t target, int32_t step)
     }
 }
 
-/* D_06030034: initial yaw offset per stage 0..15. */
-static const int16_t k_stage_yaw_ofs[16] = {
+/* D_06030034 */
+static const int16_t stage_yaw_offset[16] = {
     0, 0, 0, 0, 0x4000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
-/* D_06030054: camera Y smoothing flag per stage 0..15. */
-static const uint8_t k_stage_y_smooth[16] = {
+/* D_06030054 */
+static const uint8_t stage_y_smooth[16] = {
     1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0
 };
 
-/* D_0603008C: aspect-mode camera distance multiplier (0=4:3, 1=16:9, 2=1:1). */
-static const int32_t k_aspect_cam_dist[3] = {
+/* D_0603008C: camera distance scale (16.16) per aspect_mode. */
+static const int32_t aspect_dist_scale[3] = {
     0x00010000, 0x00013000, 0x00011800
 };
 
@@ -113,8 +111,8 @@ void cam_init(struct cam_state *cs, uint8_t stage, uint8_t two_player)
     cs->yaw_speed = 0x0200;
     cs->dist = two_player ? 0x0180 : 0x0100;
     cs->pitch_dist = 0x01800000;
-    cs->yaw_offset = (stage < 16u) ? k_stage_yaw_ofs[stage] : 0;
-    cs->y_smooth_flag = (stage < 16u) ? k_stage_y_smooth[stage] : 0u;
+    cs->yaw_offset = (stage < 16u) ? stage_yaw_offset[stage] : 0;
+    cs->y_smooth_flag = (stage < 16u) ? stage_y_smooth[stage] : 0u;
     cs->focal = 0x0100;
     int32_t s, c;
     sh2_sincos_14(0, &s, &c);
@@ -167,14 +165,14 @@ void cam_fill_terrain_cam(const struct cam_state *cs, struct terrain_cam *tcam)
     tcam->yaw = cs->yaw;
 }
 
-/* Mirrors func_06030344 (normal-stage chase camera). */
-void cam_update_normal(struct cam_state *cs,
-                       const struct obj_node *target,
-                       int32_t target_height_y,
-                       struct mtx_stack *ms,
-                       struct terrain_cam *tcam)
+void cam_update_chase(struct cam_state *cs,
+                      const struct obj_node *target,
+                      int32_t target_height_y,
+                      struct mtx_stack *ms,
+                      struct terrain_cam *tcam)
 {
-    /* 1. Lateral velocity lead (func_06030CA4, 06030CE8..06030D36). */
+    /* Lead the yaw by the target's speed along the course, eased in at
+     * 0x1000 per tick (func_06030CA4). */
     if ((cs->flags & 1u) == 0u) {
         int32_t vx = target->b.vx;
         if (cs->lead_vx > vx) {
@@ -198,78 +196,76 @@ void cam_update_normal(struct cam_state *cs,
         cs->lead_yaw = (int16_t)lead;
     }
 
-    /* 2. Focus point = target position (06030482..060304D0).
-     * Note: in the original SH-2, func_06030CA4 clobbers r5 = -0x1800 and
-     * r6 = lead_vx (D_0602FF30), which func_06030344 then adds into cam_obj+32
-     * (focus_x) and cam_obj+36 (focus_y) while GBR_CAM_FOCUS_X/Y/Z hold the
-     * un-offset target position. We mirror that exact behavior so cam_x/y/z
-     * and the view matrix match SH-2 bit-for-bit. */
+    /* The game aims at the target offset by (-0x1800, lead_vx): leftovers in
+     * r5 and r6 from func_06030CA4 get added in. GBR_CAM_FOCUS still holds the
+     * target position itself. */
     cs->focus_x = target->b.x;
     cs->focus_y = target->b.y;
     cs->focus_z = target->b.z;
-    int32_t cam_fx = target->b.x - 0x1800;
-    int32_t cam_fy = target->b.y + cs->lead_vx;
-    int32_t cam_fz = target->b.z;
+    int32_t aim_x = target->b.x - 0x1800;
+    int32_t aim_y = target->b.y + cs->lead_vx;
+    int32_t aim_z = target->b.z;
 
-    /* 3. Track Y smoothing (06030532..0603057A). */
+    /* Follow the height at up to 8 units per tick, never more than 256
+     * behind. */
     int32_t ty = target_height_y;
     if (cs->y_smooth_flag != 0u) {
         int32_t step_y = 8 << 16;
-        int32_t cy = cs->track_y;
-        if (cy > ty) {
-            cy -= step_y;
-            if (cy < ty) {
-                cy = ty;
+        int32_t track = cs->track_y;
+        if (track > ty) {
+            track -= step_y;
+            if (track < ty) {
+                track = ty;
             }
-        } else if (cy < ty) {
-            cy += step_y;
-            if (cy > ty) {
-                cy = ty;
+        } else if (track < ty) {
+            track += step_y;
+            if (track > ty) {
+                track = ty;
             }
         }
-        int32_t diff = ty - cy;
+        int32_t diff = ty - track;
         if (diff < 0) {
             diff = -diff;
         }
         if (diff >= 0x01000000) {
-            cy = (ty >= cy) ? (ty - 0x01000000) : (ty + 0x01000000);
+            track = (ty >= track) ? (ty - 0x01000000) : (ty + 0x01000000);
         }
-        ty = cy;
+        ty = track;
     }
     cs->track_y = ty;
 
-    /* 4. Vertical deadzone +-16 units around smoothed_y (0603057A..060305B0). */
-    int32_t dy_focus = cam_fy - cs->smoothed_y;
-    if (dy_focus >= (16 << 16)) {
-        cs->smoothed_y = cam_fy - (16 << 16);
-    } else if (dy_focus <= -(16 << 16)) {
-        cs->smoothed_y = cam_fy + (16 << 16);
+    /* smoothed_y stays within 16 units of the aim point. */
+    int32_t dy = aim_y - cs->smoothed_y;
+    if (dy >= (16 << 16)) {
+        cs->smoothed_y = aim_y - (16 << 16);
+    } else if (dy <= -(16 << 16)) {
+        cs->smoothed_y = aim_y + (16 << 16);
     }
 
-    /* 5. Pitch from atan2(smoothed_y - track_y, pitch_dist), clamped +-0x2000 (060305B0..06030630). */
-    int16_t p_ang = sh2_atan2(cs->pitch_dist, cs->smoothed_y - cs->track_y);
-    if (p_ang >= 0x2000) {
-        p_ang = 0x2000;
+    /* Pitch toward track_y, within +-45 degrees. */
+    int16_t pitch_ang = math_atan2(cs->pitch_dist, cs->smoothed_y - cs->track_y);
+    if (pitch_ang >= 0x2000) {
+        pitch_ang = 0x2000;
     }
-    if (p_ang < -0x2000) {
-        p_ang = -0x2000;
+    if (pitch_ang < -0x2000) {
+        pitch_ang = -0x2000;
     }
-    int16_t desired_pitch = (int16_t)((uint16_t)cs->pitch_offset + (uint16_t)p_ang);
-    sh2_angle_step_toward(&cs->pitch, desired_pitch, 0x0200);
+    int16_t desired_pitch = (int16_t)((uint16_t)cs->pitch_offset + (uint16_t)pitch_ang);
+    math_angle_step_toward(&cs->pitch, desired_pitch, 0x0200);
 
     int32_t sp, cp;
     sh2_sincos_14(cs->pitch, &sp, &cp);
     cs->sin_pitch = (int16_t)sp;
     cs->cos_pitch = (int16_t)cp;
 
-    uint32_t am = (cs->aspect_mode < 3u) ? cs->aspect_mode : 0u;
-    int32_t dist_scaled = sh2_fxmul(k_aspect_cam_dist[am], (int32_t)cs->dist << 8);
+    uint32_t aspect = (cs->aspect_mode < 3u) ? cs->aspect_mode : 0u;
+    int32_t dist_scaled = sh2_fxmul(aspect_dist_scale[aspect], (int32_t)cs->dist << 8);
     int32_t py_ofs = sh2_fxmul(dist_scaled, sp << 10);
     int32_t pz_ofs = cp << 10;
     cs->y = cs->smoothed_y - py_ofs + cs->y_offset;
-    int32_t cam_z_tmp = cam_fz - pz_ofs;
+    int32_t back_z = aim_z - pz_ofs;
 
-    /* 6. Yaw stepping toward target.rot_y + yaw_offset + lead_yaw (06030780..060307CC). */
+    /* Turn toward the target's heading, at most yaw_speed per tick. */
     int16_t desired_yaw = (int16_t)((uint16_t)target->b.rot_y +
                                     (uint16_t)cs->yaw_offset +
                                     (uint16_t)cs->lead_yaw);
@@ -285,21 +281,20 @@ void cam_update_normal(struct cam_state *cs,
     }
     cs->yaw = (int16_t)((uint16_t)cs->yaw + (uint16_t)ydiff);
 
-    int32_t sy, cy_trig;
-    sh2_sincos_14(cs->yaw, &sy, &cy_trig);
-    cs->sin_yaw = (int16_t)sy;
-    cs->cos_yaw = (int16_t)cy_trig;
+    int32_t sin_y, cos_y;
+    sh2_sincos_14(cs->yaw, &sin_y, &cos_y);
+    cs->sin_yaw = (int16_t)sin_y;
+    cs->cos_yaw = (int16_t)cos_y;
 
-    /* 7. Rotate horizontal back-offset by yaw (060307EC..06030840). */
-    int16_t dz_int = (int16_t)((uint32_t)(cam_z_tmp - cam_fz) >> 16);
-    int32_t rx = (-((int32_t)(int16_t)sy * (int32_t)dz_int)) << 2;
-    int32_t rz = (((int32_t)(int16_t)cy_trig * (int32_t)dz_int)) << 2;
+    /* Swing the back-offset round by yaw. */
+    int16_t dz_int = (int16_t)((uint32_t)(back_z - aim_z) >> 16);
+    int32_t rx = (-((int32_t)(int16_t)sin_y * (int32_t)dz_int)) << 2;
+    int32_t rz = (((int32_t)(int16_t)cos_y * (int32_t)dz_int)) << 2;
     rx = sh2_fxmul(dist_scaled, rx);
     rz = sh2_fxmul(dist_scaled, rz);
-    cs->x = cam_fx - rx;
-    cs->z = cam_fz + rz;
+    cs->x = aim_x - rx;
+    cs->z = aim_z + rz;
 
-    /* 8. Build view matrix on mtx_stack (06030854..0603087A). */
     if (ms) {
         mtx_pop(ms);
         mtx_push_identity(ms);

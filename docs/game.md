@@ -90,7 +90,7 @@ While `GBR_PAUSED != 0`, `game_frame` skips input replay, timers, and lists 0..4
 
 `tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
 the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
-(`path_eval`, `path_place_obj`), `sh2_atan2` and angle stepping, flight velocity
+(`path_eval`, `path_place_obj`), `math_atan2` and angle stepping, flight velocity
 (`func_06024612`) and the normal-stage chase camera (`func_06030344`).
 
 `player_flight_step` is not verified. It joins those routines with steering, dash, course

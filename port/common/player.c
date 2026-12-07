@@ -1,6 +1,4 @@
-/* Exact integer C port of path_eval (0x06018EB4), path_place_obj (0x06018E8C),
- * and NiGHTS flight velocity / course advancement (06021E28.s).
- */
+/* asm/game/06018D60.s (paths) and 06021E28.s (flight). */
 #include "player.h"
 
 #include <string.h>
@@ -29,7 +27,7 @@ static inline int32_t rd_be32s(const uint8_t *p)
     return (int32_t)rd_be32u(p);
 }
 
-/* Branch bitmask table D_06018CBE (16 entries: 1 << bit). */
+/* The game looks this up in D_06018CBE. */
 static inline uint16_t branch_mask(int8_t bit_idx)
 {
     return (uint16_t)(1u << (uint32_t)(bit_idx & 15));
@@ -60,10 +58,12 @@ static const uint8_t *prg_ptr(const struct path_table *pt, uint32_t addr)
     return pt->prg_buf + off;
 }
 
-static void eval_path_core(const struct path_table *pt,
-                           int8_t course, int32_t pos,
-                           int is_place_obj, int16_t cur_yaw,
-                           struct path_sample *out)
+/* Shared body of path_eval and path_place_obj; `placing` selects the few
+ * places where they differ. */
+static void eval_path(const struct path_table *pt,
+                      int8_t course, int32_t course_pos,
+                      int placing, int16_t cur_yaw,
+                      struct path_sample *out)
 {
     const uint8_t *list_base = prg_ptr(pt, pt->course_list_addr);
     if (!list_base) {
@@ -72,14 +72,16 @@ static void eval_path_core(const struct path_table *pt,
     }
 
     int8_t c = course;
-    int32_t r3 = pos;
+    int32_t pos = course_pos;
     const uint8_t *desc = list_base + (uint32_t)(uint8_t)c * 16u;
     int32_t clen = rd_be32s(desc + 4);
 
-    /* Wrap / transition across connected courses (060191A8..0601922E / 0601936A..060193DE). */
+    /* Course descriptor, 16 bytes: segment list address, length, then for the
+     * start and then the end: a branch_flags bit, the linked course, and the
+     * linked course when that bit is set. */
     int guard;
     for (guard = 0; guard < 32; guard++) {
-        if (r3 < 0) {
+        if (pos < 0) {
             int8_t bit = (int8_t)desc[8];
             int8_t nxt;
             if (bit >= 0 && (pt->branch_flags & branch_mask(bit)) != 0u) {
@@ -87,16 +89,16 @@ static void eval_path_core(const struct path_table *pt,
             } else {
                 nxt = (int8_t)desc[9];
                 if (nxt < 0) {
-                    r3 = 0;
+                    pos = 0;
                     break;
                 }
             }
             c = nxt;
             desc = list_base + (uint32_t)(uint8_t)c * 16u;
             clen = rd_be32s(desc + 4);
-            r3 += clen;
-        } else if (r3 >= clen) {
-            r3 -= clen;
+            pos += clen;
+        } else if (pos >= clen) {
+            pos -= clen;
             int8_t bit = (int8_t)desc[11];
             int8_t nxt;
             if (bit >= 0 && (pt->branch_flags & branch_mask(bit)) != 0u) {
@@ -104,7 +106,7 @@ static void eval_path_core(const struct path_table *pt,
             } else {
                 nxt = (int8_t)desc[12];
                 if (nxt < 0) {
-                    r3 = is_place_obj ? (clen - 0x00010000) : clen;
+                    pos = placing ? (clen - 0x00010000) : clen;
                     break;
                 }
             }
@@ -117,7 +119,7 @@ static void eval_path_core(const struct path_table *pt,
     }
 
     out->course = c;
-    out->course_pos = r3;
+    out->course_pos = pos;
 
     uint32_t seg_addr = rd_be32u(desc + 0);
     const uint8_t *seg = prg_ptr(pt, seg_addr);
@@ -137,7 +139,7 @@ static void eval_path_core(const struct path_table *pt,
         int32_t slen_i = (int32_t)rd_be16s(seg + 0);
         seg += 2;
         if (slen_i < 0) {
-            if (is_place_obj) {
+            if (placing) {
                 out->course_pos = accum;
                 out->x = x0;
                 out->z = z0;
@@ -151,7 +153,7 @@ static void eval_path_core(const struct path_table *pt,
         }
         int32_t slen = slen_i << 16;
         accum += slen;
-        if (accum > r3) {
+        if (accum > pos) {
             int32_t x1 = (int32_t)rd_be16s(seg + 0);
             int32_t z1 = (int32_t)rd_be16s(seg + 2);
             seg += 4;
@@ -161,15 +163,15 @@ static void eval_path_core(const struct path_table *pt,
             z1 <<= 16;
 
             int16_t kind = rd_be16s(seg + 8);
-            int32_t local_pos = r3 - (accum - slen);
+            int32_t local_pos = pos - (accum - slen);
             int32_t frac = sh2_divu64((int16_t)((uint32_t)local_pos >> 16),
                                       (uint32_t)local_pos << 16, slen);
 
             if (kind >= 0) {
-                /* Straight segment */
+                /* Straight */
                 int16_t seg_yaw = rd_be16s(seg + 0);
                 int16_t yaw = seg_yaw;
-                if (is_place_obj && kind != 0) {
+                if (placing && kind != 0) {
                     int16_t diff = (int16_t)((uint16_t)seg_yaw - (uint16_t)cur_yaw);
                     if (diff > 0) {
                         if (diff > 0x0280) {
@@ -187,7 +189,7 @@ static void eval_path_core(const struct path_table *pt,
                 out->yaw = yaw;
                 return;
             } else {
-                /* Circular arc segment */
+                /* Arc */
                 int32_t ang_start = rd_be32s(seg + 10);
                 int32_t ang_span = rd_be32s(seg + 14);
                 int32_t ang = ang_start + sh2_fxmul(frac, ang_span);
@@ -215,13 +217,13 @@ static void eval_path_core(const struct path_table *pt,
 void path_eval(const struct path_table *pt, int8_t course, int32_t course_pos,
                struct path_sample *out)
 {
-    eval_path_core(pt, course, course_pos, 0, 0, out);
+    eval_path(pt, course, course_pos, 0, 0, out);
 }
 
 void path_place_obj(const struct path_table *pt, struct obj_node *obj)
 {
     struct path_sample s;
-    eval_path_core(pt, obj->b.course, obj->b.course_pos, 1, obj->b.rot_y, &s);
+    eval_path(pt, obj->b.course, obj->b.course_pos, 1, obj->b.rot_y, &s);
     obj->b.course = s.course;
     obj->b.course_pos = s.course_pos;
     obj->b.x = s.x;
@@ -229,7 +231,7 @@ void path_place_obj(const struct path_table *pt, struct obj_node *obj)
     obj->b.rot_y = s.yaw;
 }
 
-/* Exact port of func_06024612 (06021E28.s lines 5393..5687). */
+/* func_06024612 */
 void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
 {
     int16_t ang = (int16_t)(((uint16_t)obj->b.work0[4] << 8) | (uint16_t)obj->b.work0[5]);
@@ -250,9 +252,9 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
     int32_t s, c;
     sh2_sincos_14(pf->pitch_ang, &s, &c);
     int32_t neg_c = -c;
-    int32_t g_delta = (int16_t)((uint32_t)((int32_t)(int16_t)neg_c * 0x1000) >> 16);
+    int32_t grav = (int16_t)((uint32_t)((int32_t)(int16_t)neg_c * 0x1000) >> 16);
     if (pf->thrust != 0) {
-        pf->thrust += g_delta;
+        pf->thrust += grav;
         if (pf->thrust < 0) {
             pf->thrust = 0;
         }
@@ -283,35 +285,36 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
     obj->b.vx = vx;
     obj->b.vy = vy;
 
-    /* Coasting/inertia relaxation toward thrust (060246F0..0602475E). */
-    int32_t inrt = pf->inertia;
+    /* Drift speed eases toward thrust, less a quadratic drag. */
+    int32_t inertia = pf->inertia;
     int32_t step = (int32_t)(int16_t)((uint32_t)pf->thrust >> 8) * 2;
     if (pf->thrust < 0) {
-        if (inrt >= pf->thrust) {
-            inrt -= step;
+        if (inertia >= pf->thrust) {
+            inertia -= step;
         }
     } else {
-        if (inrt < pf->thrust) {
-            inrt += step;
+        if (inertia < pf->thrust) {
+            inertia += step;
         }
     }
-    int32_t damp = sh2_fxmul(inrt, inrt) >> 9;
-    if (inrt >= 0) {
-        inrt -= damp;
-        inrt -= 0x0100;
-        if (inrt < 0) {
-            inrt = 0;
+    int32_t damp = sh2_fxmul(inertia, inertia) >> 9;
+    if (inertia >= 0) {
+        inertia -= damp;
+        inertia -= 0x0100;
+        if (inertia < 0) {
+            inertia = 0;
         }
     } else {
-        inrt += damp;
-        inrt += 0x0100;
-        if (inrt >= 0) {
-            inrt = 0;
+        inertia += damp;
+        inertia += 0x0100;
+        if (inertia >= 0) {
+            inertia = 0;
         }
     }
-    pf->inertia = inrt;
+    pf->inertia = inertia;
 
-    /* Inertia angle tracking toward pitch_ang (06024760..060247C8). */
+    /* Drift direction turns toward the flight direction, faster when slow and
+     * fastest when more than 0x5000 off. */
     int32_t rem = 0x00050000 - pf->thrust;
     if (rem < 0) {
         rem = 0;
@@ -342,14 +345,13 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj)
         pf->inertia_ang = (int16_t)(cur_u & 0xFFFFu);
     }
 
-    /* Total speed stored at @(0, r1) (obj->b.work0[0..3]). */
-    uint32_t tot = (uint32_t)(pf->thrust + pf->inertia);
-    obj->b.work0[0] = (uint8_t)(tot >> 24);
-    obj->b.work0[1] = (uint8_t)(tot >> 16);
-    obj->b.work0[2] = (uint8_t)(tot >> 8);
-    obj->b.work0[3] = (uint8_t)(tot);
+    /* Total speed, big-endian in the first body word. */
+    uint32_t speed = (uint32_t)(pf->thrust + pf->inertia);
+    obj->b.work0[0] = (uint8_t)(speed >> 24);
+    obj->b.work0[1] = (uint8_t)(speed >> 16);
+    obj->b.work0[2] = (uint8_t)(speed >> 8);
+    obj->b.work0[3] = (uint8_t)(speed);
 
-    /* Gravity/stall bias update (060247D0..06024820). */
     if (pf->thrust >= 0x00027000) {
         pf->grav_y = 0;
     } else {
@@ -377,7 +379,7 @@ void player_init_flight(struct player_flight_state *pf, struct obj_node *obj,
 void player_flight_step(struct player_flight_state *pf, struct obj_node *obj,
                         const struct path_table *pt, const struct pad_state *pad)
 {
-    /* Steering from 3D Control Pad analog stick (pad_type == 7) or D-pad. */
+    /* Analog stick only; the d-pad doesn't steer yet. */
     int32_t dx = 0, dy = 0;
     if (pad->pad_type == 7u) {
         dx = (int32_t)pad->analog[0] - 0x80;
@@ -387,9 +389,9 @@ void player_flight_step(struct player_flight_state *pf, struct obj_node *obj,
         pf->input_flags = 0;
     } else {
         pf->input_flags = 1;
-        int16_t target_ang = sh2_atan2(dy << 16, dx << 16);
+        int16_t target_ang = math_atan2(dy << 16, dx << 16);
         int16_t cur_ang = obj->b.rot_z;
-        sh2_angle_step_toward(&cur_ang, target_ang, 0x0600);
+        math_angle_step_toward(&cur_ang, target_ang, 0x0600);
         obj->b.rot_z = cur_ang;
         obj->b.work0[4] = (uint8_t)((uint16_t)cur_ang >> 8);
         obj->b.work0[5] = (uint8_t)((uint16_t)cur_ang & 0xFFu);
@@ -399,7 +401,7 @@ void player_flight_step(struct player_flight_state *pf, struct obj_node *obj,
         }
     }
 
-    /* Dash button (A/B/C = bits 0..2 in held low byte) triggers boost. */
+    /* Dash buttons */
     if ((pad->held & 0x0070u) != 0u && pf->boost_timer == 0u) {
         pf->boost_timer = 8u;
     }
