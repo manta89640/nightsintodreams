@@ -72,7 +72,7 @@ static bool self_check(void)
     }
     plat_capture_screen("tiles");
 
-    plat_log("\nLandscape: patches, quads wanted/drawn,\nDS polygons/vertices\n");
+    plat_log("\nLandscape: VDP1 cmds (untextured),\nDS polys/verts, render+draw us\n");
     for (unsigned s = 0; s < LANDTEX_STAGES; s++) {
         struct landview_stats st;
         char label[12];
@@ -85,8 +85,8 @@ static bool self_check(void)
         }
         snprintf(label, sizeof label, "land_%s", landtex_name(s));
         plat_capture_screen(label);
-        plat_log("%-5s %3u %4u/%3u %4u/%4u\n", landtex_name(s), st.patches, st.quads_wanted,
-                 st.quads_drawn, st.ds_polygons, st.ds_vertices);
+        plat_log("%-5s %3u(%u) %3u/%4u %5u+%u\n", landtex_name(s), st.commands, st.missing,
+                 st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
     }
     landtex_load(0);
     landview_enter();

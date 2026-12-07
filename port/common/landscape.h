@@ -60,6 +60,10 @@ uint32_t land_vertex(const uint8_t *patch, unsigned r, unsigned c);
 /* Quad (r, c) of a patch: its flags word, and the flat shading colour. */
 uint16_t land_quad(const uint8_t *patch, unsigned r, unsigned c, uint16_t *flat);
 
+/* Copies the stage's tiles and CLUT block into an image of VDP1 VRAM, where
+ * landscape_init puts them (0x68800 and 0x7A800). */
+void land_load_vram(const struct land *l, uint8_t *vram);
+
 /* A patch's lowest and highest vertex, for culling. */
 void land_patch_heights(const uint8_t *patch, int *lo, int *hi);
 

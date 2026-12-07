@@ -35,6 +35,7 @@ static void show_status(void)
 void tileview_enter(void)
 {
     page = fog = 0;
+    landtex_upload();          /* the landscape view reuses the same VRAM */
     sky_show(false);
     glClearColor(3, 3, 5, 31);
     view_screen_space();

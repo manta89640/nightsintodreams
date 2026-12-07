@@ -1,0 +1,26 @@
+/* VDP1 command lists drawn by the DS 3D engine. Commands come from the exact
+ * ports (terrain.c, model.c, sprite.c); textures and colour tables from an
+ * image of VDP1 VRAM in main RAM, at the Saturn's addresses. */
+#ifndef PORT_DSI_VDP1_GX_H
+#define PORT_DSI_VDP1_GX_H
+
+#include <stdint.h>
+
+#include "common/vdp1_cmd.h"
+
+#define VDP1_VRAM_SIZE 0x80000
+
+/* Uploads, between frames: colour tables, then each texture the lists will use. */
+void vdp1_gx_upload_begin(const uint8_t *vram);
+void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod);
+void vdp1_gx_upload_end(void);
+
+/* One frame: commands in VDP1 drawing order. gouraud is the command's 4
+ * colours, or NULL to read them from CMDGRDA. */
+void vdp1_gx_begin(void);
+void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud);
+unsigned vdp1_gx_end(void);   /* commands drawn */
+
+unsigned vdp1_gx_missing(void);   /* commands drawn untextured: texture not uploaded */
+
+#endif

@@ -63,7 +63,8 @@ bool landtex_load(unsigned stage)
 
 unsigned landtex_stage(void) { return current; }
 const char *landtex_name(unsigned stage) { return names[stage % LANDTEX_STAGES]; }
-const struct land *landtex_land(void) { return &land; }
+struct land *landtex_land(void) { return &land; }
+void landtex_upload(void) { upload(); }
 unsigned landtex_vdp2_stage(unsigned stage) { return game_stage[stage % LANDTEX_STAGES]; }
 
 bool landtex_bind(unsigned entry, unsigned fog)

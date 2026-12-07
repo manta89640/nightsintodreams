@@ -11,14 +11,15 @@ void tileview_enter(void);
 void tileview_frame(uint32_t pad_pressed);
 
 struct landview_stats {
-    unsigned patches;           /* patches in view after culling */
-    unsigned quads_wanted;      /* quads in those patches that pass the game's per-quad test */
-    unsigned quads_drawn;       /* after the game's per-frame cap */
+    unsigned commands;          /* VDP1 commands the terrain renderer emitted and we drew */
+    unsigned missing;           /* of those, drawn untextured: texture not uploaded */
     unsigned ds_polygons;       /* what the DS 3D engine stored after clipping */
     unsigned ds_vertices;
+    unsigned render_us;         /* terrain_render */
+    unsigned draw_us;           /* translating and submitting the list */
 };
 
-void landview_enter(void);      /* camera placed over the middle of the stage */
+void landview_enter(void);      /* camera over the middle of the stage */
 void landview_frame(uint32_t pad_held, uint32_t pad_pressed, struct landview_stats *stats);
 
 #endif

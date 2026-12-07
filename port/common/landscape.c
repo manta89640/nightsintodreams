@@ -117,3 +117,12 @@ void land_patch_heights(const uint8_t *patch, int *lo, int *hi)
     *lo = (int16_t)be16(patch + 4);
     *hi = (int16_t)be16(patch + 6);
 }
+
+void land_load_vram(const struct land *l, uint8_t *vram)
+{
+    size_t tiles = (size_t)l->n_tiles * LAND_TILE_BYTES;
+    if (tiles > CLUT_VRAM_ADDR - GTX_VRAM_ADDR)
+        tiles = CLUT_VRAM_ADDR - GTX_VRAM_ADDR;
+    memcpy(vram + GTX_VRAM_ADDR, l->gtx, tiles);
+    memcpy(vram + CLUT_VRAM_ADDR, l->cluts, l->clut_bytes);
+}
