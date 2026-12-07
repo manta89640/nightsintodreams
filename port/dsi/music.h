@@ -5,8 +5,12 @@
 
 #include <stdbool.h>
 
-/* The DS mixer's own rate: a channel at it is played sample for sample. */
-#define MUSIC_RATE 32728
+/* The rate the music is rendered and played at, as the channels' period on the
+ * DS's sound clock: a multiple of 32. 512 is the mixer's own rate, 32728 Hz, at
+ * which a channel is played sample for sample. 768, 21818 Hz, takes about a
+ * fifth less of the ARM9 (docs/sound.md) and loses what lies above 11 kHz. */
+#define MUSIC_TIMER 512
+#define MUSIC_RATE  (16756991 / MUSIC_TIMER)
 
 /* Starts a stage's music, in place of what was playing. stem: FORE, ALPS, MAG,
  * SEA, RUBB or SNOW. False (and silence) if its files are missing. */

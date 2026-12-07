@@ -59,18 +59,16 @@ static bool load_main_program(void)
     return true;
 }
 
-#define SOUND_RATE 32728    /* the DS mixer's own rate */
-
 /* How long the music takes to make: a second of the exact player
  * (port/common/snd.c), which the DSi can't afford, then the fast renderer on
- * every stage's song at the rate the port plays it and at two thirds of it,
- * as milliseconds of ARM9 per second of music: the mean, and the busiest
- * second. The sum is of the samples at the first rate, and is what
+ * every stage's song at the DS mixer's rate and at two thirds of it (MUSIC_TIMER
+ * 512 and 768), as milliseconds of ARM9 per second of music: the mean, and the
+ * busiest second. The sum is of the samples at the first rate, and is what
  * tools/snd_render.py --fast prints for the same sound. */
 static bool sound_check(void)
 {
     static const char *const stems[] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
-    static const unsigned rates[] = { SOUND_RATE, SOUND_RATE * 2 / 3 };
+    static const unsigned rates[] = { 16756991 / 512, 16756991 / 768 };
     static struct snd_stage stage;
     static struct snd_fast fast;
     static int16_t buf[2 * 1024];

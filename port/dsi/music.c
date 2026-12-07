@@ -5,19 +5,19 @@
 #include "music.h"
 #include "platform/platform.h"
 
-/* Two channels, hard left and hard right, loop over a buffer each at the
- * mixer's rate. The ARM9 keeps rendering ahead of where they play. Nothing
- * tells it where that is, but they run off the clock the system tick does, 16
- * ticks to a frame, so it counts. */
-#define RING        16384       /* frames in each channel's buffer: half a second */
-#define AHEAD       4096        /* frames kept rendered ahead of the channels */
+/* Two channels, hard left and hard right, loop over a buffer each. The ARM9
+ * keeps rendering ahead of where they play. Nothing tells it where that is,
+ * but they run off the clock the system tick does, a whole number of ticks to
+ * a frame, so it counts. */
+#define RING        16384       /* frames in each channel's buffer: half a second at the mixer's rate */
+#define AHEAD       (MUSIC_RATE / 8)    /* frames kept rendered ahead of the channels */
 #define CHUNK       512
-#define TIMER       512         /* the channels' period on the sound clock, half the system's */
-#define TICKS       (TIMER * 2 / 64)    /* system ticks, of 64 system clocks, to a frame */
+#define TICKS       (MUSIC_TIMER * 2 / 64)      /* system ticks, of 64 system clocks, to a frame */
 #define CHANNEL     4           /* and the next: plain PCM channels, not the capture or PSG ones */
 #define BOTH        (3u << CHANNEL)
 
-_Static_assert(SOUND_CLOCK / TIMER == MUSIC_RATE && TICK_FREQ == SYSTEM_CLOCK / 64, "the channels' rate");
+_Static_assert(SOUND_CLOCK / MUSIC_TIMER == MUSIC_RATE && MUSIC_TIMER % 32 == 0 && TICK_FREQ == SYSTEM_CLOCK / 64,
+               "the channels' rate");
 
 static int16_t ring[2][RING] ALIGN(32);     /* the ARM7 reads these: whole cache lines */
 static struct snd_stage stage;
@@ -77,7 +77,7 @@ bool music_play(const char *stem)
     rendered = 0;
     render(AHEAD);
     for (unsigned side = 0; side < 2; side++)
-        soundPreparePcm(CHANNEL + side, 2047, side ? 127 : 0, TIMER, SoundMode_Repeat, SoundFmt_Pcm16, ring[side], 0,
+        soundPreparePcm(CHANNEL + side, 2047, side ? 127 : 0, MUSIC_TIMER, SoundMode_Repeat, SoundFmt_Pcm16, ring[side], 0,
                         sizeof ring[0] / 4);
     soundStart(BOTH);
     started = tickGetCount();
