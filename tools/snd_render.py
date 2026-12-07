@@ -3,6 +3,7 @@
 
     python3 tools/snd_render.py FORE [song] [--seconds 60]     # build/sound/FORE_00.wav
     python3 tools/snd_render.py FORE --list                    # the songs in FORESEQ
+    python3 tools/snd_render.py ALPS 0 --stems                 # one WAV per channel/instrument
 
 Stage names are the file stems: ALPS, FORE, MAG, RUBB, SEA, SNOW. The music's tone
 bank is in <stem>SND, its songs in <stem>SEQ: after a copy of the area map, one
@@ -33,6 +34,34 @@ def seq_banks(data: bytes) -> list[int]:
     return found
 
 
+def song_programs(data: bytes, bank: int) -> dict[int, set[int]]:
+    """Channel -> the programs its notes use, from a walk of the song's track."""
+    base = bank + 6
+    track = base + struct.unpack_from(">H", data, base + 4)[0]
+    p, prog, used = track, [0] * 16, {}
+    while p < len(data):
+        st = data[p]
+        if st < 0x80:
+            used.setdefault(st & 15, set()).add(prog[st & 15])
+            p += 5
+        elif st & 0xF0 == 0xB0:
+            p += 4
+        elif st & 0xF0 == 0xC0:
+            prog[st & 15] = data[p + 1] & 0x7F
+            p += 3
+        elif st & 0xF0 >= 0xD0:
+            p += 3
+        elif st == 0x81:
+            p += 4
+        elif st == 0x82:
+            p += 2
+        elif st == 0x83:
+            break
+        else:
+            p += 1
+    return used
+
+
 def build() -> None:
     headers = list((ROOT / "port" / "common").glob("*.h"))
     if EXE.exists() and all(EXE.stat().st_mtime > p.stat().st_mtime for p in SOURCES + headers):
@@ -49,6 +78,8 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--channel", type=int, help="render only this MIDI-style channel (0-15)")
+    ap.add_argument("--stems", action="store_true",
+                    help="one WAV per channel with notes, named after its instrument (program)")
     a = ap.parse_args()
 
     snd, seq = PRS / f"{a.stage}SND.BIN", PRS / f"{a.stage}SEQ.BIN"
@@ -65,8 +96,15 @@ def main() -> int:
         return 2
     build()
     OUT.mkdir(parents=True, exist_ok=True)
-    out = OUT / (f"{a.stage}_{a.song:02}.wav" if a.channel is None else f"{a.stage}_{a.song:02}_ch{a.channel:02}.wav")
     driver = ROOT / "extracted" / "usa" / "files" / "SDDRVS.TSK"
+    if a.stems:
+        for ch, progs in sorted(song_programs(seq.read_bytes(), banks[a.song]).items()):
+            name = "+".join(f"prog{p:02}" for p in sorted(progs))
+            out = OUT / f"{a.stage}_{a.song:02}_ch{ch:02}_{name}.wav"
+            subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
+                            str(out), str(driver), hex(1 << ch)], check=True)
+        return 0
+    out = OUT / (f"{a.stage}_{a.song:02}.wav" if a.channel is None else f"{a.stage}_{a.song:02}_ch{a.channel:02}.wav")
     return subprocess.run([str(EXE), str(snd), str(seq), hex(banks[a.song]), "0", str(a.seconds),
                            str(out), str(driver)] + ([hex(1 << a.channel)] if a.channel is not None else [])).returncode
 
