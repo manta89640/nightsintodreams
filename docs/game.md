@@ -113,12 +113,12 @@ GBR's camera block and the two objects' places in the lists match from the start
 
 | Demo | Exact ticks | First divergence |
 |---|---:|---|
-| DEMO00 (Alps) | 1254 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO00 (Alps) | 1254 | NiGHTS hits Ideya Capture #0 (`pl+26`, flags `0x30`, motion `0x48`) |
 | DEMO02 (Snow) | 973 | NiGHTS touches a stage object (`r12+18 = 0x753e`) |
-| DEMO04 (Forest) | 875 | child triggers a stage object (`pl+30`, course `1`) |
-| DEMO06 (Ocean) | 1491 | NiGHTS enters a stage boost/current (`pl+36` `vy` impulse) |
-| DEMO08 (Rubber) | 939 | child yaw differs by `0x200` near the Ideya Palace (`pl+4`) |
-| DEMO10 (Magnet) | 1428 | NiGHTS hits a stage object (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO04 (Forest) | 1451 | NiGHTS hits Ideya Capture #0 (`pl+26`, flags `0x30`, motion `0x48`) |
+| DEMO06 (Ocean) | 1491 | NiGHTS enters Ocean's water/current (`pl+36` `vy` impulse) |
+| DEMO08 (Rubber) | 2909 | `r13+4` differs (`0xf4bf` vs `0xf4e2`) |
+| DEMO10 (Magnet) | 1428 | NiGHTS hits Ideya Capture #0 (`pl+26`, flags `0x30`, motion `0x48`) |
 
 So verified so far: the stage setup, the child standing, walking, jumping and being knocked back
 (`func_06022F48` and what it calls), its face animation, the camera following the child

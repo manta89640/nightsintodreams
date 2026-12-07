@@ -269,6 +269,304 @@ static void rubber_ripple_handler(struct obj_sys *sys, struct obj_node *obj, voi
     }
 }
 
+/* Resolve a Saturn HWRAM pointer in 0NIGHTS or PRG*P.BIN. */
+static const uint8_t *stage_mem(const struct stage_play *sp, uint32_t addr, uint32_t need)
+{
+    if (addr >= 0x06004000u && sp->nights) {
+        uint32_t off = addr - 0x06004000u;
+        if (off + need <= sp->nights_size) {
+            return sp->nights + off;
+        }
+    }
+    if (addr >= PRG_OVERLAY_BASE && sp->prg) {
+        uint32_t off = addr - PRG_OVERLAY_BASE;
+        if (off + need <= sp->prg_size) {
+            return sp->prg + off;
+        }
+    }
+    return NULL;
+}
+
+/* obj_find_near_player (0x060172DE): 3D sphere check against player_obj. */
+static int stage_obj_near_player(const struct stage_play *sp,
+                                 int32_t ox, int32_t oy, int32_t oz, int32_t rad)
+{
+    const struct obj_node *pl = sp->pl_obj;
+    int32_t r2 = (int32_t)(((int64_t)rad * rad) >> 32);
+    int32_t dx = pl->b.x - ox;
+    int32_t d2 = (int32_t)(((int64_t)dx * dx) >> 32);
+    if (d2 >= r2) return -1;
+    int32_t dy = pl->b.y - oy;
+    d2 += (int32_t)(((int64_t)dy * dy) >> 32);
+    if (d2 >= r2) return -1;
+    int32_t dz = pl->b.z - oz;
+    d2 += (int32_t)(((int64_t)dz * dz) >> 32);
+    if (d2 >= r2) return -1;
+    return 0;
+}
+
+static int32_t fxmul(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * b) >> 16);
+}
+
+/* func_06017960: 2D cross product (bz-pz)*(cx-px) - (bx-px)*(cz-pz). */
+static int32_t solid_cross(int32_t px, int32_t pz, int32_t cx, int32_t cz,
+                           int32_t bx, int32_t bz)
+{
+    int32_t a = fxmul(bx - px, cz - pz);
+    int32_t b = fxmul(bz - pz, cx - px);
+    return b - a;
+}
+
+/* func_060176FC: test player against one cylinder/box collision shape. */
+static int solid_shape_test(const uint8_t *shape, int32_t scale,
+                            int32_t ox, int32_t oy, int32_t oz,
+                            int32_t flags_mask,
+                            const int32_t prev[3], const int32_t cur[3],
+                            int16_t rot_y, int16_t rot_z,
+                            int32_t out_pos[3], int32_t out_local[2], int *out_hit)
+{
+    int32_t px = prev[0] - ox;
+    int32_t py = prev[1] - oy;
+    int32_t pz = prev[2] - oz;
+    int32_t cx = cur[0] - ox;
+    int32_t cy = (cur[1] - oy) + (2 << 16);
+    int32_t cz = cur[2] - oz;
+    int32_t s, c;
+
+    if (rot_y != 0) {
+        math_sincos(rot_y, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t npx = fxmul(c, px) - fxmul(s, pz);
+        int32_t npz = fxmul(c, pz) + fxmul(s, px);
+        px = npx;
+        pz = npz;
+        int32_t ncx = fxmul(c, cx) - fxmul(s, cz);
+        int32_t ncz = fxmul(c, cz) + fxmul(s, cx);
+        cx = ncx;
+        cz = ncz;
+    }
+    if (rot_z != 0) {
+        math_sincos(rot_z, &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t npx = fxmul(c, px) + fxmul(s, py);
+        int32_t npy = fxmul(c, py) - fxmul(s, px);
+        px = npx;
+        py = npy;
+        int32_t ncx = fxmul(c, cx) + fxmul(s, cy);
+        int32_t ncy = fxmul(c, cy) - fxmul(s, cx);
+        cx = ncx;
+        cy = ncy;
+    }
+
+    int16_t type = (int16_t)be16(shape);
+    int32_t y0 = (int32_t)((int32_t)(int16_t)be16(shape + 2) * scale) - (32 << 16);
+    if (cy < y0) return -1;
+    int32_t y1 = (int32_t)((int32_t)(int16_t)be16(shape + 4) * scale) + (32 << 16);
+    if (cy > y1) return -1;
+
+    int hit = 0;
+    if (type == 0) {
+        int32_t rx = (int32_t)((int32_t)(int16_t)be16(shape + 6) * scale);
+        int32_t rz = (int32_t)((int32_t)(int16_t)be16(shape + 8) * scale);
+        int32_t rad = (int32_t)((int32_t)(int16_t)be16(shape + 10) * scale) + (8 << 16);
+        cx -= rx;
+        cz -= rz;
+        int32_t r2 = (int32_t)(((int64_t)rad * rad) >> 32);
+        int32_t d2 = (int32_t)(((int64_t)cx * cx) >> 32);
+        if (d2 >= r2) return -1;
+        d2 += (int32_t)(((int64_t)cz * cz) >> 32);
+        if (d2 >= r2) return -1;
+
+        if (py <= y0 + (4 << 16) && py < y1 - (4 << 16)) {
+            hit = 4;
+            cx += rx;
+            cz += rz;
+            cy = y0;
+        } else if (py > y0 + (4 << 16) && py >= y1 - (4 << 16)) {
+            hit = 2;
+            cx += rx;
+            cz += rz;
+            cy = y1;
+        } else {
+            int16_t ang = math_atan2(cx, cz);
+            math_sincos(ang, &s, &c);
+            cx = rx + fxmul(c << 2, rad);
+            cz = rz + fxmul(s << 2, rad);
+            hit = 1;
+        }
+    } else {
+        int32_t x0 = (int32_t)((int32_t)(int16_t)be16(shape + 6) * scale) - (8 << 16);
+        if (cx < x0) return -1;
+        int32_t z0 = (int32_t)((int32_t)(int16_t)be16(shape + 8) * scale) - (8 << 16);
+        if (cz < z0) return -1;
+        int32_t x1 = (int32_t)((int32_t)(int16_t)be16(shape + 10) * scale) + (8 << 16);
+        if (cx > x1) return -1;
+        int32_t z1 = (int32_t)((int32_t)(int16_t)be16(shape + 12) * scale) + (8 << 16);
+        if (cz > z1) return -1;
+
+        if (py <= y0 + (4 << 16) && py < y1 - (4 << 16)) {
+            hit = 4;
+            cy = y0;
+        } else if (py > y0 + (4 << 16) && py >= y1 - (4 << 16)) {
+            hit = 2;
+            cy = y1;
+        } else if (px > x0 + (4 << 16)) {
+            if (px >= x1 - (4 << 16)) {
+                if (pz <= z0) {
+                    if (solid_cross(px, pz, cx, cz, x1, z0) >= 0) cx = x1;
+                    else cz = z0;
+                } else if (pz >= z1) {
+                    if (solid_cross(px, pz, cx, cz, x1, z1) >= 0) cz = z1;
+                    else cx = x1;
+                } else {
+                    cx = x1;
+                }
+            } else {
+                if (pz <= z0 + (4 << 16)) cz = z0;
+                else cz = z1;
+            }
+            hit = 1;
+        } else {
+            if (pz <= z0) {
+                if (solid_cross(px, pz, cx, cz, x0, z0) >= 0) cz = z0;
+                else cx = x0;
+            } else if (pz >= z1) {
+                if (solid_cross(px, pz, cx, cz, x0, z1) >= 0) cx = x0;
+                else cz = z1;
+            } else {
+                cx = x0;
+            }
+            hit = 1;
+        }
+    }
+
+    if (rot_z != 0) {
+        math_sincos((int16_t)(-rot_z), &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t ncx = fxmul(c, cx) + fxmul(s, cy);
+        int32_t ncy = fxmul(c, cy) - fxmul(s, cx);
+        cx = ncx;
+        cy = ncy;
+    }
+    if (rot_y != 0) {
+        math_sincos((int16_t)(-rot_y), &s, &c);
+        s <<= 2;
+        c <<= 2;
+        int32_t ncx = fxmul(c, cx) - fxmul(s, cz);
+        int32_t ncz = fxmul(c, cz) + fxmul(s, cx);
+        cx = ncx;
+        cz = ncz;
+    }
+
+    out_local[0] = cx;
+    out_local[1] = cz;
+    out_pos[0] = ox + cx;
+    out_pos[1] = oy + cy;
+    out_pos[2] = oz + cz;
+    *out_hit = hit;
+    return hit & flags_mask;
+}
+
+/* func_06017A98 / func_060179B4 / func_06017984: collide player against a
+ * solid model's shape list. Returns -1 (none), 0 (wall), or 1 (top). */
+static int solid_collide(struct stage_play *sp, struct obj_node *obj,
+                         uint32_t tbl_addr, int32_t scale,
+                         int32_t ox, int32_t oy, int32_t oz,
+                         int32_t flags_mask, int16_t rot_y, int16_t rot_z)
+{
+    int16_t res = -1;
+    const uint8_t *tbl = stage_mem(sp, tbl_addr, 4u);
+    if (!tbl) {
+        return -1;
+    }
+    int32_t bound = (int32_t)((int32_t)be32(tbl) * scale);
+    uint32_t cur_addr = tbl_addr + 4u;
+
+    if (stage_obj_near_player(sp, obj->b.x, obj->b.y, obj->b.z, bound) >= 0) {
+        for (;;) {
+            const uint8_t *ep = stage_mem(sp, cur_addr, 4u);
+            if (!ep) break;
+            int32_t saddr = (int32_t)be32(ep);
+            if (saddr < 0) break;
+            cur_addr += 4u;
+            const uint8_t *shape = stage_mem(sp, (uint32_t)saddr, 14u);
+            if (!shape) continue;
+
+            uint32_t prev_idx = ((uint32_t)(sp->trail_head - 16u) & 0x0FF0u) >> 4;
+            uint32_t head_idx = ((uint32_t)sp->trail_head & 0x0FF0u) >> 4;
+            int32_t prev_pos[3] = {
+                sp->trail[prev_idx][0], sp->trail[prev_idx][1], sp->trail[prev_idx][2]
+            };
+            struct obj_node *pl = sp->pl_obj;
+            int32_t cur_pos[3] = { pl->b.x, pl->b.y, pl->b.z };
+            int32_t out_pos[3], out_local[2];
+            int hit = 0;
+
+            int r = solid_shape_test(shape, scale, ox, oy, oz, flags_mask,
+                                     prev_pos, cur_pos, rot_y, rot_z,
+                                     out_pos, out_local, &hit);
+            if (r < 0) {
+                continue;
+            }
+            if (r != 0) {
+                if (pl->b.vy < 0) {
+                    continue;
+                }
+                sp->trail[head_idx][0] = out_pos[0];
+                sp->trail[head_idx][1] = out_pos[1];
+                sp->trail[head_idx][2] = out_pos[2];
+                pl->b.x = out_pos[0];
+                pl->b.y = out_pos[1];
+                pl->b.z = out_pos[2];
+                obj->b.draw_flags |= 8u;
+                pl->b.draw_flags |= 8u;
+                sp->pl.heading = 0;
+                res = 1;
+            } else {
+                sp->trail[head_idx][0] = out_pos[0];
+                sp->trail[head_idx][1] = out_pos[1];
+                sp->trail[head_idx][2] = out_pos[2];
+                pl->b.x = out_pos[0];
+                pl->b.y = out_pos[1];
+                pl->b.z = out_pos[2];
+                struct path_sample samp;
+                path_eval(&sp->path, obj->b.course, obj->b.course_pos, &samp);
+                int32_t s, c;
+                math_sincos(samp.yaw, &s, &c);
+                int32_t rx = fxmul(c << 2, out_local[0]) - fxmul(s << 2, out_local[1]);
+                int32_t new_cpos = obj->b.course_pos + rx;
+                sp->trail[head_idx][3] = new_cpos;
+                pl->b.course_pos = new_cpos;
+                pl->b.course = obj->b.course;
+                if (res <= 0) {
+                    res = 0;
+                }
+            }
+        }
+    }
+
+    if (res != 1) {
+        /* func_06017984: clear standing-on-object flag if no longer on top. */
+        if (obj->b.draw_flags & 8u) {
+            obj->b.draw_flags &= (uint8_t)~8u;
+            if (sp->pl_obj->b.draw_flags & 8u) {
+                sp->pl_obj->b.draw_flags &= (uint8_t)~8u;
+                sp->pl.action = 1;
+            }
+        }
+    }
+    if (res >= 0 && sp->pl_obj->b.work0[6] == 0) {
+        if (sp->pl.inertia >= (4 << 16)) sp->pl.inertia = 4 << 16;
+        if (sp->pl.thrust >= (4 << 16)) sp->pl.thrust = 4 << 16;
+    }
+    return res;
+}
+
 /* func_060167E8: register a solid object's boxes for the next frame. */
 static void stage_add_solid(struct stage_play *sp, const struct obj_node *obj,
                             const uint8_t *boxes)
@@ -296,6 +594,40 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     int32_t py = obj->b.y;
     int32_t pz = obj->b.z;
     struct obj_node *pl = sp->pl_obj;
+
+    /* func_0603D9B6 lines 169-332: solid cylinder/box collision with the Palace. */
+    int16_t pal_ry = (int16_t)((uint16_t)obj->b.rot_y +
+        (uint16_t)(((uint16_t)obj->b.work0[12] << 8) | obj->b.work0[13]));
+    if (pl->b.work0[6] != 0) {
+        if (sp->dualized < 0) {
+            int hit = solid_collide(sp, obj, 0x0603D920u, 0x00010000,
+                                    px, py, pz, 4, pal_ry, obj->b.rot_z);
+            if (hit == 0) {
+                /* Bounce child back from locked Palace (0x0603DB1C). */
+                sp->pl.anim.motion_req = 0x00AE;
+                sp->pl.anim.motion_cur = 0;
+                sp->pl.motion_wait = 0x009E;
+                sp->pl.flags = 0x20u;
+                sp->pl.held = 0;
+                sp->pl.trig = 0;
+                sp->pl.action = -127;
+                sp->pl.thrust = (int32_t)0xFFFE0000;
+                pl->b.vy = (int32_t)0xFFFE0000;
+                int16_t ang = math_atan2(px - pl->b.x, pz - pl->b.z);
+                pl->b.rot_y = (int16_t)(-ang);
+                int32_t s, c;
+                math_sincos(ang, &s, &c);
+                pl->b.x = px - fxmul(0x00900000, c << 2);
+                pl->b.z = pz - fxmul(0x00900000, s << 2);
+            }
+        } else {
+            solid_collide(sp, obj, 0x0603D930u, 0x00010000,
+                          px, py, pz, 4, pal_ry, obj->b.rot_z);
+        }
+    } else {
+        solid_collide(sp, obj, 0x0603D94Cu, 0x00010000,
+                      px, py, pz, 4, pal_ry, obj->b.rot_z);
+    }
 
     if (sp->nights && sp->nights_size >= (0x0603D910u - 0x06004000u) + 14u) {
         stage_add_solid(sp, obj, sp->nights + (0x0603D910u - 0x06004000u));
@@ -351,14 +683,65 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     }
 }
 
-/* func_0603D8A0: Ideya Palace init; places itself on the course path. */
+/* func_0603D8A0: Ideya Palace init; saves placement rot_y in work0[12..13] and
+ * places itself on the course path. */
 static void palace_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
     struct stage_play *sp = user;
+    obj->b.work0[12] = (uint8_t)((uint16_t)obj->b.rot_y >> 8);
+    obj->b.work0[13] = (uint8_t)obj->b.rot_y;
     path_place_obj(&sp->path, obj);
     obj->handler = palace_handler;
     obj->handler_id = 0x0603D9B6u;
+}
+
+/* func_0603D014 / func_0603D02C: static solid model (spawn_kind == 5). */
+static void static_solid_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
+        return;
+    }
+    if (sp->pl_obj->b.work0[6] != 0) {
+        uint32_t tbl_addr = obj->b.work64;
+        const uint8_t *hdr = stage_mem(sp, tbl_addr, 4u);
+        if (hdr) {
+            int32_t flags_mask = (int32_t)be32(hdr);
+            int16_t raw_scale = (int16_t)(((uint16_t)obj->b.work0[4] << 8) | obj->b.work0[5]);
+            int32_t scale = (int32_t)raw_scale << 8;
+            int16_t ry = obj->b.rot_y;
+            if (tbl_addr == 0x06041F8Cu) {
+                ry = (int16_t)((uint16_t)ry + 0xC000u);
+            }
+            solid_collide(sp, obj, tbl_addr + 4u, scale,
+                          obj->b.x, obj->b.y, obj->b.z,
+                          flags_mask, ry, obj->b.rot_z);
+        }
+    }
+    /* func_0603CF94: on draw passes, step any per-axis rotation in work0[0]. */
+    if (sp->gs.draw_pass != 0u && obj->b.work0[0] != 0u) {
+        int16_t step = (int16_t)(((uint16_t)obj->b.work0[2] << 8) | obj->b.work0[3]);
+        uint8_t ops = obj->b.work0[0];
+        while (ops != 0u) {
+            uint8_t op = ops & 3u;
+            ops >>= 2;
+            if (op == 1u) obj->b.rot_x = (int16_t)(obj->b.rot_x + step);
+            else if (op == 2u) obj->b.rot_y = (int16_t)(obj->b.rot_y + step);
+            else if (op == 3u) obj->b.rot_z = (int16_t)(obj->b.rot_z + step);
+        }
+    }
+}
+
+/* func_0603D000: static solid model init. */
+static void static_solid_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.work0[6] = obj->b.work0[4];
+    obj->b.work0[7] = obj->b.work0[5];
+    obj->handler = static_solid_handler;
+    obj->handler_id = 0x0603D014u;
 }
 
 /* Default handler for unported decorative/stage objects: despawn when out of window. */
@@ -377,6 +760,10 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = palace_init_handler;
         return;
     }
+    if (obj->handler_id == 0x0603D000u) {
+        obj->handler = static_solid_init_handler;
+        return;
+    }
     obj->handler = stage_obj_stub_handler;
 }
 
@@ -390,15 +777,22 @@ static void spawner_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     spawn_step(&sp->spawn, sys, px, pz);
 }
 
-/* func_06017F80 (the trail manager): its one effect on the player. */
+/* func_06017F80 (the trail manager): records player_trail and clears child dash_timer. */
 static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
     (void)obj;
     struct stage_play *sp = user;
-    if (sp->pl_obj->b.work0[6] != 0) {
+    struct obj_node *pl = sp->pl_obj;
+    if (pl->b.work0[6] != 0) {
         sp->pl.dash_timer = 0;
     }
+    sp->trail_head = (uint16_t)((sp->trail_head + 16u) & 0x0FF0u);
+    uint32_t idx = (uint32_t)sp->trail_head >> 4;
+    sp->trail[idx][0] = pl->b.x;
+    sp->trail[idx][1] = pl->b.y;
+    sp->trail[idx][2] = pl->b.z;
+    sp->trail[idx][3] = pl->b.course_pos;
 }
 
 /* The dream's opening: func_060324F8, then func_06032874 for the even
@@ -948,6 +1342,13 @@ void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
     sp->pl.flags &= (uint8_t)~PLAYER_MOVE_LOCK;
     sp->pl_obj->b.vy = 0;
     gs->game_mode = GAME_MODE_PLAY;
+
+    for (int i = 0; i < 256; i++) {
+        sp->trail[i][0] = sp->pl_obj->b.x;
+        sp->trail[i][1] = sp->pl_obj->b.y;
+        sp->trail[i][2] = sp->pl_obj->b.z;
+        sp->trail[i][3] = sp->pl_obj->b.course_pos;
+    }
 
     /* The stage's managers that touch the player and camera. */
     struct obj_node *n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);

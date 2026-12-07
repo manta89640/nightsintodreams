@@ -51,6 +51,8 @@ struct stage_play {
     struct spawn_sys spawn;
     struct ground_box next_solids[GROUND_MAX_BOXES];
     uint8_t next_n_solids;
+    int32_t trail[256][4];   /* player_trail: (x, y, z, course_pos) ring buffer */
+    uint16_t trail_head;     /* player_trail_head: byte offset (step 16, mask 0x0FF0) */
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
     struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */
