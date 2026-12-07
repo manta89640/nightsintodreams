@@ -68,7 +68,12 @@ void player_init_flight(struct player_flight_state *pf, struct obj_node *obj,
 
 /* Advance NiGHTS one 60Hz tick along the course from pad1 input:
  * steering, dash boost, velocity integration, course_pos/y update, and
- * path_place_obj. */
+ * path_place_obj.
+ * NOT YET VERIFIED AGAINST THE GAME: the steps it calls (func_06024612,
+ * path_place_obj, the atan and angle helpers) are exact, but the glue between
+ * them (steering and dash rules, course advance, the 0x00100000-0x04000000
+ * height clamp, their order) is a stand-in, not a port of the game's player
+ * update, which has yet to be found and ported. */
 void player_flight_step(struct player_flight_state *pf, struct obj_node *obj,
                         const struct path_table *pt, const struct pad_state *pad);
 

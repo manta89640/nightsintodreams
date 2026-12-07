@@ -85,3 +85,16 @@ While `GBR_PAUSED != 0`, `game_frame` skips input replay, timers, and lists 0..4
     - `r6[7]`: peripheral type (`7` = 3D Control Pad analog, `5` = 3-byte analog, `4` = digital/steering).
     - `r6[8..9]`: `GBR_PAD1_HELD = (r6[8] << 8) | (r6[9] & 0x7F)`; `GBR_PAD1_TRIG = held & ~prev_held`.
     - `r6[10..13]`: analog bytes copied to `D_060D9050[12..15]` (stick X, stick Y, R trigger, L trigger; `0x80` = centered).
+
+## What is and isn't verified
+
+`tests/test_game_port.py` checks these against the original SH-2 code in `tools/sh2sys`, exactly:
+the object system, demo input (`func_0602FD70`), the animation step and morphing, course paths
+(`path_eval`, `path_place_obj`), `sh2_atan2` and angle stepping, flight velocity
+(`func_06024612`) and the normal-stage chase camera (`func_06030344`).
+
+`player_flight_step` is not verified. It joins those routines with steering, dash, course
+advance and a height clamp written for the port, and the test's frame-by-frame replay joins the
+SH-2 routines with the same glue in Python, from a made-up start. The game's own player update
+(which decides all of that) hasn't been found or ported yet, so the replay is not a test of the
+game's frame.

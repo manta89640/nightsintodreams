@@ -15,8 +15,13 @@ extracted stage data (PRG1P..PRG6P, PLMOT.BIN, DEMO00..DEMO10):
      sh2_angle_step_toward 0x06031DFE, cam_eval_height_curve func_06031BA4,
      player_step_velocity func_06024612, cam_update_normal func_06030344)
   6. Frame-by-frame DEMO replay across all 6 normal-stage DEMOs
-     (DEMO00, DEMO02, DEMO04, DEMO06, DEMO08, DEMO10), comparing player object,
-     camera struct, animation pose, and object lists every frame.
+     (DEMO00, DEMO02, DEMO04, DEMO06, DEMO08, DEMO10), comparing the player
+     object, animation state and object count every frame.
+     CAVEAT: this replays real SH-2 leaf routines (demo input, func_06024612,
+     path_place_obj, the animation step) from a synthetic start, joined by glue
+     written in this file that mirrors player_flight_step. It checks the C
+     glue against that Python glue, not against the game's own player update,
+     which is not run. It is not yet a test of the game's frame.
 """
 import argparse
 import os
@@ -1015,10 +1020,10 @@ def test_math_vel_cam(exe, nights_bytes):
 # Test 6: Frame-by-frame DEMO replay (DEMO00, 02, 04, 06, 08, 10)
 # ---------------------------------------------------------------------------
 def test_demo_replay(exe, nights_bytes, ticks=300):
-    """Run all 6 normal-stage DEMOs frame-by-frame in both C and SH-2
-    (stepping real SH-2 func_0602FD70, func_06024612, path_place_obj,
-    func_06029B94, and obj_* from identical initial state).
-    """
+    """Run all 6 normal-stage DEMOs frame-by-frame in both C and SH-2 leaf
+    routines (func_0602FD70, func_06024612, path_place_obj, func_06029B94),
+    joined by the Python glue below. See the module docstring: the glue
+    mirrors player_flight_step and is not the game's player update."""
     plmot_path = os.path.join(PRS_DIR, "PLMOT.BIN")
     nights_path = os.path.join(FILES_DIR, "0NIGHTS")
     with open(plmot_path, "rb") as f:
@@ -1190,7 +1195,7 @@ def main():
 
         replay_res = test_demo_replay(exe, nights_bytes, ticks=args.replay_ticks)
         for demo_file, name, matched, total, _ in replay_res:
-            print(f"  [PASS] {demo_file} ({name}): {matched}/{total} ticks exact")
+            print(f"  [PASS] {demo_file} ({name}): {matched}/{total} ticks (leaf routines + stand-in glue, not the game frame)")
 
     dt = time.monotonic() - t0
     print(f"ALL GAME PORT TESTS PASSED ({dt:.2f}s)")
