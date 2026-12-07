@@ -187,7 +187,7 @@ void landview_advance(unsigned ticks)
 
 static void draw_sky(void)
 {
-    sky_draw(sky_pos.nbg0_x >> 16, sky_pos.nbg0_y >> 16);
+    sky_draw(&sky_pos);
 }
 
 /* Like the Saturn, the game runs at 60 ticks a second and is drawn every

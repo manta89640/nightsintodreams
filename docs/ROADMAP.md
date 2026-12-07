@@ -116,8 +116,16 @@ Next:
       projections, `sdiv.h`), drawing 3.0 ms, the sky 0.9 ms (a wrapping ring that only
       resamples what scrolls in), two game ticks 4.6 ms; the per-polygon loops run from ITCM
       (`PORT_HOT`). The music renderer is the largest cost left (~13.6 ms a picture).
-- [ ] The rest of the backgrounds: NBG1 parallax, the back-screen line colours (filled by game
-      code at run time, so black for now), the HUD layers, RBG0 as 3D
+- [x] The second background layer: Alps' far mountains and lake (RBG0, plain over the sky),
+      Forest's canopy (NBG1, added), Magnet's storm added over its clouds (NBG0 over RBG0), as
+      each stage's priorities and colour calculation (CCCTL) set them. RBG0 is flat in the normal
+      stages (identity matrix, no coefficients): the overlays only scroll it (Mx, My), exact in
+      `test_sky_port`. On the DSi a second ring bitmap in bank D (BG2), added by the DS's alpha
+      blending at 16/16; captures take the 3D layer alone and draw the rings under it. The back
+      screen is black in every stage. Layers with transparency off (BGON's xxTPON) draw colour 0.
+- [ ] The rest of the backgrounds: Alps' rainbows (NBG1, a third layer: no VRAM left), the
+      palette animations (Alps' shimmer at 0x060CAA00, Magnet's sky darkening with height at
+      0x060CA600), the colour offset (-4 on every layer), the HUD layers
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
