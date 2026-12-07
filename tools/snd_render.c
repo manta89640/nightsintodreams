@@ -1,6 +1,8 @@
 /* Host harness for port/common/snd.c: renders the music to a WAV file.
  *   snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... [--channel N] [--dry]
- *              [--trace FILE [--snap N]]
+ *              [--trace FILE [--snap N]] [--passes FILE]
+ * --passes: run the pitch pass at the sample times listed in FILE instead of on
+ * the player's own timer (to follow the reference's, which loses periods).
  * playlist is what the game writes to sound RAM 0x7C0 (comma separated); each
  * offset is a sequence bank in SEQ, for part 0, 1, ... Built and driven by
  * tools/snd_render.py. */
@@ -30,7 +32,7 @@ static unsigned char *slurp(const char *path, size_t *size)
 static void put32(FILE *f, unsigned v) { fputc(v, f); fputc(v >> 8, f); fputc(v >> 16, f); fputc(v >> 24, f); }
 static void put16(FILE *f, unsigned v) { fputc(v, f); fputc(v >> 8, f); }
 
-static FILE *trace;
+static FILE *trace, *passes;
 static unsigned long now, snap;
 
 /* The same lines as tools/snd_ref writes, for tools/snd_compare.py. */
@@ -51,7 +53,7 @@ int main(int argc, char **argv)
 {
     if (argc < 8) {
         fprintf(stderr, "usage: snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... "
-                        "[--channel N] [--dry] [--trace FILE [--snap N]]\n");
+                        "[--channel N] [--dry] [--trace FILE [--snap N]] [--passes FILE]\n");
         return 2;
     }
     size_t snd_size, seq_size, drv_size;
@@ -92,6 +94,8 @@ int main(int argc, char **argv)
             solo = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--dry")) {
             dry = true;
+        } else if (!strcmp(argv[i], "--passes") && i + 1 < argc) {
+            passes = fopen(argv[++i], "r");
         } else if (!strcmp(argv[i], "--snap") && i + 1 < argc) {
             snap = strtoul(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--trace") && i + 1 < argc) {
@@ -122,8 +126,15 @@ int main(int argc, char **argv)
     put16(out, 4); put16(out, 16); fputs("data", out); put32(out, frames * 4);
     int peak = 0;
     unsigned long clipped = 0, total = frames * 2ul;
+    long next_pass = -1;
     for (; now < frames; now++) {
         short buf[2];
+        if (passes) {
+            while (next_pass < (long)now)
+                if (fscanf(passes, "%ld", &next_pass) != 1)
+                    next_pass = 0x7FFFFFFF;
+            s.timer_pitch = next_pass == (long)now ? 1 : 0xFFFF;
+        }
         if (trace && snap && now % snap == 0) {
             fprintf(trace, "%lu snap", now);
             for (unsigned n = 0; n < SND_SLOTS; n++) {

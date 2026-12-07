@@ -7,7 +7,8 @@
     python3 tools/snd_compare.py --all                     # every stage's song, one line each
 
 The reference (tools/snd_ref) runs SDDRVS.TSK on a 68000 and SCSP core, set up and
-commanded as the game does it; the port (port/common/snd.c) is rendered through
+commanded as the game does it, with its 68000 sped up so that it isn't late with
+its notes (docs/sound.md); the port (port/common/snd.c) is rendered through
 tools/snd_render. Three comparisons:
 
   notes   every key on of the two, paired per channel and key in order: the time
@@ -15,10 +16,14 @@ tools/snd_render. Three comparisons:
           moment, and how long the note was held
   state   every slot's registers and whether it is keyed on, every 10 ms: where the
           two disagree in three snapshots running (less is the reference's 68000
-          being a few samples behind at a note's start and end)
+          being a few samples behind at a note's start and end). For this the
+          port refreshes its pitches when the reference does.
   level   RMS over 100 ms windows of each channel on its own, without the effect
           DSP, and of the whole mix with it
-  wave    the mixes sample for sample, after lining them up on the first note
+
+The two outputs are not compared sample for sample: the notes of the two start a
+few samples apart, which is enough to make that meaningless. tests/test_snd.py
+does it properly, by replaying the reference's register writes into the port.
 
 Options and stage names are those of tools/snd_render.py.
 """
@@ -57,7 +62,7 @@ def run_ref(stage, playlist, parts, seconds, wav, log=None, solo=None, dry=False
     if wav:
         cmd += ["--wav", str(wav)]
     if log:
-        cmd += ["--log", str(log), "--snap", str(SNAP)]
+        cmd += ["--log", str(log), "--snap", str(SNAP), "--timers"]
     if ram:
         cmd += ["--ram", str(ram)]
     if solo is not None:
@@ -68,8 +73,8 @@ def run_ref(stage, playlist, parts, seconds, wav, log=None, solo=None, dry=False
 
 
 def notes(path):
-    """Key ons as (time, slot, ch, key, vel, layer, regs, off time)."""
-    out, sounding = [], {}
+    """Key ons as [time, slot, ch, key, vel, layer, regs, off time, time of the slot's next key on]."""
+    out, sounding, last = [], {}, {}
     for line in open(path):
         f = line.split()
         if len(f) < 3:
@@ -78,14 +83,35 @@ def notes(path):
         if f[1] == "on":
             kv = dict(x.split("=") for x in f[2:])
             n = [t, int(kv["slot"]), int(kv["ch"]), int(kv["key"]), int(kv["vel"]), int(kv["layer"], 16),
-                 [int(x, 16) for x in kv["regs"].split(",")], None]
-            sounding[n[1]] = n
+                 [int(x, 16) for x in kv["regs"].split(",")], None, None]
+            if n[1] in last:
+                last[n[1]][8] = t
+            sounding[n[1]] = last[n[1]] = n
             out.append(n)
         elif f[1] == "off":
             slot = int(f[2].split("=")[1])
             if slot in sounding:
                 sounding.pop(slot)[7] = t
     return out
+
+
+def port_notes(stage, playlist, parts, seconds, ref_log, wav, log):
+    """Renders the port (without the effect) with its trace; returns the reference's and the port's notes.
+
+    The driver refreshes pitches off a timer whose periods it partly loses (docs/sound.md),
+    so the port is rendered twice: once to find how far behind it the reference is, then
+    with its pitch passes at the reference's own times."""
+    ref = notes(ref_log)
+    R.render(stage, playlist, parts, wav, seconds, "--dry", "--trace", str(log), quiet=True)
+    _, offset = compare_notes(ref, notes(log), False)
+    passes = Path(str(log) + ".passes")
+    with open(passes, "w") as f:
+        for line in open(ref_log):
+            if " common a=418 " in line:                # the driver restarting timer A, just before a pass
+                f.write(f"{max(0, int(line.split()[0]) - offset)}\n")
+    R.render(stage, playlist, parts, wav, seconds, "--dry", "--trace", str(log), "--snap", str(SNAP),
+             "--passes", str(passes), quiet=True)
+    return ref, notes(log)
 
 
 def snaps(path):
@@ -98,11 +124,16 @@ def snaps(path):
     return out
 
 
+def pitch_cents(reg):
+    octave = (reg >> 11 & 15) - (16 if reg & 0x4000 else 0)
+    return 1200 * (octave + math.log2((1024 + (reg & 0x3FF)) / 1024))
+
+
 def compare_state(ref, port, verbose):
     """Counts slot state cells (key state and 12 registers, per slot and snapshot) that differ in three or more snapshots running."""
     times = sorted(t for t in ref if t in port and t >= 44100)      # the reference sets its mixer up in the first second
     run, runs, cells, bad = defaultdict(int), Counter(), 0, 0
-    examples = {}
+    examples, cents = {}, []
     for t in times:
         for n in range(32):
             (ron, rr), (pon, pr) = ref[t][n], port[t][n]
@@ -118,6 +149,8 @@ def compare_state(ref, port, verbose):
                         examples.setdefault(i, (t, n, rr[i] if i >= 0 else ron, pr[i] if i >= 0 else pon))
                     if run[(n, i)] >= 3:
                         bad += 1 + 2 * (run[(n, i)] == 3)
+                        if i == 8:
+                            cents.append(abs(pitch_cents(rr[8]) - pitch_cents(pr[8])))
                 else:
                     run[(n, i)] = 0
     if verbose:
@@ -127,7 +160,10 @@ def compare_state(ref, port, verbose):
             what = "key state" if i < 0 else f"register {i} ({REGS[i]})"
             show = f"reference {rv}, port {pv}" if i < 0 else f"reference {rv:04x}, port {pv:04x}"
             print(f"        {what}: {c} times for longer, e.g. slot {n} at {t}: {show}")
-    return {"cells": cells, "bad": bad, "runs": sum(runs.values()), "by_reg": dict(runs)}
+        if cents:
+            cents.sort()
+            print(f"        the pitch differences are {pct(cents, 0.5):.1f} cents at the median, {cents[-1]:.1f} at most")
+    return {"cells": cells, "bad": bad, "runs": sum(runs.values()), "by_reg": dict(runs), "cents": max(cents, default=0)}
 
 
 def samples(path):
@@ -149,6 +185,15 @@ def pct(sorted_list, p):
 
 def compare_notes(ref, port, verbose):
     """Pairs the notes; returns a summary dict and the sample offset between the two."""
+    # With every slot held, a chord's later notes take the slots of its earlier ones.
+    # Those sound for as long as the reference's 68000 takes to get to the later
+    # note, and for no time at all in the port, which sets a whole chord up at once.
+    # They are the notes that end inside the sequencer period (88 samples) they
+    # began in, with their slot keyed on again at once.
+    is_cut = lambda n: n[7] is not None and n[7] - n[0] < 80 and n[8] is not None and n[8] - n[7] <= 8
+    cut = [n for n in ref if is_cut(n)]
+    ref = [n for n in ref if not is_cut(n)]
+    port = [n for n in port if not is_cut(n)]
     by_key = defaultdict(list)
     for n in port:
         by_key[(n[2], n[3], n[5])].append(n)
@@ -174,7 +219,7 @@ def compare_notes(ref, port, verbose):
                 examples.setdefault(i, (r, p))
     holds = sorted((p[7] - p[0]) - (r[7] - r[0]) for r, p in pairs if r[7] is not None and p[7] is not None)
     res = {
-        "ref": len(ref), "port": len(port), "paired": len(pairs), "missing": missing, "extra": extra,
+        "ref": len(ref), "port": len(port), "paired": len(pairs), "missing": missing, "extra": extra, "cut": len(cut),
         "offset": offset, "early": pct(dts, 0.01) - offset if dts else 0, "late": pct(dts, 0.99) - offset if dts else 0,
         "jitter": max((abs(d - offset) for d in dts), default=0),
         "slots": slots_differ, "regs": sum(reg_bad.values()), "reg_bad": reg_bad, "examples": examples,
@@ -183,6 +228,8 @@ def compare_notes(ref, port, verbose):
     if verbose:
         print(f"notes   reference {res['ref']}, port {res['port']}: {res['paired']} paired, {missing} only in the "
               f"reference, {extra} only in the port")
+        if cut:
+            print(f"        (not counting {len(cut)} in the reference that lost their slot to a later note of the same chord)")
         print(f"        the reference keys on {offset} samples after the port (median); around that, "
               f"{-res['early']} early to {res['late']} late (1st-99th percentile), {res['jitter']} at most")
         print(f"        held for the same time within {res['hold_lo']} to {res['hold_hi']} samples ({res['hold_n']} notes)")
@@ -196,31 +243,8 @@ def compare_notes(ref, port, verbose):
     return res, offset
 
 
-def compare_wave(ref, port, offset):
-    """Sample differences with the port delayed by offset: (rms dB of the reference, of the difference, exact share)."""
-    n = min(len(ref) // 2 - max(offset, 0), len(port) // 2) - 1
-    if n <= 0:
-        return float("nan"), float("nan"), 0.0
-    e = s = same = 0
-    for i in range(0, n * 2):
-        a, b = ref[i + offset * 2], port[i]
-        d = a - b
-        e += d * d
-        s += a * a
-        same += d == 0
-    return db(math.sqrt(s / (n * 2))), db(math.sqrt(e / (n * 2))), same / (n * 2)
-
-
-def best_alignment(ref, port, guess):
-    """The delay near guess that gives the smallest difference over the first seconds."""
-    best = (None, guess)
-    span = min(len(ref), len(port)) // 2
-    lo, hi = 2 * 44100 // 10, min(span - guess - 64, 4 * 44100)
-    for d in range(max(0, guess - 48), guess + 49):
-        e = sum((ref[(i + d) * 2] - port[i * 2]) ** 2 for i in range(lo, hi, 7))
-        if best[0] is None or e < best[0]:
-            best = (e, d)
-    return best[1]
+def total_db(a):
+    return db(math.sqrt(sum(x * x for x in a) / max(1, len(a))))
 
 
 def compare(stage, sequence, variants, seconds, verbose=True, channels=True):
@@ -233,25 +257,16 @@ def compare(stage, sequence, variants, seconds, verbose=True, channels=True):
               f"sequences {' '.join(hex(p) for p in parts)}")
 
     run_ref(stage, playlist, parts, seconds, f("ref_dry.wav"), f("ref.log"), dry=True)
-    R.render(stage, playlist, parts, f("port_dry.wav"), seconds, "--dry", "--trace", str(f("port.log")),
-             "--snap", str(SNAP), quiet=True)
-    res, offset = compare_notes(notes(f("ref.log")), notes(f("port.log")), verbose)
+    ref_notes, own_notes = port_notes(stage, playlist, parts, seconds, f("ref.log"), f("port_dry.wav"), f("port.log"))
+    res, offset = compare_notes(ref_notes, own_notes, verbose)
     res["state"] = compare_state(snaps(f("ref.log")), snaps(f("port.log")), verbose)
 
     rd, pd = samples(f("ref_dry.wav")), samples(f("port_dry.wav"))
-    offset = best_alignment(rd, pd, offset)
-    res["dry"] = compare_wave(rd, pd, offset)
     run_ref(stage, playlist, parts, seconds, f("ref.wav"))
     R.render(stage, playlist, parts, f("port.wav"), seconds, quiet=True)
     rw, pw = samples(f("ref.wav")), samples(f("port.wav"))
-    res["wet"] = compare_wave(rw, pw, offset)
-    res["effect"] = db(math.sqrt(sum(x * x for x in rw) / len(rw))) - db(math.sqrt(sum(x * x for x in rd) / len(rd)))
-    if verbose:
-        for tag, key in (("without the effect DSP", "dry"), ("with it", "wet")):
-            level, err, same = res[key]
-            print(f"wave    {tag}: reference {level:.1f} dB rms, difference {err:.1f} dB rms "
-                  f"({err - level:+.1f} dB relative), {100 * same:.1f}% of samples equal")
-        print(f"        the effect adds {res['effect']:+.1f} dB to the reference's mix")
+    res["effect"] = (total_db(rw) - total_db(rd), total_db(pw) - total_db(pd))
+    offset = max(0, offset)
 
     rows = [("mix+fx", rw, pw), ("mix dry", rd, pd)]
     if channels:
@@ -264,14 +279,14 @@ def compare(stage, sequence, variants, seconds, verbose=True, channels=True):
             rows.append((f"ch {ch:2}", samples(f(f"ref_ch{ch:02}.wav")), samples(f(f"port_ch{ch:02}.wav"))))
     res["level"] = []
     if verbose:
-        print("level   100 ms windows, dB; port - reference where both sound")
+        print(f"level   the effect DSP adds {res['effect'][0]:+.2f} dB to the reference's mix, {res['effect'][1]:+.2f} dB to the port's")
+        print("        100 ms windows, dB; port - reference where both sound")
         print("        what      reference    port    median   10th..90th    only one sounds")
     for what, a, b in rows:
         ra, rb = rms(a[offset * 2:]), rms(b)
         d = sorted(db(y) - db(x) for x, y in zip(ra, rb) if x > 8 and y > 8)
         only = sum(1 for x, y in zip(ra, rb) if (x > 30) != (y > 30) and min(x, y) <= 8)
-        tot = lambda r: db(math.sqrt(sum(x * x for x in r) / max(1, len(r))))
-        row = (what, tot(ra), tot(rb), pct(d, 0.5), pct(d, 0.1), pct(d, 0.9), only, len(ra))
+        row = (what, total_db(ra), total_db(rb), pct(d, 0.5), pct(d, 0.1), pct(d, 0.9), only, len(ra))
         res["level"].append(row)
         if verbose:
             print("        %-8s %8.1f %8.1f %8.2f  %6.2f..%-6.2f %6d of %d" % row)
@@ -300,7 +315,7 @@ def main() -> int:
             r = compare(stage, None, variants, a.seconds, verbose=False, channels=False)
             print("%-5s %7d/%-7d %7d %9d %12d %13d..%-4d %+6.2f/%+.2f dB %+5.1f dB" % (
                 stage, r["ref"], r["port"], r["missing"] + r["extra"], r["regs"], r["state"]["runs"], r["early"],
-                r["late"], r["level"][1][3], r["level"][0][3], r["effect"]))
+                r["late"], r["level"][1][3], r["level"][0][3], r["effect"][0]))
         return 0
     if not a.stage:
         ap.error("a stage, or --all")

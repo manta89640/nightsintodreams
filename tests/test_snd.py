@@ -12,8 +12,8 @@ for each stage's song against the real driver on an emulated SCSP:
   replay   the driver's own slot register writes, fed to the player's SCSP, must
            give the reference's output sample for sample, effect DSP included
   notes    the player's own notes must pair with the driver's one for one, on the
-           same slots, with no slot register (bar the pitch, which the driver
-           refreshes off a timer it races with) differing for 30 ms or more
+           same slots, with no slot register differing for 30 ms or more (the
+           pitch, which follows a timer, may on under 1% of notes, by under 50 cents)
 """
 import subprocess
 import sys
@@ -54,15 +54,18 @@ def against_reference(tmp: Path, replay: Path) -> bool:
         ok &= run(f"replay {stage}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp"])
         # with a fast 68000: what the driver means to write, against what the player writes
         C.run_ref(stage, playlist, parts, SECONDS, None, tmp / "ref.log", dry=True)
-        R.render(stage, playlist, parts, tmp / "port.wav", SECONDS, "--dry", "--trace", str(tmp / "port.log"),
-                 "--snap", str(C.SNAP), quiet=True)
-        n, _ = C.compare_notes(C.notes(tmp / "ref.log"), C.notes(tmp / "port.log"), False)
+        ref_notes, own_notes = C.port_notes(stage, playlist, parts, SECONDS, tmp / "ref.log", tmp / "port.wav",
+                                            tmp / "port.log")
+        n, _ = C.compare_notes(ref_notes, own_notes, False)
         st = C.compare_state(C.snaps(tmp / "ref.log"), C.snaps(tmp / "port.log"), False)
         lasting = sum(c for reg, c in st["by_reg"].items() if reg != 8)
-        good = n["missing"] == 0 and n["extra"] == 0 and n["slots"] == 0 and lasting == 0 and n["jitter"] < 441
+        pitch = st["by_reg"].get(8, 0)
+        # a note that starts within a few samples of a pitch pass can have its vibrato a pass out
+        good = (n["missing"] == 0 and n["extra"] == 0 and n["slots"] == 0 and lasting == 0 and n["jitter"] < 441
+                and pitch * 100 <= n["paired"] and st["cents"] < 50)
         print(f"test_snd: notes {stage}: {'OK' if good else 'FAIL'} ({n['paired']} of {n['ref']} paired, "
-              f"{n['slots']} on another slot, {lasting} lasting register differences, "
-              f"{n['jitter']} samples off at most)")
+              f"{n['slots']} on another slot, {lasting} lasting register differences, {pitch} of pitch "
+              f"(at most {st['cents']:.1f} cents), {n['jitter']} samples off at most)")
         ok &= good
     return ok
 
