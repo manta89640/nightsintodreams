@@ -11,7 +11,7 @@
 
 #define TERRAIN_PROF_PHASES 7   /* setup, scan, hooks, patch cull, project, quads, sort */
 
-#ifndef TERRAIN_MAX_QUADS        /* the DSi raises it with its draw distance */
+#ifndef TERRAIN_MAX_QUADS
 #define TERRAIN_MAX_QUADS     768
 #endif
 #define TERRAIN_ZSORT_BUCKETS 512
