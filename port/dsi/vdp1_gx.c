@@ -340,7 +340,16 @@ static PORT_HOT void quad_z(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_
                             const int16_t *xy, const uint16_t *gouraud, uint16_t grda, int16_t z_val)
 {
     unsigned kind = ctrl & 0xF;
-    if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
+    int16_t box[8];
+    if (kind == 0 || kind == 1) {          /* normal and scaled sprites: their box */
+        int16_t x1 = kind ? xy[4] : (int16_t)(xy[0] + (size >> 8 & 0x3F) * 8 - 1);
+        int16_t y1 = kind ? xy[5] : (int16_t)(xy[1] + (size & 0xFF) - 1);
+        box[0] = xy[0]; box[1] = xy[1]; box[2] = x1; box[3] = xy[1];
+        box[4] = x1; box[5] = y1; box[6] = xy[0]; box[7] = y1;
+        xy = box;
+        kind = 2;
+    }
+    if (kind != 2 && kind != 4)            /* sprites and polygons so far */
         return;
     if (wp + 24 > list + LIST_WORDS)       /* a quad is at most 19 words */
         return;

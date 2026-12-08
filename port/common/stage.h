@@ -37,6 +37,10 @@ struct stage_files {
     const uint8_t *pltex;    /* PLTEX.BIN, at 0x00280000 */
     uint32_t pltex_size;
     uint8_t *vdp1_vram;      /* the caller's VDP1 VRAM image for the textures, or NULL */
+    const uint8_t *rd_body;  /* RD*P.BIN, at 0x00200010, and PCOM.BIN, at 0x00270000: */
+    uint32_t rd_body_size;   /* the stage's textures (NULL: not loaded) */
+    const uint8_t *pcom;
+    uint32_t pcom_size;
     const uint8_t *plmot;    /* PLMOT.BIN */
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
@@ -133,6 +137,7 @@ struct stage_play {
     int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
     struct touch_list touch; /* D_060FB7F8 */
     int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
+    int8_t mares_cleared;    /* play_state[3]: mare + 1 as it ends (func_0603E74E) */
     uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */
     uint32_t rng;            /* GBR+752: LCG RNG */
     uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
@@ -167,6 +172,7 @@ struct stage_play {
         uint8_t polarity;    /* D_06043AB9 (0 or 4) */
     } mag;
     uint8_t grab_busy;       /* D_060FF12C: a Magnet grabber holds NiGHTS */
+    uint8_t stage_flags;     /* GBR_STAGE_FLAGS: bit 7 (func_0601BA80) isn't ported */
 };
 
 /* Loads stage (0, 2, ..., 10) for its demo. While the game loads, the

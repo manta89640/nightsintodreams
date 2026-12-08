@@ -32,6 +32,10 @@ struct tex_state {
  * from D_06011B94 (models) and D_06012E00 (sprites). */
 void tex_boot(struct tex_state *t, uint8_t *vram, const struct gmem *mem, uint16_t fade_target);
 
+/* tex_load_stage (0x0601EBA8): the stage's model (D_06011AEC) and sprite
+ * (D_06011B2C) textures, read from mem. */
+void tex_load_stage(struct tex_state *t, const struct gmem *mem, uint8_t stage);
+
 /* tex_load_list on a list of sublists at a game address, adding to table. */
 void tex_load_list(struct tex_state *t, uint32_t list, struct tex_entry *table,
                    unsigned *n, unsigned max);

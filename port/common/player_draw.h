@@ -11,6 +11,7 @@
 #include "mtx.h"
 #include "obj.h"
 #include "player.h"
+#include "sprite.h"
 #include "vdp1_cmd.h"
 
 #define PLAYER_DRAW_MAX_PARTS 32
@@ -23,7 +24,10 @@ struct player_draw_part {
 
 struct player_draw_target {
     struct model_render_ctx *ctx;
-    struct vdp1_zsort_list *zl;   /* the master's list (list 0) */
+    struct sprite_ctx *sctx;      /* for the objects' sprites, or NULL */
+    /* Models and sprites, in the order they are drawn (the game puts models
+     * in list 1 and sprites in list 0). */
+    struct vdp1_zsort_list *zl;
     /* VDP1 VRAM image: the Gouraud colours go to obj.gouraud * 8, big-endian
      * like the game's. NULL to skip them. */
     uint8_t *vram;
@@ -34,6 +38,10 @@ struct player_draw_target {
     /* Filled if parts is set. */
     struct player_draw_part *parts;
     unsigned n_parts;
+    /* If set, called as each object starts drawing: key is its spawn slot's
+     * index for a placed stage object, else the game address of the handler
+     * obj_run_list called. For tests. */
+    void (*object)(struct player_draw_target *t, uint32_t key);
 };
 
 /* What the draw reads from the rest of the game. */

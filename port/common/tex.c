@@ -8,6 +8,8 @@
 
 #define MODEL_LISTS  0x06011B94u /* D_06011B94 */
 #define SPRITE_LISTS 0x06012E00u /* D_06012E00 */
+#define STAGE_MODEL_LISTS  0x06011AECu /* D_06011AEC: per stage */
+#define STAGE_SPRITE_LISTS 0x06011B2Cu /* D_06011B2C */
 #define GRD_TILES    0x0020000Cu /* a landscape's tile table, as GRD*.BIN loads */
 
 static uint32_t rd32(const struct tex_state *t, uint32_t a)
@@ -176,4 +178,14 @@ void tex_boot(struct tex_state *t, uint8_t *vram, const struct gmem *mem, uint16
     t->clut_ofs = 0x10000;
     tex_load_list(t, MODEL_LISTS, t->model, &t->n_model, TEX_MODEL_MAX);
     tex_load_list(t, SPRITE_LISTS, t->sprite, &t->n_sprite, TEX_SPRITE_MAX);
+}
+
+void tex_load_stage(struct tex_state *t, const struct gmem *mem, uint8_t stage)
+{
+    const struct gmem *was = t->mem;
+    t->mem = mem;
+    tex_load_list(t, rd32(t, STAGE_MODEL_LISTS + stage * 4u), t->model, &t->n_model, TEX_MODEL_MAX);
+    tex_load_list(t, rd32(t, STAGE_SPRITE_LISTS + stage * 4u), t->sprite, &t->n_sprite,
+                  TEX_SPRITE_MAX);
+    t->mem = was;
 }
