@@ -83,6 +83,10 @@ struct snd_fast {
     struct snd_fast_echo echo;
     struct snd_fast_tone tone;
     int16_t through[16][2];     /* DSP inputs that the program only passes on: their level, left and right, 1.14 */
+    /* Notes played some other way (snd_fast_quiet): the sequence control numbers
+     * whose notes are, bit per number, and the slots playing such notes. */
+    uint8_t quiet_seq;
+    uint32_t quiet;
     /* frames rendered and not yet taken */
     unsigned out_at, out_left;
     int16_t out[SND_FAST_FRAMES * 2];
@@ -114,6 +118,16 @@ extern struct snd_fast_profile snd_fast_profile;
 /* The effect (echo and tone filter) at half the output rate from now on: half
  * its cost, and nothing above a quarter of the rate in what comes back from it. */
 void snd_fast_effect_half(struct snd_fast *f);
+
+/* Leaves the notes that sequence control number ctl starts from now on out of
+ * the mix (quiet), or brings them back: the platform plays them some other way,
+ * as a recording, say. The driver still plays them, so they take the slots
+ * they would. With quiet false, the notes ctl is playing are heard again from
+ * the next sequencer period on (a released note's tail, say), and so are those
+ * it starts after.
+ * What is left out of the mix, so or by song.mute and song.mute_seq, is not
+ * worked out either, unless a slot that is heard listens to it (FM). */
+void snd_fast_quiet(struct snd_fast *f, unsigned ctl, bool quiet);
 
 /* With hardware voices, set f->hw after snd_fast_start: the voices it can hand
  * on are no longer in what it renders, but in hw's events. */
