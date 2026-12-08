@@ -260,6 +260,7 @@ static bool divider_check(void)
 /* The demo tick each landscape is captured at: the child is walking, and the
  * port still matches the game (docs/game.md). */
 #define CAPTURE_TICK 300
+#define FLIGHT_TICK 1200         /* NiGHTS flying in every demo */
 
 /* The viewer as it runs: two seconds of a stage's demo from a given tick,
  * with its music, paced by real time. The game should keep 60 ticks a second
@@ -373,6 +374,16 @@ static bool self_check(void)
         snprintf(label, sizeof label, "land_%s", landtex_name(s));
         plat_capture_screen(label);
         plat_log("%-5s %3u(%u) %3u/%4u %5u+%u\n", landtex_name(s), st.commands, st.missing,
+                 st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
+        /* and in flight, which the profile below is of */
+        landview_advance(FLIGHT_TICK - CAPTURE_TICK - SETTLE_FRAMES);
+        for (int i = 0; i < SETTLE_FRAMES; i++) {
+            landview_frame(0, 0, &st);
+            plat_frame_end();
+        }
+        snprintf(label, sizeof label, "fly_%s", landtex_name(s));
+        plat_capture_screen(label);
+        plat_log(" flight %3u(%u) %3u/%4u %5u+%u\n", st.commands, st.missing,
                  st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
         struct landview_profile pr;
         landview_profile(&pr);

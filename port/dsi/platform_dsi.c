@@ -236,7 +236,7 @@ uint64_t plat_time_us(void)
 /* Everything logged, plus the self-check result, for tools/dsi_run.py to read
  * over melonDS's GDB stub. It finds this by symbol in nights.elf. */
 enum { REPORT_RUNNING, REPORT_OK, REPORT_FAILED };
-#define MAX_SHOTS 8
+#define MAX_SHOTS 16
 struct report {
     char magic[8] __attribute__((nonstring));
     uint32_t status;

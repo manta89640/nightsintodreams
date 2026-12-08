@@ -161,11 +161,13 @@ void landview_music(void)
     music_play(stems[landtex_stage()]);
 }
 
-static void step(void)
+/* One tick of the demo; whether it was a tick that draws. */
+static bool step(void)
 {
     if (tick == DEMO_TICKS)
         restart_demo();
-    if (play.gs.draw_pass) {          /* vdp1_cmdlist_begin: this tick draws */
+    bool draws = play.gs.draw_pass != 0;
+    if (draws) {                      /* vdp1_cmdlist_begin: this tick draws */
         vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
         body_draw.n_gouraud = 0;
         model_ctx.tick_count = play.gs.tick_count;
@@ -175,6 +177,21 @@ static void step(void)
         sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
                           play.gs.tick_count - 1);   /* as the tick saw it */
     tick++;
+    return draws;
+}
+
+/* The terrain as the camera now sees it: the game makes it on each tick that
+ * draws (func_0600F212, on the slave SH-2), and the stages whose land moves
+ * step it there, so it is made as often here. */
+static void render_terrain(void)
+{
+    const struct obj_body *pl = &play.pl_obj->b;
+    cam_fill_terrain_cam(&play.cam, &cam);
+    cam.far_clip = play.far_clip;           /* where the Saturn clips: 672 units */
+    cam.player_x = pl->x;                   /* stage hooks read the player */
+    cam.player_y = pl->y;
+    cam.player_z = pl->z;
+    terrain_render(&state, landtex_land(), &cam, &out);
 }
 
 uint32_t terrain_clock(void)
@@ -226,7 +243,8 @@ void landview_profile(struct landview_profile *p)
 void landview_advance(unsigned ticks)
 {
     while (ticks--)
-        step();
+        if (step())
+            render_terrain();
 }
 
 static void draw_sky(void)
@@ -343,24 +361,20 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
         vdp1_gx_send();
         picture_held = false;
     }
+    bool drew = true;
     if (st) {
-        step();                             /* the boot check: one tick a call */
+        drew = step();                      /* the boot check: one tick a call */
     } else if (!run_due_ticks()) {
         return;
     }
 
-    const struct obj_body *pl = &play.pl_obj->b;
-    cam_fill_terrain_cam(&play.cam, &cam);
-    cam.far_clip = play.far_clip;           /* where the Saturn clips: 672 units */
-    cam.player_x = pl->x;                   /* stage hooks read the player */
-    cam.player_y = pl->y;
-    cam.player_z = pl->z;
     uint64_t ts = plat_time_us();
     draw_sky();
     us_sky += plat_time_us() - ts;
 
     uint64_t t0 = plat_time_us();
-    terrain_render(&state, landtex_land(), &cam, &out);
+    if (drew)                               /* else the last tick's terrain again */
+        render_terrain();
     uint64_t t1 = plat_time_us();
 
     /* vdp1_cmdlist_end: far buckets first, each with the terrain's list (1)
