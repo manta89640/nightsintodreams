@@ -3,7 +3,7 @@
 attract demos, and writes a page of the pairs.
 
     python3 tools/parity_frames.py OUT_DIR [--stages 0 2 ...] [--bios-dir DIR]
-                                           [--reuse-saturn] [--reuse-dsi]
+                                           [--reuse-saturn] [--reuse-dsi] [--notes FILE]
 
 Saturn side: the real game runs in tools/sh2sys. After each chosen tick (ticks
 that draw: 299, 449, ..., 3449) the machine's memory is saved, and
@@ -192,6 +192,7 @@ there is no Saturn BIOS on this machine to run one.</li>
 colour is far from the Saturn's at that place (the Saturn's 352&times;224 sampled at the DSi's 256&times;192).</li>
 </ul>
 <p>Both are shown at 4:3, as a television showed the Saturn.</p>
+@NOTES@
 <h2 id="summary">Summary</h2>
 <table>
 <tr><th>Stage</th><th class="n">Frames</th><th class="n">Differing dots, mean</th><th class="n">least</th><th class="n">most</th><th class="n">Drawing commands, mean: Saturn</th><th class="n">DSi</th><th class="n">Frames where the DSi's game differs</th></tr>
@@ -209,6 +210,7 @@ def main():
     ap.add_argument("--bios-dir", default=os.environ.get("DSI_BIOS_DIR"))
     ap.add_argument("--reuse-saturn", action="store_true", help="keep OUT/saturn as an earlier run left it")
     ap.add_argument("--reuse-dsi", action="store_true", help="keep OUT/dsi as an earlier run left it")
+    ap.add_argument("--notes", help="an HTML fragment to put above the summary: what the pairs show")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
     for d in ("saturn", "dsi", "diff"):
@@ -326,7 +328,8 @@ def main():
                             '<figcaption>%s</figcaption></figure>' % (d, n, cap, html.escape(title), t, cap))
             body.append("</section>")
     with open(os.path.join(out, "index.html"), "w") as f:
-        f.write(PAGE.replace("@NAV@", "".join(nav)).replace("@COUNT@", str(len(names)))
+        notes = open(a.notes).read() if a.notes else ""
+        f.write(PAGE.replace("@NAV@", "".join(nav)).replace("@COUNT@", str(len(names))).replace("@NOTES@", notes)
                 .replace("@SUMMARY@", "\n".join(summary)).replace("@BODY@", "\n".join(body)))
     print("wrote", os.path.join(out, "index.html"))
     return 0

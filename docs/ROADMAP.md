@@ -139,6 +139,41 @@ Next:
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
 
+### Parity with the Saturn
+
+The goal of the DSi port is the Saturn's picture and behaviour, no more: the game's own far clip
+(672 units), fog and command budgets. `tools/parity_frames.py OUT_DIR` measures it: 132 frames, 22
+moments of each attract demo, the Saturn's picture (the game's frame from `tools/sh2sys`, drawn by
+`tools/satframe.c`) beside the DSi's capture of the same tick, with the dots that differ marked.
+It also checks each DSi frame's terrain quads against the game's own count, which is how it found
+Soft Museum's land not denting on the DSi (fixed).
+
+Same on both: the terrain (every drawing tick of all six demos has the game's quad count) and the
+characters' models.
+
+What the pairs show still differs, largest first:
+
+- [ ] The stage's objects aren't drawn: the Ideya Palace, trees, rings, chips, stars, Ideya
+      Captures, enemies. The Saturn draws 398-552 commands a frame, the DSi 231-361. The game puts
+      models in list 1 with the terrain (they share its 758 slots) and sprites in list 0.
+- [ ] Effects and the HUD: sparkle trails, bonus pop-ups, score, timer, Ideya icons, dash gauge
+      (VDP1 sprites), and the text screens NBG2 and NBG3 (priority 7).
+- [ ] Backgrounds:
+  - RBG0 is a 4x4 arrangement of planes, not 2x2: Stick Canyon's is three rows of the cloud page
+    and one of the canyon, which the DSi never shows.
+  - Spring Valley's NBG1 (clouds, rainbows; priority 2, added over RBG0 and NBG0) is left out.
+  - Mystic Forest's NBG1 (mist) has priority 6, above the sprites' 5, and is added over the whole
+    picture; the DSi puts it behind the 3D layer. The game also dims its palette as the stage
+    starts: the DSi's VDP2 state is `tools/vdp2_snapshot.py`'s simulation of the uploads, which
+    differs from the game's own after loading (hundreds of CRAM entries, the HUD's cells).
+  - The colour offset (COAR/G/B, which the game moves between -8 and +15) isn't applied, nor is
+    Splash Garden's colour calculation on sprites of priority 4.
+- [ ] Shading: VDP1 Gouraud adds (colour - 16) to a texel; the DS multiplies, and can't brighten.
+      81-90% of the terrain's shading darkens (too dark on bright texels here), but 55% of Frozen
+      Bell's brightens.
+- [ ] Sound: the FM sound effects 31 and 32 take the ARM9 to 100% for about two seconds each (late
+      pictures and skips in the soak test); pre-rendering them is started on `claude/fm-effects`.
+
 ## Phase 3: 3DS port
 
 This needs a working native build of the game logic plus a 3DS backend:
