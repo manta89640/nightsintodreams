@@ -26,6 +26,9 @@ CFLAGS  += '-DPORT_HOT=__attribute__((section(".itcm.port")))'
 ifdef PACE_SOAK
 CFLAGS  += -DPACE_SOAK
 endif
+ifdef CAPTURE_SERIES
+CFLAGS  += -DCAPTURE_SERIES=$(CAPTURE_SERIES)
+endif
 CFLAGS  += -DTERRAIN_PROFILE=terrain_clock
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
            -L$(CALICO)/lib -L$(LIBNDS)/lib

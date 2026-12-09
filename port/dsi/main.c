@@ -404,6 +404,39 @@ static bool self_check(void)
     return divider_check() && sound_check() && music_check() && pace_check();
 }
 
+#ifdef CAPTURE_SERIES
+/* make dsi CAPTURE_SERIES=<landscape>: in place of the boot check, screenshots
+ * of one stage's demo after ticks SERIES_FIRST, + SERIES_STEP, ... (ticks that
+ * draw), named t<tick>, for tools/parity_frames.py to set beside the game's. */
+#define SERIES_FIRST 299
+#define SERIES_STEP 150
+#define SERIES_FRAMES 22
+static bool series_check(void)
+{
+    view_init();
+    if (!landtex_load(CAPTURE_SERIES))
+        return false;
+    landview_enter();
+    unsigned done = 0;
+    for (unsigned k = 0; k < SERIES_FRAMES; k++) {
+        unsigned upto = SERIES_FIRST + 1 + k * SERIES_STEP;     /* ticks run by then */
+        struct landview_stats st;
+        char label[12];
+        landview_advance(upto - done - SETTLE_FRAMES);
+        for (int i = 0; i < SETTLE_FRAMES; i++) {
+            landview_frame(0, 0, &st);
+            plat_frame_end();
+        }
+        done = upto;
+        snprintf(label, sizeof label, "t%04u", upto - 1);
+        plat_capture_screen(label);
+        plat_log("%s %u %u\n", label, st.terrain_quads, st.commands);    /* terrain quads, all commands */
+    }
+    plat_log("%s: %u frames\n", landtex_name(CAPTURE_SERIES), SERIES_FRAMES);
+    return true;
+}
+#endif
+
 int main(void)
 {
     bool ok = plat_init();
@@ -422,8 +455,14 @@ int main(void)
         plat_log("Files: %s\n", plat_data_root());
         ok = load_main_program();
     }
+#ifdef CAPTURE_SERIES
+    (void)self_check;
+    if (ok)
+        ok = series_check();
+#else
     if (ok)
         ok = self_check();
+#endif
     plat_log("\n%s\n", ok ? "Ready." : "Boot check failed.");
     plat_set_result(ok);
 

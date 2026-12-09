@@ -50,7 +50,7 @@ REPORT_MAGIC = b"NIGHTSLG"
 REPORT_STATUS = {0: "running", 1: "ok", 2: "failed"}
 SHOT_W, SHOT_H = 256, 192
 SHOT_BYTES = SHOT_W * SHOT_H * 2
-MAX_SHOTS = 16
+MAX_SHOTS = 24
 TEXT_OFS = 20 + MAX_SHOTS * 16          # struct report in port/dsi/platform_dsi.c
 
 

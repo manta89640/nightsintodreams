@@ -12,6 +12,7 @@ void tileview_frame(uint32_t pad_pressed);
 
 struct landview_stats {
     unsigned commands;          /* VDP1 commands the terrain renderer emitted and we drew */
+    unsigned terrain_quads;     /* of those, the terrain's */
     unsigned missing;           /* of those, drawn untextured: texture not uploaded */
     unsigned ds_polygons;       /* what the DS 3D engine stored after clipping */
     unsigned ds_vertices;

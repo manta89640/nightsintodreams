@@ -30,6 +30,7 @@
 #define MAX_PAIRS 4              /* catching up at most this many pairs a frame */
 
 static uint8_t *vram;            /* image of VDP1 VRAM */
+static uint8_t *grd_loaded;      /* the landscape as loaded */
 static struct terrain_state state;
 static struct terrain_out out;
 static struct terrain_cam cam;
@@ -88,14 +89,29 @@ static bool load_demo(unsigned stage)
     files.demo = load(name, &files.demo_size);
     snprintf(name, sizeof name, "RD%uPH.PRS", stage / 2 + 1);
     files.rd_hdr = load(name, &files.rd_hdr_size);
+    /* The stage code reads the land and, in Soft Museum, dents it where the
+     * child bounces (terrain_rubber_step), so it gets the landscape itself. */
     files.grd = landtex_land()->grd;
+    files.grd_mut = landtex_land()->grd;
     files.grd_size = (uint32_t)landtex_land()->grd_size;
+    /* and a copy as loaded, for when the demo starts again */
+    uint8_t *copy = realloc(grd_loaded, files.grd_size);
+    if (copy) {
+        grd_loaded = copy;
+        memcpy(grd_loaded, files.grd, files.grd_size);
+    }
     return files.nights && files.plmot && files.pcomh && files.pltex && files.prg && files.demo &&
            files.rd_hdr;
 }
 
 static void restart_demo(void)
 {
+    /* The land as loaded and the terrain's state from the start: the stages
+     * whose land moves (Alps, Forest, Soft Museum) change both as they play. */
+    if (grd_loaded && files.grd_mut) {
+        memcpy(files.grd_mut, grd_loaded, files.grd_size);
+        terrain_init(&state, state.stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
+    }
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
     memset(&sky_pos, 0, sizeof sky_pos);
     tick = 0;
@@ -439,6 +455,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     }
     if (st) {
         st->commands = drawn;
+        st->terrain_quads = out.count;
         st->missing = vdp1_gx_missing();
         st->ds_polygons = polys;
         st->ds_vertices = verts;
