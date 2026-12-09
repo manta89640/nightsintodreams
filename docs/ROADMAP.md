@@ -158,16 +158,19 @@ What the pairs show still differs, largest first:
       models in list 1 with the terrain (they share its 758 slots) and sprites in list 0.
 - [ ] Effects and the HUD: sparkle trails, bonus pop-ups, score, timer, Ideya icons, dash gauge
       (VDP1 sprites), and the text screens NBG2 and NBG3 (priority 7).
-- [ ] Backgrounds:
-  - RBG0 is a 4x4 arrangement of planes, not 2x2: Stick Canyon's is three rows of the cloud page
-    and one of the canyon, which the DSi never shows.
-  - Spring Valley's NBG1 (clouds, rainbows; priority 2, added over RBG0 and NBG0) is left out.
-  - Mystic Forest's NBG1 (mist) has priority 6, above the sprites' 5, and is added over the whole
-    picture; the DSi puts it behind the 3D layer. The game also dims its palette as the stage
-    starts: the DSi's VDP2 state is `tools/vdp2_snapshot.py`'s simulation of the uploads, which
-    differs from the game's own after loading (hundreds of CRAM entries, the HUD's cells).
-  - The colour offset (COAR/G/B, which the game moves between -8 and +15) isn't applied, nor is
-    Splash Garden's colour calculation on sprites of priority 4.
+- [x] Backgrounds: the layers, their colours, order and mixing come from the game's own VDP2
+      state after it loads the stage (`tools/vdp2_snapshot.py`, the registers' shadow included).
+      RBG0's 4x4 planes (Stick Canyon's canyon under its clouds), Spring Valley's NBG1 (added
+      over the sky and mountains, which share a DS layer since the game scrolls them as one),
+      Mystic Forest's mist over the 3D picture, and the three palette animations
+      (`sky_palette_update`, exact against the game's colour RAM on 1,099 ticks). Mystic Forest
+      went from 74% of dots differing to 37%, Stick Canyon from 60% to 40%.
+- [ ] The colour offset: the game shifts the whole picture (every screen, one value for red,
+      green and blue) by -8 to +15 of 255, with a flash of up to 127 when the child becomes
+      NiGHTS. Not applied on the DSi.
+- [ ] The Saturn shows a tick's background scroll and colours on each vblank (60 a second) and a
+      new 3D picture on every other; the DSi moves its backgrounds once a picture.
+- [ ] Splash Garden's colour calculation on sprites of priority 4.
 - [ ] Shading: VDP1 Gouraud adds (colour - 16) to a texel; the DS multiplies, and can't brighten.
       81-90% of the terrain's shading darkens (too dark on bright texels here), but 55% of Frozen
       Bell's brightens.

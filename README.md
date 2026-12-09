@@ -53,14 +53,19 @@ NitroFS, so the ROM is built from your own dump: it stays in `build/` and must n
 
 ```sh
 make dsi                                     # build/dsi/nights.nds, game files included
-python3 tools/dsi_run.py --bios-dir <dumps>  # boots it in melonDS (DSi mode): log + build/dsi/shots/
+make dsi-check                               # build/dsi/check/nights.nds: the boot check
+python3 tools/dsi_run.py --bios-dir <dumps>  # boots the check in melonDS (DSi mode): log + build/dsi/shots/
 make dsi-test DSI_BIOS_DIR=<dumps>           # checks the tile screenshot pixel for pixel
 ```
 
-For now the ROM runs a boot check, captures the tile viewer and a view of each stage's
-landscape (`build/dsi/shots/`, with polygon counts in the log), then opens the viewers: Start
-switches between them, Select changes stage. Landscape: D-pad moves and turns, L/R height, A/B
-pitch. Tiles: D-pad pages and changes fog level.
+The ROM boots straight into the stages' attract demos: Select changes stage, A starts the demo
+over, Start switches to the tile viewer and back (D-pad pages and changes fog level).
+
+The boot check is a ROM of its own, so it never stands in for the one you play: it captures the
+tile viewer and two moments of each stage's demo (`build/dsi/shots/`, with polygon counts in the
+log), and times the sound and the pacing. `make dsi PACE_SOAK=1` (`build/dsi/soak/`) paces each
+stage's whole demo instead, and `tools/parity_frames.py` builds a third (`build/dsi/series/`)
+for its comparison with the Saturn.
 
 `tools/dsi_run.py` runs a separate melonDS instance, so it never changes your melonDS settings. It needs your own DS
 and DSi BIOS, firmware and NAND dumps (named as in your melonDS config) and a

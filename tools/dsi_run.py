@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the DSi build headless-ish in melonDS and print what it logged.
 
-    python3 tools/dsi_run.py [build/dsi/nights.nds] [--bios-dir DIR] [--timeout 60] [--keep]
+    python3 tools/dsi_run.py [build/dsi/check/nights.nds] [--bios-dir DIR] [--timeout 60] [--keep]
 
 melonDS still opens a window, but nothing is read from it: the ROM keeps its log, a
 result flag and its labelled screen captures in `dsi_report`
@@ -207,11 +207,16 @@ def stop() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("rom", nargs="?", default=str(ROOT / "build" / "dsi" / "nights.nds"))
+    ap.add_argument("rom", nargs="?", default=str(ROOT / "build" / "dsi" / "check" / "nights.nds"))
     ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for a result")
     ap.add_argument("--keep", action="store_true", help="leave melonDS running afterwards")
     ap.add_argument("--shots", default=str(ROOT / "build" / "dsi" / "shots"),
                     help="folder for the screenshots the ROM captures (<label>.png)")
+    ap.add_argument("--run-on", type=float, default=0, metavar="SECONDS",
+                    help="after the result, let the ROM run this much longer (the ROM that boots into the demos "
+                         "reports at once)")
+    ap.add_argument("--read", action="append", default=[], metavar="NAME",
+                    help="a 32-bit variable of the ROM to print at the result and after --run-on")
     ap.add_argument("--bios-dir", default=os.environ.get("DSI_BIOS_DIR"),
                     help="folder holding the DS/DSi BIOS, firmware and NAND files named in your melonDS config")
     a = ap.parse_args()
@@ -221,6 +226,8 @@ def main() -> int:
     if not rom.exists() or not elf.exists():
         die(f"{rom} or {elf} missing; run `make dsi`")
     addr = symbol(elf, "dsi_report")
+    watched = [(name, symbol(elf, name)) for name in a.read]
+    values = []
     gp = gdb_poke()
 
     stop()                                              # a previous run left behind
@@ -249,6 +256,10 @@ def main() -> int:
                 label = entry[4:].split(b"\0")[0].decode("ascii", "replace") or f"shot{i}"
                 data = b"".join(t.read_bytes(shot_addr + o, 512) for o in range(0, SHOT_BYTES, 512))
                 shots.append((label, data))
+            values.append([t.read32(at) for _, at in watched])
+            if a.run_on:
+                t.run(until=lambda: False, timeout=a.run_on, raise_on_timeout=False)
+                values.append([t.read32(at) for _, at in watched])
     except gp.RSPError as e:
         die(f"GDB: {e} (log: {INSTANCE / 'melonds.log'})")
     finally:
@@ -262,6 +273,8 @@ def main() -> int:
     sys.stdout.write(text.decode("latin-1"))
     if not text.endswith(b"\n"):
         print()
+    for i, (name, _) in enumerate(watched):
+        print(f"[dsi_run] {name}: " + f" -> after {a.run_on:g} s: ".join(str(v[i]) for v in values))
     print(f"[dsi_run] result: {REPORT_STATUS.get(st, st) if finished else 'timeout'}")
     return 0 if st == 1 else 1
 

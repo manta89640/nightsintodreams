@@ -1,8 +1,12 @@
 /*
- * Development entry point until the game loop is ported: a boot check (DSi
- * mode and its 16 MB, the user's game files, timing a load), a screenshot of
- * the tile viewer and of each stage's landscape with its polygon counts, then
- * the viewers. tools/dsi_run.py reads the log and screenshots.
+ * Entry point until the game loop is ported. The ROM boots into the stages'
+ * demos (landview.c): Select changes stage, A starts the demo over, Start
+ * switches to the tile viewer and back.
+ *
+ * Built with BOOT_CHECK (make dsi-check) it first runs the boot check: DSi
+ * mode and its 16 MB, the user's game files, a screenshot of the tile viewer
+ * and of each stage's landscape with its polygon counts, the sound's and the
+ * pacing's timings. tools/dsi_run.py reads the log and screenshots.
  */
 #include <nds.h>
 #include <stdio.h>
@@ -61,6 +65,7 @@ static bool load_main_program(void)
     return true;
 }
 
+#ifdef BOOT_CHECK
 /* How long the music takes to make: a second of the exact player
  * (port/common/snd.c), which the DSi can't afford, then the fast renderer on
  * every stage's song at the DS mixer's rate and at two thirds of it (MUSIC_TIMER
@@ -404,6 +409,8 @@ static bool self_check(void)
     return divider_check() && sound_check() && music_check() && pace_check();
 }
 
+#endif /* BOOT_CHECK */
+
 #ifdef CAPTURE_SERIES
 /* make dsi CAPTURE_SERIES=<landscape>: in place of the boot check, screenshots
  * of one stage's demo after ticks SERIES_FIRST, + SERIES_STEP, ... (ticks that
@@ -441,7 +448,7 @@ int main(void)
 {
     bool ok = plat_init();
 
-    plat_log("NiGHTS into Dreams... port\nDSi boot check\n\n");
+    plat_log("NiGHTS into Dreams... port\n\n");
     if (!isDSiMode()) {
         plat_log("Not running in DSi mode.\nThis build needs a DSi, a 3DS\n"
                  "(TWiLight Menu++), or melonDS\nset to DSi.\n");
@@ -455,15 +462,22 @@ int main(void)
         plat_log("Files: %s\n", plat_data_root());
         ok = load_main_program();
     }
-#ifdef CAPTURE_SERIES
+#if defined CAPTURE_SERIES
     (void)self_check;
     if (ok)
         ok = series_check();
-#else
+#elif defined BOOT_CHECK
     if (ok)
         ok = self_check();
+#else
+    if (ok) {
+        view_init();
+        ok = landtex_load(0);
+        if (ok)
+            landview_enter();
+    }
 #endif
-    plat_log("\n%s\n", ok ? "Ready." : "Boot check failed.");
+    plat_log("\n%s\n", ok ? "Select: next stage\nA: the demo from its start\nStart: tiles" : "Can't start.");
     plat_set_result(ok);
 
     bool land = true;

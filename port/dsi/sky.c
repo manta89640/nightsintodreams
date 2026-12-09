@@ -1,48 +1,71 @@
 /*
- * The stage's VDP2 background layers behind the 3D layer. The Saturn shows
- * them at 352x224; here each is resampled to 256x192 into a direct-colour
- * bitmap background, so the framing matches. A tiled DS background can't
- * hold them: an 8-bpp 512x1024 layer has far more than the 1024 distinct 8x8
- * tiles a DS background can address. The decoded layers stay in main RAM.
+ * The stage's VDP2 background layers with the 3D layer. The Saturn shows
+ * them at 352x224; here each is resampled to 256x192 into a bitmap
+ * background, so the framing matches. A tiled DS background can't hold them:
+ * an 8-bpp 512x1024 layer has far more than the 1024 distinct 8x8 tiles a DS
+ * background can address. The decoded layers stay in main RAM.
+ *
+ * Which layers, in what order and how they mix comes from the game's own
+ * registers as it leaves them after loading the stage (vdp2_layer_info): the
+ * layer of the lowest priority is the back one; the highest, if the game adds
+ * it to the picture (colour calculation in add mode), is the front one,
+ * behind the 3D layer or, with a priority above the sprites', over it (Mystic
+ * Forest's mist). The DS has two bitmap backgrounds beside the 3D layer;
+ * Spring Valley has three such layers, of which the sky (NBG0) and the
+ * mountains (RBG0) scroll as one (PRG1P 0x060B070C gives both the same
+ * scroll), so they share the back one.
+ *
+ * The back layer is direct colour, in bank B (BG3). The front one is 8 bits
+ * a dot in bank D (BG2) with its 256 colours in the DS's background palette:
+ * every layer the game adds has one palette of 256, and the game changes its
+ * colours as it plays (sky_palette_update), which here is 255 words. Adding
+ * is the DS's alpha blending with both weights at 16.
  *
  * Each 256x256 bitmap is a wrapping ring: DS column u always shows layer
  * column u * 352/256 and row v layer row v * 224/192, so a scroll moves the
  * background in hardware and only the newly exposed columns and rows are
  * resampled.
  *
- * The rings change, and the scroll registers are written, by a thread woken
- * at each vblank: in the frame's blanking, together with the 3D layer's
- * buffer swap, so no column is seen at the wrong edge and the layers never
- * run a frame ahead of the 3D picture.
- *
- * Two layers at most: the back one in bank B (BG3), the front one in bank D
- * (BG2), drawn over it either plainly, its colour 0 transparent where the
- * layer's transparency is on, or added to it, which the DS's alpha blending
- * does with both weights at 16 (VDP2 colour calculation in add mode).
+ * The rings change, and the scroll registers and the palette are written, by
+ * a thread woken at each vblank: in the frame's blanking, together with the
+ * 3D layer's buffer swap, so no column is seen at the wrong edge and the
+ * layers never run a frame ahead of the 3D picture.
  */
 #include <nds.h>
 #include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/be.h"
 #include "platform/platform.h"
 #include "common/vdp2.h"
 #include "sky.h"
 
 #define SAT_W 352
 #define SAT_H 224
-#define RING_BYTES (256 * 256 * 2)
 
 struct ring {
     int bg;
     uint16_t *gfx;
-    uint16_t *layer;          /* the decoded layer, RGB555, bit 15 opaque */
+    uint16_t *layer;          /* the decoded layer, RGB555, bit 15 opaque; or */
+    uint8_t *dots;            /* its dots' own numbers, 0 transparent */
     unsigned w, h;
     bool drawn;
     int cur_u, cur_v;         /* DS column and row at the window's top left */
 };
 
 static struct ring back = { .bg = -1 }, front = { .bg = -1 };
+static enum vdp2_layer back_layer, front_layer;
+static bool front_adds, front_over_3d;
+static bool shown;
+
+/* The colour RAM as the game has it (big-endian), from the stage as loaded;
+ * the stage's overlay goes on writing it (sky_palette_update). */
+static uint8_t cram[0x1000], cram_loaded[0x1000];
+static unsigned front_pal;            /* the colour RAM entry of the front layer's colour 0 */
+static uint8_t pal_applied[512];      /* that palette as the DS last got it */
+static uint16_t pal_next[256];
+static volatile bool pal_pending;
 
 /* What sky_draw last asked for: each ring's window, in layer pixels. The
  * vblank thread takes it only once pending is set, after the whole target. */
@@ -51,23 +74,6 @@ static volatile bool pending;
 static volatile uint32_t busy_cycles, full_fills;   /* the vblank thread's time, whole redraws */
 static Thread vblank_thread;
 static alignas(8) uint8_t vblank_stack[1024];
-static bool front_adds;
-static bool shown;
-
-/* Which layers each normal stage shows, back to front, and how (the stage's
- * PRINA/PRIR priorities and CCCTL; Alps' NBG1 rainbows have no room). */
-static const struct {
-    enum vdp2_layer back, front;
-    bool has_front, adds;
-} stage_layers[6] = {
-    { VDP2_NBG0, VDP2_RBG0, true, false },   /* Alps: the mountains and lake over the sky */
-    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Snow */
-    { VDP2_NBG0, VDP2_NBG1, true, true },    /* Forest: the canopy added */
-    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Ocean */
-    { VDP2_NBG0, VDP2_NBG0, false, false },  /* Rubber */
-    { VDP2_RBG0, VDP2_NBG0, true, true },    /* Magnet: the storm added over the clouds */
-};
-static unsigned stage_index;
 
 static void compose_capture(uint16_t *pixels);
 static int vblank_main(void *arg);
@@ -77,14 +83,11 @@ void sky_init(void)
     vramSetBankB(VRAM_B_MAIN_BG_0x06000000);
     vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
     back.bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    front.bg = bgInit(2, BgType_Bmp16, BgSize_B16_256x256, 8, 0);   /* 0x06020000 */
+    front.bg = bgInit(2, BgType_Bmp8, BgSize_B8_256x256, 8, 0);   /* 0x06020000 */
     back.gfx = bgGetGfxPtr(back.bg);
     front.gfx = bgGetGfxPtr(front.bg);
     bgWrapOn(back.bg);
     bgWrapOn(front.bg);
-    bgSetPriority(back.bg, 3);
-    bgSetPriority(front.bg, 2);
-    bgSetPriority(0, 0);      /* the 3D layer in front */
     BG_PALETTE[0] = 0;        /* the back screen: black in every stage */
     plat_set_capture_compose(compose_capture);
     sky_show(false);
@@ -94,39 +97,91 @@ void sky_init(void)
     threadStart(&vblank_thread);
 }
 
-static bool decode(struct ring *r, const struct vdp2 *v, enum vdp2_layer layer)
-{
-    r->layer = vdp2_layer_image(v, layer, &r->w, &r->h);
-    r->drawn = false;
-    if (r->layer && ((r->w & (r->w - 1)) || (r->h & (r->h - 1)))) {
-        free(r->layer);       /* fill() wraps with masks */
-        r->layer = NULL;
-    }
-    return r->layer != NULL;
-}
-
 static void clear(struct ring *r)
 {
     free(r->layer);
+    free(r->dots);
     r->layer = NULL;
+    r->dots = NULL;
     r->drawn = false;
+}
+
+/* The mask wrapping needs: a power of two a side. */
+static bool wraps(const struct ring *r)
+{
+    return !(r->w & (r->w - 1)) && !(r->h & (r->h - 1));
+}
+
+uint8_t *sky_cram(void)
+{
+    return cram;
+}
+
+void sky_cram_reset(void)
+{
+    memcpy(cram, cram_loaded, sizeof cram);
 }
 
 bool sky_load(unsigned vdp2_stage)
 {
     struct vdp2 v;
     pending = false;          /* the vblank thread leaves the rings alone */
-    stage_index = (vdp2_stage >> 1) % 6;
+    pal_pending = false;
     clear(&back);
     clear(&front);
+    front_adds = front_over_3d = false;
     if (!vdp2_load_snapshot(&v, vdp2_stage))
         return false;
-    bool ok = decode(&back, &v, stage_layers[stage_index].back);
-    if (stage_layers[stage_index].has_front)
-        decode(&front, &v, stage_layers[stage_index].front);
-    front_adds = stage_layers[stage_index].adds;
+    memcpy(cram_loaded, v.cram, sizeof cram_loaded);
+    sky_cram_reset();
+
+    /* The layers that are on, from the back: by priority, and of equals
+     * NBG1 behind NBG0 behind RBG0. */
+    static const enum vdp2_layer by_rank[3] = { VDP2_NBG1, VDP2_NBG0, VDP2_RBG0 };
+    enum vdp2_layer order[3];
+    struct vdp2_layer_info info[3];
+    unsigned n = 0;
+    for (unsigned pri = 1; pri <= 7; pri++)
+        for (unsigned k = 0; k < 3; k++) {
+            vdp2_layer_info(&v, by_rank[k], &info[by_rank[k]]);
+            if (info[by_rank[k]].on && info[by_rank[k]].priority == pri)
+                order[n++] = by_rank[k];
+        }
+    if (n == 0) {
+        vdp2_free(&v);
+        return false;
+    }
+
+    back_layer = order[0];
+    back.layer = vdp2_layer_image(&v, back_layer, &back.w, &back.h);
+    unsigned over = 1;
+    if (n == 3 && vdp2_stage == 0 && order[0] == VDP2_NBG0 && order[1] == VDP2_RBG0 && back.layer) {
+        /* Spring Valley: the mountains over the sky, in one layer. */
+        unsigned w, h;
+        uint16_t *top = vdp2_layer_image(&v, VDP2_RBG0, &w, &h);
+        if (top && w == back.w && h == back.h)
+            for (size_t i = 0; i < (size_t)w * h; i++)
+                if (top[i] & 0x8000)
+                    back.layer[i] = top[i];
+        free(top);
+        over = 2;
+    }
+    if (back.layer && !wraps(&back))
+        clear(&back);
+
+    if (over < n) {
+        front_layer = order[n - 1];
+        front.dots = vdp2_layer_dots(&v, front_layer, &front.w, &front.h, &front_pal);
+        if (front.dots && !wraps(&front))
+            clear(&front);
+        if (front.dots) {
+            front_adds = info[front_layer].adds;
+            front_over_3d = info[front_layer].priority > vdp2_sprite_priority(&v);
+            memset(pal_applied, 0xFF, sizeof pal_applied);      /* no colour is 0xFFFF: all are sent */
+        }
+    }
     vdp2_free(&v);
-    return ok;
+    return back.layer != NULL;
 }
 
 void sky_show(bool on)
@@ -138,17 +193,25 @@ void sky_show(bool on)
         bgShow(back.bg);
     else
         bgHide(back.bg);
-    if (on && front.layer)
+    if (on && front.dots)
         bgShow(front.bg);
     else
         bgHide(front.bg);
-    REG_BLDCNT = on && front.layer && front_adds
-                 ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP : BLEND_NONE;
+    /* The 3D layer in front of both, or between them. */
+    bool over = on && front.dots && front_over_3d;
+    bgSetPriority(back.bg, 3);
+    bgSetPriority(front.bg, over ? 0 : 2);
+    bgSetPriority(0, over ? 1 : 0);
+    REG_BLDCNT = on && front.dots && front_adds
+                 ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP | (over ? BLEND_DST_BG0 : 0)
+                 : BLEND_NONE;
     REG_BLDALPHA = 16 | 16 << 8;
 }
 
+static uint8_t ring_dots[256 * 256];      /* the front ring's dots, as in its VRAM */
+
 /* Resample DS columns [u0, u1) of DS rows [v0, v1) into a ring. The layers
- * are 512 or 1024 pixels a side, so wrapping is a mask. */
+ * are 512 to 2048 pixels a side, so wrapping is a mask. */
 static void fill(const struct ring *r, int u0, int u1, int v0, int v1)
 {
     static uint16_t col_of[SCREEN_WIDTH];
@@ -157,16 +220,31 @@ static void fill(const struct ring *r, int u0, int u1, int v0, int v1)
     for (int u = u0; u < u1; u++)
         col_of[u - u0] = (uint16_t)((int)((int64_t)u * SAT_W / SCREEN_WIDTH) & (int)(r->w - 1));
     for (int v = v0; v < v1; v++) {
-        const uint16_t *src = r->layer + (size_t)((int)((int64_t)v * SAT_H / SCREEN_HEIGHT) & (int)(r->h - 1)) * r->w;
-        uint16_t *row = r->gfx + (v & 255) * 256;
-        for (int u = u0; u < u1; u++)    /* 16-bit writes: VRAM takes no byte writes */
-            row[u & 255] = src[col_of[u - u0]];
+        size_t line = (size_t)((int)((int64_t)v * SAT_H / SCREEN_HEIGHT) & (int)(r->h - 1)) * r->w;
+        if (r->dots) {
+            /* 8 bits a dot, two to a word: VRAM takes no byte writes, and
+             * reading it back is slow, so the dots are kept here as well. */
+            const uint8_t *src = r->dots + line;
+            uint8_t *kept = ring_dots + (v & 255) * 256;
+            uint16_t *row = r->gfx + (v & 255) * 128;
+            for (int u = u0; u < u1; u++)
+                kept[u & 255] = src[col_of[u - u0]];
+            for (int u = u0 & ~1; u < u1; u += 2) {
+                unsigned x = (unsigned)u & 255;
+                row[x >> 1] = (uint16_t)(kept[x] | kept[x + 1] << 8);
+            }
+        } else {
+            const uint16_t *src = r->layer + line;
+            uint16_t *row = r->gfx + (v & 255) * 256;
+            for (int u = u0; u < u1; u++)
+                row[u & 255] = src[col_of[u - u0]];
+        }
     }
 }
 
 static void scroll(struct ring *r, int x, int y)
 {
-    if (!r->layer)
+    if (!r->layer && !r->dots)
         return;
     /* x, y: the Saturn window's top left in layer pixels. */
     int u = (int)((int64_t)x * SCREEN_WIDTH / SAT_W), v = (int)((int64_t)y * SCREEN_HEIGHT / SAT_H);
@@ -197,11 +275,17 @@ void sky_draw(const struct sky_scroll *s)
     int32_t pos[3][2] = {
         { s->nbg0_x, s->nbg0_y }, { s->nbg1_x, s->nbg1_y }, { s->rbg0_x, s->rbg0_y },
     };
-    enum vdp2_layer b = stage_layers[stage_index].back, f = stage_layers[stage_index].front;
-    target[0][0] = pos[b][0] >> 16;
-    target[0][1] = pos[b][1] >> 16;
-    target[1][0] = pos[f][0] >> 16;
-    target[1][1] = pos[f][1] >> 16;
+    if (front.dots && !pal_pending && memcmp(pal_applied, cram + front_pal * 2, sizeof pal_applied)) {
+        memcpy(pal_applied, cram + front_pal * 2, sizeof pal_applied);
+        for (unsigned i = 1; i < 256; i++)
+            pal_next[i] = (uint16_t)(be16(pal_applied + i * 2) & 0x7FFF);
+        __sync_synchronize();
+        pal_pending = true;
+    }
+    target[0][0] = pos[back_layer][0] >> 16;
+    target[0][1] = pos[back_layer][1] >> 16;
+    target[1][0] = pos[front_layer][0] >> 16;
+    target[1][1] = pos[front_layer][1] >> 16;
     __sync_synchronize();
     pending = true;
 }
@@ -211,6 +295,11 @@ static int vblank_main(void *arg)
     (void)arg;
     for (;;) {
         threadWaitForVBlank();
+        if (pal_pending) {
+            for (unsigned i = 1; i < 256; i++)      /* 0 is the back screen's */
+                BG_PALETTE[i] = pal_next[i];
+            pal_pending = false;
+        }
         if (!pending)
             continue;
         pending = false;
@@ -229,26 +318,31 @@ void sky_stats(unsigned *us, unsigned *fills)
     *fills = full_fills;
 }
 
+/* A ring's colour at a screen position: 0 where it shows nothing. */
 static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)
 {
-    if (!r->layer)
-        return 0;
-    return r->gfx[((r->cur_v + (int)y) & 255) * 256 + ((r->cur_u + (int)x) & 255)];
+    unsigned u = (unsigned)(r->cur_u + (int)x) & 255, v = (unsigned)(r->cur_v + (int)y) & 255;
+    if (r->dots) {
+        unsigned dot = ring_dots[v * 256 + u];
+        return dot ? (uint16_t)(BG_PALETTE[dot] | 0x8000) : 0;
+    }
+    return r->layer ? r->gfx[v * 256 + u] : 0;
 }
 
-/* The background layers under a 3D-only capture, as the DS's compositor
+/* The background layers with a 3D-only capture, as the DS's compositor
  * draws them (the capture can't include bank D's layer: it writes there). */
 static void compose_capture(uint16_t *pixels)
 {
-    if (!shown || (!back.layer && !front.layer))
+    if (!shown || (!back.layer && !front.dots))
         return;
     for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
         for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
             uint16_t *p = &pixels[y * SCREEN_WIDTH + x];
-            if (*p & 0x8000)
-                continue;             /* the 3D layer drew here */
+            bool solid = *p & 0x8000;             /* the 3D layer drew here */
+            if (solid && !front_over_3d)
+                continue;
             uint16_t b = ring_at(&back, x, y), f = ring_at(&front, x, y);
-            uint16_t out = b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
+            uint16_t out = solid ? *p : b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
             if (f & 0x8000) {
                 if (front_adds) {
                     uint16_t sum = 0;

@@ -37,6 +37,7 @@ static struct terrain_cam cam;
 static struct stage_play play;
 static struct stage_files files;
 static struct sky_scroll sky_pos;
+static struct sky_palette sky_pal;
 static unsigned tick;            /* the demo tick about to run */
 static unsigned paced_ticks, paced_frames;
 static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
@@ -114,6 +115,8 @@ static void restart_demo(void)
     }
     stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
     memset(&sky_pos, 0, sizeof sky_pos);
+    memset(&sky_pal, 0, sizeof sky_pal);
+    sky_cram_reset();
     tick = 0;
     model_ctx = (struct model_render_ctx){
         .focal = 0x100, .far_clip = play.far_clip, .far_clip_obj = play.far_clip,
@@ -189,9 +192,12 @@ static bool step(void)
         model_ctx.tick_count = play.gs.tick_count;
     }
     stage_demo_tick(&play);
-    if (tick > 0)       /* the game's sky starts a tick after the camera */
+    if (tick > 0) {     /* the game's sky starts a tick after the camera */
         sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
                           play.gs.tick_count - 1);   /* as the tick saw it */
+        sky_palette_update(&sky_pal, sky_cram(), state.stage, files.prg, files.prg_size,
+                           play.gs.tick_count - 1, sky_pos.rbg0_y, play.pl_obj->b.x, play.pl_obj->b.z);
+    }
     tick++;
     return draws;
 }

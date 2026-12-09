@@ -29,4 +29,22 @@ struct sky_scroll {
 void sky_scroll_update(struct sky_scroll *s, const struct cam_state *cam, unsigned stage,
                        bool odd, int32_t player_x, uint32_t tick_count);
 
+/* What three overlays' sky objects keep to change the colours of the layer
+ * they add over the picture. Zero to start. */
+struct sky_palette {
+    uint16_t alps_phase;      /* PRG1P's sky object +26 */
+    uint16_t forest_phase;    /* PRG3P 0x060B0694's object +12 */
+    uint8_t forest_level;     /* and +15: how far the mist has come in, 0-127 */
+};
+
+/* Once a tick, with sky_scroll_update: writes the colours the stage's overlay
+ * writes into the colour RAM (cram: its 0x1000 bytes as the game keeps them,
+ * big-endian, from the stage as loaded). Spring Valley: NBG1's 256; Mystic
+ * Forest: the mist's 16; Stick Canyon: NBG0's 256, from RBG0's scroll. prg is
+ * the stage's PRG*P overlay, which has the colours. tick_count as for
+ * sky_scroll_update. */
+void sky_palette_update(struct sky_palette *p, uint8_t *cram, unsigned stage, const uint8_t *prg,
+                        uint32_t prg_size, uint32_t tick_count, int32_t rbg0_y, int32_t player_x,
+                        int32_t player_z);
+
 #endif

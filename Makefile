@@ -170,12 +170,18 @@ $(DSI_NITRO)/.stamp: $(EXTRACT)/manifest.txt $(DSI_NITRO)/port/VDP2_13.BIN
 	rsync -a --exclude EXTRA $(EXTRACT)/files/ $(DSI_NITRO)/
 	touch $@
 
+# build/dsi/nights.nds boots into the game's demos.
 dsi: $(DSI_NITRO)/.stamp
 	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO) NITRO_DIR=$(abspath $(DSI_NITRO))
 
-# Boots the ROM in melonDS and checks its screenshot. Needs melonDS, ../ds-bug-lab and
-# your DS/DSi dumps (DSI_BIOS_DIR=<folder>), so it is not part of `make test`.
-dsi-test: dsi
+# build/dsi/check/nights.nds runs the boot check instead (the landscapes' captures, the
+# sound's and the pacing's timings) and reports it to tools/dsi_run.py.
+dsi-check: $(DSI_NITRO)/.stamp
+	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO) NITRO_DIR=$(abspath $(DSI_NITRO)) BOOT_CHECK=1
+
+# Boots the check ROM in melonDS and checks its screenshot. Needs melonDS, ../ds-bug-lab
+# and your DS/DSi dumps (DSI_BIOS_DIR=<folder>), so it is not part of `make test`.
+dsi-test: dsi-check
 	$(PYTHON) tests/test_dsi_tileview.py
 
 clean:

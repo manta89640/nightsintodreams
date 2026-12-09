@@ -9,7 +9,21 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 include $(DEVKITARM)/ds_rules
 
 ROOT   := $(abspath ../..)
+# The ROM that boots into the game's demos is build/dsi/nights.nds. The builds
+# that check the port instead each have a folder of their own, so they never
+# take its place:
+#   BOOT_CHECK=1       build/dsi/check   the boot check tools/dsi_run.py reads
+#   PACE_SOAK=1        build/dsi/soak    the boot check with each stage's whole demo paced
+#   CAPTURE_SERIES=n   build/dsi/series  screenshots of landscape n's demo (tools/parity_frames.py)
+ifdef CAPTURE_SERIES
+OUT    := $(ROOT)/build/dsi/series
+else ifdef PACE_SOAK
+OUT    := $(ROOT)/build/dsi/soak
+else ifdef BOOT_CHECK
+OUT    := $(ROOT)/build/dsi/check
+else
 OUT    := $(ROOT)/build/dsi
+endif
 TARGET := $(OUT)/nights
 
 SOURCES := $(wildcard $(ROOT)/port/dsi/*.c) $(wildcard $(ROOT)/port/common/*.c)
@@ -24,10 +38,11 @@ CFLAGS  += '-DSND_FAST_CODE=__attribute__((section(".itcm.snd")))' \
 # So do the terrain's, the models' and the 3D translator's per-polygon loops.
 CFLAGS  += '-DPORT_HOT=__attribute__((section(".itcm.port")))'
 ifdef PACE_SOAK
-CFLAGS  += -DPACE_SOAK
-endif
-ifdef CAPTURE_SERIES
-CFLAGS  += -DCAPTURE_SERIES=$(CAPTURE_SERIES)
+CFLAGS  += -DBOOT_CHECK -DPACE_SOAK
+else ifdef CAPTURE_SERIES
+CFLAGS  += -DBOOT_CHECK -DCAPTURE_SERIES=$(CAPTURE_SERIES)
+else ifdef BOOT_CHECK
+CFLAGS  += -DBOOT_CHECK
 endif
 CFLAGS  += -DTERRAIN_PROFILE=terrain_clock
 LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
@@ -35,7 +50,7 @@ LDFLAGS := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) -Wl,-Map,$(TARGET).map \
 LIBS    := -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm
 
 # The game files packed into the ROM (prepared by the top-level `make dsi`).
-NITRO_DIR ?= $(OUT)/nitro
+NITRO_DIR ?= $(ROOT)/build/dsi/nitro
 
 BANNER  := NiGHTS into Dreams... port;DSi build;Built from your own game files
 
@@ -54,6 +69,6 @@ $(OUT)/obj/%.o: $(ROOT)/%.c
 	$(CC) -MMD -MP $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf $(OUT)
+	rm -rf $(ROOT)/build/dsi
 
 -include $(OBJECTS:.o=.d)

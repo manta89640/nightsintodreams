@@ -1,6 +1,7 @@
-/* The stage's VDP2 background layers behind the 3D layer: the sky (NBG0),
- * and over it Alps' mountains (RBG0) or Forest's canopy (NBG1); in Magnet
- * the storm (NBG0) over the clouds (RBG0). */
+/* The stage's VDP2 background layers with the 3D layer, as the game's
+ * registers order and mix them: a back layer, and in three stages a layer the
+ * game adds to the picture, behind the 3D layer or (Mystic Forest's mist)
+ * over it. */
 #ifndef PORT_DSI_SKY_H
 #define PORT_DSI_SKY_H
 
@@ -13,6 +14,13 @@ bool sky_load(unsigned vdp2_stage);   /* false if the stage has no back layer or
 void sky_show(bool on);
 /* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192. */
 void sky_draw(const struct sky_scroll *s);
+
+/* The colour RAM as the game has it (0x1000 bytes, big-endian), from the stage
+ * as loaded: for sky_palette_update to write each tick. sky_draw sends the
+ * added layer's colours on when they have changed. sky_cram_reset: as loaded
+ * again, for a demo starting over. */
+uint8_t *sky_cram(void);
+void sky_cram_reset(void);
 
 /* The vblank thread's time updating the layers (us, since boot) and its whole redraws. */
 void sky_stats(unsigned *us, unsigned *fills);

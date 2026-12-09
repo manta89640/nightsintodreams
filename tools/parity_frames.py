@@ -250,28 +250,31 @@ def main():
     dsi_list = os.path.join(out, "dsi", "commands.txt")
     if not a.reuse_dsi:
         env = dict(os.environ)
-        try:
-            for st in a.stages:
-                land = STAGES[st][2]
-                shots = os.path.join(CACHE, "dsi_s%02d" % st)
-                os.makedirs(shots, exist_ok=True)
-                print("the DSi build: stage", st)
-                os.utime(os.path.join(ROOT, "port", "dsi", "main.c"))
-                subprocess.run(["make", "dsi", "CAPTURE_SERIES=%d" % land], cwd=ROOT, check=True, capture_output=True)
-                cmd = [sys.executable, os.path.join(ROOT, "tools", "dsi_run.py"), "--timeout", "900", "--shots", shots]
-                if a.bios_dir:
-                    cmd += ["--bios-dir", a.bios_dir]
-                r = subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True, text=True, env=env)
-                for line in r.stdout.splitlines():
-                    f = line.split()
-                    if len(f) == 3 and f[0][:1] == "t" and f[0][1:].isdigit():
-                        dsi_counts["s%02d_%s" % (st, f[0])] = (int(f[1]), int(f[2]))
-                for t in TICKS:
-                    os.replace(os.path.join(shots, "t%04d.png" % t), os.path.join(out, "dsi", "s%02d_t%04d.png" % (st, t)))
-        finally:
-            # leave the ordinary ROM behind, not a capture build
-            os.utime(os.path.join(ROOT, "port", "dsi", "main.c"))
-            subprocess.run(["make", "dsi"], cwd=ROOT, check=True, capture_output=True)
+        for st in a.stages:
+            land = STAGES[st][2]
+            shots = os.path.join(CACHE, "dsi_s%02d" % st)
+            os.makedirs(shots, exist_ok=True)
+            print("the DSi build: stage", st)
+            # its own folder (build/dsi/series), so the ROM that boots into the demos stays as it is;
+            # main.c is what the landscape is compiled into
+            series = os.path.join(ROOT, "build", "dsi", "series")
+            main_o = os.path.join(series, "obj", "port", "dsi", "main.o")
+            if os.path.exists(main_o):
+                os.remove(main_o)
+            subprocess.run(["make", "dsi", "CAPTURE_SERIES=%d" % land], cwd=ROOT, check=True, capture_output=True)
+            cmd = [sys.executable, os.path.join(ROOT, "tools", "dsi_run.py"), os.path.join(series, "nights.nds"),
+                   "--timeout", "900", "--shots", shots]
+            if a.bios_dir:
+                cmd += ["--bios-dir", a.bios_dir]
+            r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
+            if r.returncode:
+                sys.exit("the DSi run failed:\n" + r.stdout[-2000:] + r.stderr[-2000:])
+            for line in r.stdout.splitlines():
+                f = line.split()
+                if len(f) == 3 and f[0][:1] == "t" and f[0][1:].isdigit():
+                    dsi_counts["s%02d_%s" % (st, f[0])] = (int(f[1]), int(f[2]))
+            for t in TICKS:
+                os.replace(os.path.join(shots, "t%04d.png" % t), os.path.join(out, "dsi", "s%02d_t%04d.png" % (st, t)))
 
         with open(dsi_list, "w") as f:
             f.write("".join("%s %d %d\n" % (k, v[0], v[1]) for k, v in sorted(dsi_counts.items())))
