@@ -109,6 +109,8 @@ struct player_state {
     int32_t walk_phase;    /* +52: child: running cycle, 0..0xFFFF */
     int32_t r12_56;        /* +56: 0xFFE00000 */
     uint32_t trick;        /* +60 */
+    uint8_t meshed;        /* the child's models have the mesh bit turned over (func_060294D4) */
+    uint8_t step_frame;    /* D_06025C44: where in the walk a foot was last heard */
     struct anim_state anim; /* +9..+11, +22..+26, +30; pose = obj+16 */
     uint8_t pad_type;      /* D_060226AA: the pad as last read */
     uint8_t analog[4];
@@ -157,6 +159,7 @@ struct player_world {
     int32_t *push_vx;            /* GBR_PUSH_VX (0x240): one-tick impulse */
     int32_t *push_vy;            /* GBR_PUSH_VY (0x244): one-tick impulse */
     struct touch_list *touch;    /* D_060FB7F8 */
+    uint8_t *struck;             /* set when the ground has hurt the child, for a spark there */
     uint8_t *sparkle;            /* set to the ticks NiGHTS is to leave sparks for (func_06041A70) */
 };
 
@@ -226,6 +229,15 @@ int player_hurt(struct player_state *ps, struct obj_node *obj, const struct play
 /* lbl_0602552A: a tick of being knocked back. Returns 1 on the last, when
  * the handler goes back to func_060225E0. */
 int player_hurt_step(struct player_state *ps, struct obj_node *obj, const struct player_world *w);
+
+/* .L060257AC in func_060255C8: the time is up, and NiGHTS becomes the child again and falls. */
+void player_fall_start(struct player_state *ps, struct obj_node *obj, const struct player_world *w);
+
+/* func_060258A0: a tick of the fall. Returns 1 when the child lands, to walk on. */
+int player_fall_step(struct player_state *ps, struct obj_node *obj, const struct player_world *w);
+
+/* 0x060354F8: the child is thrown onto its back, the way yaw says. */
+void player_throw_down(struct player_state *ps, struct obj_node *obj, int16_t yaw);
 
 /* The player's object handler (func_060225E0). */
 void player_update(struct player_state *ps, struct obj_node *obj,

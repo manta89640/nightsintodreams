@@ -206,9 +206,9 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
         centred(p, 168, TEXT, "L R tricks   Loop to attack");
         centred(p, 180, TEXT, "Start resume  Select dream");
         return;
-    case LIVE_TIMEOUT:
+    case LIVE_NIGHT_OVER:
     case LIVE_CLEAR:
-        centred(p, 147, LABEL, l->status == LIVE_CLEAR ? "STAGE CLEAR!" : "TIME UP!");
+        centred(p, 147, LABEL, l->status == LIVE_CLEAR ? "STAGE CLEAR!" : "NIGHT OVER");
         snprintf(line, sizeof line, "%u rings   %u enemies", l->rings, l->enemies);
         centred(p, 161, TEXT, line);
         centred(p, 180, TEXT, "Start retry   Select dream");

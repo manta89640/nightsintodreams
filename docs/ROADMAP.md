@@ -199,8 +199,11 @@ What the pairs show still differs, largest first:
       (`tests/test_shared_port.py`).
 - [ ] What gets louder nearby (`snd_play_positional`, `func_0600E968`): wind currents, waterfalls and
       Frozen Bell's humming models are silent. The effects player has no volume for each number yet.
-- [ ] The child being hurt, which spills up to 50 chips (`func_06041384`), and what Mystic Forest's and
-      Splash Garden's switches change (`PRG3P 0x060BDAAC`, `PRG4P 0x060BD574`).
+- [x] The real start (opening, the child's walk into the palace), the time running out, the 50 spilled
+      chips, the alarm clock and the lost night: exact in Spring Valley in two played scenes, 3,700
+      ticks (`tests/test_walk_port.py`).
+- [ ] Use the real start on the DSi (`stage_start_live`), and what Mystic Forest's and Splash Garden's
+      switches change (`PRG3P 0x060BDAAC`, `PRG4P 0x060BD574`): see `docs/progress/child.md`.
 - [ ] Finish the remaining scenery handlers, object lighting, enemy behaviours and
       animations, and the remaining stage-specific effects. Compare live scoring, the HUD and
       particle timing against the Saturn and restore the NBG2 and NBG3 text layers.

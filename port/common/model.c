@@ -403,7 +403,7 @@ PORT_HOT static void draw_model(struct model_render_ctx *ctx,
             uint32_t tex_h = (uint32_t)tex_size & 0xFFu;
             uint32_t tex_w = (uint32_t)tex_size >> 5;
             cmd.ctrl = (uint16_t)(0x1000u | ctrl);
-            cmd.pmod = be16(attr + 4);
+            cmd.pmod = be16(attr + 4) ^ obj->pmod_flip;
             cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
 
             cmd.xb = (int16_t)math_mul_hi(inv_z, (int32_t)(tex_w << 16));
@@ -445,7 +445,7 @@ PORT_HOT static void draw_model(struct model_render_ctx *ctx,
                 const struct tex_entry *tex = find_tex(ctx, dyn_id);
                 cmd.srca = tex ? tex->srca : 0;
                 cmd.size = tex ? tex->size : 0;
-                cmd.pmod = be16(attr + 4);
+                cmd.pmod = be16(attr + 4) ^ obj->pmod_flip;
                 cmd.colr = poly_set_cmdcolr(ctx, cmd.pmod, tex ? tex->colr : 0, z);
             }
         } else {

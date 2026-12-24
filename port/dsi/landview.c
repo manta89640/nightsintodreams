@@ -125,7 +125,7 @@ static bool restart_stage(bool live)
     }
     terrain_init(&state, state.stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
     if (live) {
-        if (!stage_start_live(&play, &files, state.stage))
+        if (!stage_start_in_flight(&play, &files, state.stage))
             return false;
         flight_view_init(&play, &state);
     } else {
@@ -220,7 +220,7 @@ void landview_music(void)
 /* One tick of the stage; whether it was a tick that draws. */
 static bool step(void)
 {
-    if (play.live.status > LIVE_FLYING) return false;
+    if (play.live.status > LIVE_PLAYING) return false;
     if (!play.live.status && tick == DEMO_TICKS)
         restart_stage(false);
     bool draws = play.gs.draw_pass != 0;
@@ -421,7 +421,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     if (picture_held && frame_vblanks() != frame_vb)
         send_picture();
     if (play.live.status) {
-        if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
+        if (play.live.status == LIVE_NIGHT_OVER || play.live.status == LIVE_CLEAR) {
             if (!(pressed & PAD_START)) return;
             if (!restart_stage(true)) {
                 plat_log("Cannot restart stage.\n");
@@ -429,8 +429,8 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
             }
             landview_pace_reset();
         } else if (pressed & PAD_START) {
-            bool pause = play.live.status == LIVE_FLYING;
-            play.live.status = pause ? LIVE_PAUSED : LIVE_FLYING;
+            bool pause = play.live.status == LIVE_PLAYING;
+            play.live.status = pause ? LIVE_PAUSED : LIVE_PLAYING;
             play.live.pending = 0;
             hud_draw(&play);
             landview_pace_reset();

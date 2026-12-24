@@ -53,6 +53,9 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
                  struct mtx_stack *ms, const struct obj_node *obj,
                  const struct player_state *ps);
 
+/* The textures one model uses. */
+void model_textures(const struct gmem *mem, uint32_t model,
+                    void (*use)(void *user, unsigned id), void *user);
 /* The model textures (1-based) the parts of a form name: 0 NiGHTS, 1 and 2 the children. */
 void player_form_textures(const struct gmem *mem, unsigned form,
                           void (*use)(void *user, unsigned id), void *user);

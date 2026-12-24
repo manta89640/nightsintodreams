@@ -56,6 +56,9 @@ SITES = {
     0x06042AD0, 0x06042D0E,                            # chips and stars a paraloop pulled in
     0x060416F8, 0x06041748,                            # chips a tree dropped (items.c)
     0x06043C2A, 0x06043C50, 0x060BDD9A,                # switches (objects.c)
+    0x0602C55E, 0x0602581E, 0x06041396, 0x06035508,    # the time up: the fall, the chips, the clock's light
+    0x06025A9A, 0x06025AC0, 0x06025AE8, 0x06025B18, 0x06025B48,    # the child's steps
+    0x06025B78, 0x06025BA8, 0x06025BD8,
 }
 
 def check(exe, stage):

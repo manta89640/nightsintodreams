@@ -166,6 +166,7 @@ struct stage_play {
     int16_t opening_done;    /* D_060329D4: 1 once opening cutscene ends */
     int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS, 1 capture broken */
     uint8_t stars_held;      /* play_state[6]: yellow stars collected */
+    uint8_t struck;          /* the ground has hurt the child this tick */
     uint8_t sparkle;         /* the player's wish for a spawn_burst: its ticks */
     uint8_t box_shapes[28];
     uint8_t gate_digits[64]; /* D_06044730: a number gate's count, as a sprite */
@@ -222,6 +223,12 @@ struct stage_play {
         int16_t timer;       /* 0x060BC4BA */
     } mag;
     uint8_t grab_busy;       /* D_060FF12C: a Magnet grabber holds NiGHTS */
+    struct {                 /* the end of the night (night.c) */
+        struct obj_node *clock;
+        uint8_t chips_seen;  /* D_06034EC4: the chips held, as the clock last saw */
+        uint8_t ending;      /* ticks until it is over, once it is lost */
+        uint8_t over;
+    } night;
 };
 
 /* Loads stage (0, 2, ..., 10) for its demo. While the game loads, the

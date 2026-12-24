@@ -867,19 +867,119 @@ static int16_t child_slope(const struct obj_node *obj, const struct player_world
     return math_atan2(32 << 16, f2 - f1);
 }
 
-/* func_060259F4: the class of the ground underfoot. Only the footstep
- * sounds use it otherwise. */
-static void child_surface(struct player_state *ps, const struct obj_node *obj,
-                          const struct player_world *w, uint8_t stage)
+/* .L06025D52: onto its back, and the pad does nothing until it is up again. */
+static void child_thrown(struct player_state *ps, struct obj_node *obj, int32_t thrust, int32_t vy)
 {
-    uint32_t s = ground_surface(w->ground, obj->b.x, obj->b.z, obj->b.y);
-    if (stage == 12 || stage == 14 || (stage & 1)) {
-        return;
-    }
-    const uint8_t *ptrs = nights_at(w, 0x060259D4u + (uint32_t)(stage & 14) * 2u, 4);
+    ps->anim.motion_req = 0xAE;
+    ps->anim.motion_cur = 0;
+    ps->motion_wait = 0x9E;
+    ps->flags = PLAYER_INPUT_LOCK;
+    ps->held = ps->trig = 0;
+    ps->action = -127;
+    ps->face[0] = 2;
+    ps->thrust = thrust;
+    obj->b.vy = vy;
+}
+
+/* What the ground does (func_06025A4C's table). */
+enum surface { SURFACE_PLAIN, SURFACE_HURTS, SURFACE_DEEP, SURFACE_FIRST_STEPS, SURFACES = 9 };
+
+/* 0xFF for a stage without them, -> 0x060259D4. */
+static uint8_t surface_class(const struct player_world *w, int32_t x, int32_t z, int32_t y)
+{
+    uint32_t s = ground_surface(w->ground, x, z, y);
+    const uint8_t *ptrs = nights_at(w, 0x060259D4u + (uint32_t)(w->gs->stage & 14) * 2u, 4);
     const uint8_t *cls = ptrs ? prg_at(w, be32(ptrs) + (s & 0xFFu), 1) : NULL;
-    if (cls && ps->action == 0) {
-        ps->surface = cls[0];
+    return cls ? *cls : 0xFF;
+}
+
+/* func_06025BF0: does a foot come down? Twice in 60 frames of the walk. */
+static int child_steps(struct player_state *ps)
+{
+    if (ps->action != 0) {
+        ps->step_frame = 1;
+        return 0;
+    }
+    if (ps->thrust == 0)
+        return 0;
+    int16_t f = ps->anim.frame;
+    uint8_t quarter = f >= 45 ? 45 : f >= 30 ? 30 : f >= 15 ? 15 : 0;
+    if (quarter == ps->step_frame)
+        return 0;
+    ps->step_frame = quarter;
+    return quarter == 0 || quarter == 30;
+}
+
+/* 0x06025C4E: the ground hurts the child, and throws it back where it came from; if it was
+ * falling (func_060258A0) it only bounces. */
+static void child_scalded(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    struct obj_body *b = &obj->b;
+    b->x -= b->vx;
+    b->z -= b->vz;
+    int along_x = surface_class(w, b->x + b->vx, b->z, b->y) == SURFACE_HURTS;
+    int along_z = surface_class(w, b->x, b->z + b->vz, b->y) == SURFACE_HURTS;
+    int32_t away = along_x && b->vx < 0 ? -0x8000 : 0;
+    if (along_z) {
+        away += b->vz >= 0 ? -0x4000 : 0x4000;
+        if (along_x)
+            away = (int32_t)((uint32_t)away >> 1);
+    }
+    b->rot_y = (int16_t)away;
+    if (ps->action & 2) {
+        ps->action = -125;
+        ps->anim.motion_req = ps->anim.motion_req == 0x8F ? 0x8F : 0x8E;
+        b->rot_z = (int16_t)(b->rot_z + 0x8000);
+    } else {
+        int32_t back = ps->thrust >= 0 ? -2 : 2, up = -5;
+        if (ps->motion_wait >= 0) {
+            back = ps->action ? -1 : -4;
+            up = ps->action ? -6 : -11;
+        }
+        child_thrown(ps, obj, back * 65536, up * 65536);
+    }
+    if (w->struck)
+        *w->struck = 1;
+    sfx_play(3, 1, 12);         /* 0x06025DA2 */
+}
+
+/* func_060259F4: the ground underfoot, and what it does. */
+static void child_surface(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    /* The step's song; sand's, snow's and shallows' differ by the dream. */
+    static const uint8_t songs[SURFACES - SURFACE_FIRST_STEPS] = { 0, 11, 20, 13, 17, 6 };
+    uint8_t stage = w->gs->stage;
+    if (stage == 12 || stage == 14 || (stage & 1))
+        return;
+    uint8_t cls = surface_class(w, obj->b.x, obj->b.z, obj->b.y);
+    if (cls >= SURFACES)
+        return;
+    if (ps->action == 0)
+        ps->surface = cls;
+    switch (cls) {
+    case SURFACE_PLAIN:         /* 0x06025DE8 */
+        ps->surface = 0;
+        if (ps->head_height != 34) {
+            ps->head_height = 34;
+            if (ps->anim.motion_req == 0x8C)
+                ps->anim.motion_req = 0xBB;
+        }
+        break;
+    case SURFACE_HURTS:
+        child_scalded(ps, obj, w);
+        break;
+    case SURFACE_DEEP:          /* 0x06025C46 */
+        ps->head_height = 0;
+        break;
+    default:
+        if (child_steps(ps)) {
+            unsigned song = songs[cls - SURFACE_FIRST_STEPS];
+            if (cls == SURFACE_FIRST_STEPS)
+                song = stage == 0 ? 13 : stage == 2 ? 19 : stage == 6 ? 14 : 0;
+            if (song)
+                sfx_play(cls == 7 ? 3 : 1, 3, song);    /* 0x06025A9A .. 0x06025BDA */
+        }
+        break;
     }
 }
 
@@ -1003,7 +1103,7 @@ static void child_move(struct player_state *ps, struct obj_node *obj, const stru
         obj->b.y += obj->b.vy;
         obj->b.vy += 0x3800;    /* gravity */
     }
-    child_surface(ps, obj, w, stage);
+    child_surface(ps, obj, w);
     child_ground(ps, obj, w);
 }
 
@@ -1795,6 +1895,20 @@ static void trick_hurt(struct player_state *ps, struct obj_node *obj)
     }
 }
 
+/* func_06024E04 (D_06024C60[5]): the child, thrown down, is a mesh for three seconds. The
+ * trick's other bytes: +60 the ticks, +62 which child. */
+static void trick_thrown(struct player_state *ps, const struct obj_node *obj)
+{
+    unsigned ticks = (ps->trick >> 16) + 1;
+    if (ticks == 1)
+        ps->trick = (ps->trick & 0xFFu) | (uint32_t)obj->b.work0[6] << 8;
+    ps->trick = (ps->trick & 0xFFFFu) | ticks << 16;
+    if (ticks >= 0xB4)
+        ps->trick = 0;
+    if (ticks == 1 || ticks >= 0xB4)
+        ps->meshed = !ps->meshed;
+}
+
 void player_common(struct player_state *ps, struct obj_node *obj,
                           const struct player_world *w)
 {
@@ -1808,6 +1922,10 @@ void player_common(struct player_state *ps, struct obj_node *obj,
     face_step(ps, obj, w);
     if ((ps->trick & 15u) == 4u) {
         trick_hurt(ps, obj);
+        return;
+    }
+    if ((ps->trick & 15u) == 5u) {
+        trick_thrown(ps, obj);
         return;
     }
     if (ps->trick & 15u) {
@@ -2368,16 +2486,29 @@ void player_enter_flight(struct player_state *ps, struct obj_node *obj,
     face_step(ps, obj, w);
 }
 
+/* func_06024354 */
+static void dash_cut(struct player_state *ps, const struct obj_node *obj, const struct player_world *w)
+{
+    if (ps->dash == 0)
+        return;
+    ps->dash = 0;
+    ps->dash_timer = 0;
+    dash_textures_restore(obj, w);
+    sfx_stop((body_word6(obj) & 0x70u) == 0x30u ? 3 : 1);  /* 0x06024374, 0x06024394 */
+}
+
+/* func_06024F04 */
+static void let_go(struct player_state *ps)
+{
+    if (ps->mode == PLAYER_MODE_HOLD)
+        ps->held_obj->b.draw_flags &= (uint8_t)~2u;
+    ps->mode = PLAYER_MODE_FLIGHT;
+}
+
 int player_hurt(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
 {
     /* func_0602543A */
-    if (ps->dash != 0) {
-        /* func_06024354 */
-        ps->dash = 0;
-        ps->dash_timer = 0;
-        dash_textures_restore(obj, w);
-        sfx_stop((body_word6(obj) & 0x70u) == 0x30u ? 3 : 1);  /* 0x06024374, 0x06024394 */
-    }
+    dash_cut(ps, obj, w);
     uint16_t form = body_word6(obj) & 0x70u;
     int16_t m = (obj->b.vx >= 0) ? 2 : 3;
     if (form == 0x30u) {
@@ -2461,6 +2592,105 @@ int player_hurt_step(struct player_state *ps, struct obj_node *obj, const struct
         w->touch->count = 0;   /* func_06016818 */
     }
     return done;
+}
+
+void player_fall_start(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    struct obj_body *b = &obj->b;
+    dash_cut(ps, obj, w);
+    face_step(ps, obj, w);
+    b->work64 = (int32_t)(((uint32_t)b->work64 & 0x00FFFFFFu) | (0xB4u << 24));
+    b->rot_x = (int16_t)(b->rot_x & ~0x7FFF);
+    int upright = b->rot_x < 0 ? -b->rot_z : b->rot_z;
+    ps->anim.motion_req = upright > 0 ? 0x8F : 0x8E;
+    ps->motion_wait = 0x9E;
+    uint16_t form = body_word6(obj) & 0x70u;
+    if (form == 0x30u)
+        sfx_play(5, 2, 10);     /* 0x0602581E */
+    else if (form != 0x10u)
+        sfx_play(1, 1, 40);     /* 0x0602581E */
+    let_go(ps);
+    ps->flags = PLAYER_INPUT_LOCK;
+    ps->held = ps->trig = 0;
+    ps->anim.morph_id = -128;
+    ps->steer_lock = 0;
+    ps->trick = 0;
+    ps->thrust = ps->inertia = ps->grav_y = 0;
+    ps->flight_flags = 0;
+    ps->action = 3;
+    b->gfx = 0x00010000u;
+    b->course = 0;
+    store_be32(b->work0, (uint32_t)b->vx);    /* how fast it goes on, less every tick */
+    b->vx = b->vz = 0;
+    b->draw_flags &= (uint8_t)~8u;
+    uint8_t child = player_stage_child(w->gs->stage);
+    b->work0[6] = child;
+    b->work0[7] = (uint8_t)(child << 4);
+    face_step(ps, obj, w);
+    ps->face[0] = 3;
+}
+
+/* func_06025E14: between the floor and the ceiling. */
+static void fall_ground(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    struct obj_body *b = &obj->b;
+    if (b->draw_flags & 8u) {       /* on something solid */
+        if (ps->action != 0)
+            ps->action = 0, b->vx = b->vy = 0;
+        return;
+    }
+    int32_t ceil, floor;
+    ground_height(w->ground, b->x, b->z, b->y, &ceil, &floor);
+    int32_t head = b->y - (32 << 16);
+    if (ceil > head) {
+        b->y += ceil - head;
+        b->vy = 0;
+    }
+    int32_t below = floor - (b->y + ((int32_t)ps->head_height << 16));
+    if (below < 0 && b->vy >= 0) {
+        ps->action = 0;
+        b->vx = b->vy = 0;
+        b->y += below;
+    }
+}
+
+int player_fall_step(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    struct obj_body *b = &obj->b;
+    int32_t s, c, speed = (int32_t)be32(b->work0);
+    math_sincos_fx((int16_t)(b->rot_y + 0x4000), &s, &c);
+    b->vx = math_fxmul(s, speed);
+    b->vz = math_fxmul(c, speed);
+    b->x += b->vx;
+    b->z += b->vz;
+    b->y += b->vy;
+    b->vy += 0x1800;
+    store_be32(b->work0, (uint32_t)(speed - (speed >> 6)));
+    flight_bank(ps, obj);
+    child_surface(ps, obj, w);
+    fall_ground(ps, obj, w);
+    int landed = ps->action == 0;
+    if (landed) {
+        int upright = b->rot_x < 0 ? -b->rot_z : b->rot_z;
+        ps->anim.motion_req = upright >= 0 ? 0xAC : (body_word6(obj) & 0x70u) == 0x20u ? 0xC2 : 0xAB;
+        ps->anim.pose.angles[2] = (int16_t)(-upright - 0x8000);
+        b->rot_y = (int16_t)(b->rot_y - b->rot_x);
+        set_body_word4(obj, (uint16_t)b->rot_y);
+        ps->mode = PLAYER_MODE_CHILD;
+        b->rot_x = b->rot_z = 0;
+        ps->yaw_bank = ps->roll_bank = ps->heading = 0;
+        store_be32(b->work0, 0);
+        b->vx = b->vz = 0;
+    }
+    player_common(ps, obj, w);
+    return landed;
+}
+
+void player_throw_down(struct player_state *ps, struct obj_node *obj, int16_t yaw)
+{
+    child_thrown(ps, obj, -6 * 65536, -4 * 65536);
+    ps->trick = 5;
+    obj->b.rot_y = yaw;
 }
 
 void player_update(struct player_state *ps, struct obj_node *obj,

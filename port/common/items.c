@@ -331,6 +331,35 @@ void item_spill(struct stage_play *sp, const struct obj_body *from)
     n->b.vz = math_fxmul(s, 0x8000);
 }
 
+void item_spill_all(struct stage_play *sp)
+{
+    enum { MOST = 50, WAYS = 0x06041450, WAY_SIZE = 12 };   /* rows of turn, speed and rise */
+    const struct obj_body *pl = &sp->pl_obj->b;
+    int n = sp->chips_held < MOST ? sp->chips_held : MOST;
+    int16_t yaw = 0;
+    uint32_t at = WAYS;
+    sfx_play(4, 1, 35);         /* 0x06041396 */
+    sp->score.points = 0;
+    sp->chips_held = 0;
+    for (; n > 0; n--, at += WAY_SIZE) {
+        const uint8_t *way = stage_mem(sp, at, WAY_SIZE);
+        if (way && (int32_t)be32(way) < 0)
+            way = stage_mem(sp, at = WAYS, WAY_SIZE);
+        struct obj_node *chip = way ? stage_spawn(sp, OBJ_LIST_EFFECT, spilled_init_handler, 0x060414B4u) : NULL;
+        if (!chip)
+            return;
+        int32_t s, c, speed = (int32_t)be32(way + 4), rise = (int32_t)be32(way + 8);
+        yaw = (int16_t)(yaw + (int32_t)be32(way));
+        math_sincos_fx(yaw, &s, &c);
+        chip->b.x = pl->x;
+        chip->b.y = pl->y;
+        chip->b.z = pl->z;
+        chip->b.vx = math_fxmul(c, speed);
+        chip->b.vz = math_fxmul(s, speed);
+        chip->b.vy = rise + (rise >> 2);
+    }
+}
+
 /* 0x06042850 and 0x06042B50 */
 static void item_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {

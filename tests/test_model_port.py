@@ -261,7 +261,7 @@ static int run_model_mode(FILE *fin, FILE *fout, const uint8_t *bin, uint32_t ba
         ctx.dyn_tex_slots = dyn_tex;
         ctx.dyn_tex_count = 64;
 
-        struct model_obj_params obj;
+        struct model_obj_params obj = {0};
         obj.radius_scale = (int16_t)p[19];
         obj.sprite_scale = (int16_t)p[20];
         obj.gouraud_base = (uint16_t)p[21];

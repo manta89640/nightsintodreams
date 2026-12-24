@@ -11,8 +11,17 @@ struct obj_node;
 struct obj_body;
 struct stage_files;
 
-enum live_status { LIVE_OFF, LIVE_FLYING, LIVE_PAUSED, LIVE_TIMEOUT, LIVE_CLEAR };
+enum live_status { LIVE_OFF, LIVE_PLAYING, LIVE_PAUSED, LIVE_NIGHT_OVER, LIVE_CLEAR };
 enum live_event { LIVE_ENEMY, LIVE_BREAK, LIVE_HIT, LIVE_BOOST, LIVE_LOOP };
+
+/* How a dream ended, for the screen after it. */
+struct dream_result {
+    enum { DREAM_GOING, DREAM_NIGHT_OVER, DREAM_CLEAR } end;
+    uint8_t stage, mares_done;
+    uint32_t mare_points[4];     /* of the mares done */
+    uint32_t total;              /* and those of the mare that was being played */
+};
+void dream_result(const struct stage_play *sp, struct dream_result *out);
 
 struct live_burst {
     int32_t x, y, z;
@@ -55,8 +64,9 @@ enum museum_state {
     CANNON_WAIT = 0x060BE27C, CANNON_FIRE = 0x060BE2C2, CANNON_TRACK = 0x060BE350,
 };
 
-/* Start at this stage's Ideya Palace, already in flight. */
+/* Start a dream at its opening, or at its Ideya Palace, already in flight. 0 if there is no such dream. */
 int stage_start_live(struct stage_play *sp, const struct stage_files *files, uint8_t stage);
+int stage_start_in_flight(struct stage_play *sp, const struct stage_files *files, uint8_t stage);
 void live_input(struct stage_play *sp, uint32_t held, uint32_t pressed);
 void live_tick(struct stage_play *sp);
 void materials_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
