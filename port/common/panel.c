@@ -72,11 +72,12 @@ static struct panel_palette *new_palette(struct panel *p, uint32_t key)
     return pal;
 }
 
-static const struct panel_palette *find_palette(const struct panel *p, uint32_t key)
+/* NULL if it has none yet. */
+static const uint8_t *find_palette(const struct panel *p, uint32_t key)
 {
     for (unsigned i = 0; i < p->n_palettes; i++)
         if (p->palettes[i].key == key)
-            return &p->palettes[i];
+            return p->palettes[i].dot;
     return NULL;
 }
 
@@ -198,9 +199,9 @@ void panel_twinkle(uint16_t colours[PANEL_TWINKLES], unsigned tick)
 
 static const uint8_t *sprite_colours(struct panel *p, const struct stage_play *sp, uint32_t key)
 {
-    const struct panel_palette *known = find_palette(p, key);
+    const uint8_t *known = find_palette(p, key);
     if (known)
-        return known->dot;
+        return known;
     struct panel_palette *pal = new_palette(p, key);
     const uint8_t *src = sp->tex.vram + (key & 0xFFFF) * 8;
     for (unsigned i = 1; i < 16; i++) {
@@ -211,8 +212,10 @@ static const uint8_t *sprite_colours(struct panel *p, const struct stage_play *s
 }
 
 /* The first `show` dots across of a picture of 4-bit dots, w wide. */
-static void picture(struct panel *p, const uint8_t *src, const uint8_t colours[16], int x, int y, int w, int h, int show)
+static void picture(struct panel *p, const uint8_t *src, const uint8_t *colours, int x, int y, int w, int h, int show)
 {
+    if (!colours)
+        return;
     for (int v = 0; v < h; v++)
         for (int u = 0; u < w && u < show; u++) {
             unsigned dot = src[v * w / 2 + u / 2] >> (u & 1 ? 0 : 4) & 15;
@@ -253,7 +256,7 @@ static void text(struct panel *p, int x, int y, const char *s)
         int white = *s < 'a' || *s > 'z';
         unsigned letter = panel_letter(white ? *s : (char)(*s - 'a' + 'A'));
         if (letter)
-            picture(p, p->art->letters[letter], find_palette(p, white ? WHITE_LETTERS : GOLD_LETTERS)->dot, x, y,
+            picture(p, p->art->letters[letter], find_palette(p, white ? WHITE_LETTERS : GOLD_LETTERS), x, y,
                     PANEL_LETTER_W, PANEL_LETTER_H, PANEL_LETTER_W);
     }
 }
@@ -337,9 +340,9 @@ static void draw_title(struct panel *p, const struct stage_play *sp)
     if (dream < PANEL_DREAMS) {
         const struct panel_name *n = &p->art->name[dream];
         const struct panel_line *l = &p->art->line[dream];
-        picture(p, n->dots, find_palette(p, NAME_COLOURS)->dot, 4 + (PANEL_NAME_W - n->w) / 2, 2 + (32 - n->h) / 2 + 3,
+        picture(p, n->dots, find_palette(p, NAME_COLOURS), 4 + (PANEL_NAME_W - n->w) / 2, 2 + (32 - n->h) / 2 + 3,
                 n->w, n->h, n->w);
-        picture(p, l->dots, find_palette(p, LINE_COLOURS)->dot, 4 + (PANEL_NAME_W - l->w) / 2, 40, l->w, l->h, l->w);
+        picture(p, l->dots, find_palette(p, LINE_COLOURS), 4 + (PANEL_NAME_W - l->w) / 2, 40, l->w, l->h, l->w);
     }
     text(p, 203, 6, "mare");             /* in the moon's arms */
     text(p, 215, 17, mare);
