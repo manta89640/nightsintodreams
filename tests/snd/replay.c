@@ -95,7 +95,7 @@ int main(int argc, char **argv)
             v->eg_level = (uint16_t)e;
             for (unsigned r = 0; r < 12; r++, p += 5)
                 slot_write(&s, a & 31, r, (unsigned)strtoul(p, NULL, 16));
-        } else if (sscanf(line, "%ld w %u %u %x", &at, &a, &b, &c) == 4) {
+        } else if (sscanf(line, "%ld w %u %u %x", &at, &a, &b, &c) == 4 || sscanf(line, "%ld coef %u %x", &at, &a, &c) == 3) {
             /* writes logged at sample `at` were made before the reference produced it */
             for (; t < at && t < frames; t++) {
                 short out[2];
@@ -117,7 +117,10 @@ int main(int argc, char **argv)
                     bad += diff != 0;
                 }
             }
-            slot_write(&s, a & 31, b, c);
+            if (strstr(line, " coef "))
+                s.dsp.coef[a & 63] = (int16_t)((int16_t)c >> 3);
+            else
+                slot_write(&s, a & 31, b, c);
         }
         line = next;
     }

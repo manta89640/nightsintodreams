@@ -19,6 +19,7 @@ for each stage's song against the real driver on an emulated SCSP:
            (tools/snd_render.py effect_script): the effects' notes, and the music's
            that they take slots from, must pair the same way
   links    and with the rising sounds of rings, chips and stars in a link (link_script)
+  volumes  and with volumes, fades, level offsets and the effect inputs' pans (mix_script)
 """
 import os
 import shutil
@@ -57,12 +58,13 @@ def against_reference(tmp: Path, replay: Path) -> bool:
         if not seq.exists():
             continue
         playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
-        for what, cmds in (("", ()), ("effects", R.effect_script(stage)), ("a link", R.link_script(stage))):
+        for what, cmds in (("", ()), ("effects", R.effect_script(stage)), ("a link", R.link_script(stage)),
+                           ("volumes", R.mix_script(stage))):
             work = tmp / f"{stage}{len(jobs)}"
             work.mkdir()
             jobs.append((work, replay, stage, playlist, parts, cmds, what))
     R.build()               # once, before the jobs that use it
-    with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+    with ProcessPoolExecutor(max_workers=min(3, os.cpu_count() or 1)) as pool:
         return all(list(pool.map(check_stage, *zip(*jobs))))
 
 

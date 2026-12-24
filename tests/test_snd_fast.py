@@ -63,6 +63,14 @@ EFFECT = 0.15
 ENVELOPES = 0.002
 ENVELOPE_STEPS = 2
 EFFECTS_LEVEL = dict(median=0.15, low=-0.5, high=0.4, worst=6.0, only_one=0)
+# with volumes, level offsets and pans: sounds 40 dB down and more, whose last notes
+# this ends early, and pans whose filter for the far ear is a plain gain here
+VOLUMES_LEVEL = {"mix": dict(median=0.15, low=-0.5, high=0.4, worst=3.5, only_one=0),
+                 "effects": dict(median=0.3, low=-6.0, high=1.0, worst=8.0, only_one=10)}
+VOLUMES_BANDS = 1.0
+HYBRID_VOLUMES_LEVEL = {"mix": dict(median=0.3, low=-1.7, high=2.0, worst=7.0, only_one=0),
+                        "effects": dict(median=0.5, low=-7.0, high=3.5, worst=9.0, only_one=10)}
+HYBRID_VOLUMES_BANDS = [(-0.3, 0.3), (-0.6, 1.8), (-1.0, 9.0)]
 # the hybrid, against the exact player
 HYBRID_ARGS = ["--hw", "14", "--fm-half", "--effect-half", "--only-hybrid"]
 HYBRID_LEVEL = {"mix": dict(median=0.3, low=-1.5, high=1.5, worst=3.5, only_one=0),
@@ -73,10 +81,13 @@ HYBRID_BANDS = [(-0.2, 0.2), (-0.6, 0.6), (-1.0, 3.2)]     # below 500 Hz, to 4 
 HYBRID_LAG = 8
 
 
-def measure(exe: Path, stage: str, effects: bool = False, hybrid: bool = False) -> list[list[str]]:
+SCRIPTS = {"effects": R.effect_script, "volumes": R.mix_script}
+
+
+def measure(exe: Path, stage: str, effects: str = "", hybrid: bool = False) -> list[list[str]]:
     seq = R.PRS / f"{stage}SEQ.BIN"
     playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
-    cmds = R.cmd_args(R.effect_script(stage)) if effects else []
+    cmds = R.cmd_args(SCRIPTS[effects](stage)) if effects else []
     r = subprocess.run([str(exe), str(R.PRS / f"{stage}SND.BIN"), str(seq), str(R.DRIVER), str(SECONDS), str(RATE),
                         ",".join(map(str, playlist)), *map(hex, parts), *cmds, *(HYBRID_ARGS if hybrid else [])],
                        capture_output=True, text=True)
@@ -85,7 +96,7 @@ def measure(exe: Path, stage: str, effects: bool = False, hybrid: bool = False) 
     return [line.split() for line in r.stdout.splitlines()]
 
 
-def check(stage: str, lines: list[list[str]], effects: bool = False) -> list[str]:
+def check(stage: str, lines: list[list[str]], effects: str = "") -> list[str]:
     """What is out of bounds, as text."""
     bad, seen = [], set()
     for f in lines:
@@ -114,11 +125,13 @@ def check(stage: str, lines: list[list[str]], effects: bool = False) -> list[str
         elif what == "level":
             median, low, high, worst, only_one = (float(x) for x in f[2:7])
             lim = EFFECTS_LEVEL if f[1] == "effects" else LEVEL[kind]
+            if effects == "volumes":
+                lim = VOLUMES_LEVEL["effects" if f[1] == "effects" else "mix"]
             if (abs(median) > lim["median"] or low < lim["low"] or high > lim["high"] or worst > lim["worst"]
                     or only_one > lim["only_one"]):
                 bad.append(f"{name}: median {median}, {low}..{high}, worst {worst}, {only_one:g} windows with one silent")
         elif what == "bands":
-            if max(abs(float(x)) for x in f[2:5]) > BANDS[kind]:
+            if max(abs(float(x)) for x in f[2:5]) > (VOLUMES_BANDS if effects == "volumes" else BANDS[kind]):
                 bad.append(f"{name}: {' '.join(f[2:5])} dB, limit {BANDS[kind]}")
         elif what == "below8k":
             if float(f[2]) < BELOW8K[kind] or f[3] != "1":
@@ -129,7 +142,7 @@ def check(stage: str, lines: list[list[str]], effects: bool = False) -> list[str
     return bad
 
 
-def check_hybrid(lines: list[list[str]]) -> list[str]:
+def check_hybrid(lines: list[list[str]], effects: str = "") -> list[str]:
     bad, seen = [], set()
     for f in lines:
         if f[0] == "failed":
@@ -141,6 +154,8 @@ def check_hybrid(lines: list[list[str]]) -> list[str]:
         if what == "level" and f[2] in HYBRID_LEVEL:
             median, low, high, worst, only_one = (float(x) for x in f[3:8])
             lim = HYBRID_LEVEL[f[2]]
+            if effects == "volumes":
+                lim = HYBRID_VOLUMES_LEVEL["effects" if f[2] == "effects" else "mix"]
             if (abs(median) > lim["median"] or low < lim["low"] or high > lim["high"] or worst > lim["worst"]
                     or only_one > lim["only_one"]):
                 bad.append(f"{name}: median {median}, {low}..{high}, worst {worst}, {only_one:g} windows with one silent")
@@ -148,8 +163,9 @@ def check_hybrid(lines: list[list[str]]) -> list[str]:
             if abs(float(f[2]) - float(f[3])) > HYBRID_EFFECT:
                 bad.append(f"hybrid effect adds {f[3]} dB, exact {f[2]}")
         elif what == "bands":
-            if any(not lo <= float(x) <= hi for x, (lo, hi) in zip(f[3:6], HYBRID_BANDS)):
-                bad.append(f"{name}: {' '.join(f[3:6])} dB, limits {HYBRID_BANDS}")
+            bands = HYBRID_VOLUMES_BANDS if effects == "volumes" else HYBRID_BANDS
+            if any(not lo <= float(x) <= hi for x, (lo, hi) in zip(f[3:6], bands)):
+                bad.append(f"{name}: {' '.join(f[3:6])} dB, limits {bands}")
         elif what == "below8k":
             if abs(int(f[4])) > HYBRID_LAG:
                 bad.append(f"{name}: best at lag {f[4]}, limit {HYBRID_LAG}")
@@ -173,7 +189,7 @@ def summary_hybrid(lines: list[list[str]]) -> str:
             f"{float(voices[11]):.1f} voices a block mixed, {voices[7]} events a second")
 
 
-def summary(lines: list[list[str]], effects: bool = False) -> str:
+def summary(lines: list[list[str]], effects: str = "") -> str:
     get = lambda *key: next((f for f in lines if tuple(f[:len(key)]) == key), None)
     if effects:
         level, alone, state = get("level", "mix"), get("level", "effects"), get("state")
@@ -198,14 +214,14 @@ def main() -> int:
         exe = Path(t) / "fast"
         subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(ROOT / "port"),
                         str(ROOT / "tests" / "snd" / "fast.c"), "-lm", "-o", str(exe)], check=True)
-        runs = [(s, e, h) for s in stages for h in (False, True) for e in (False, True)]
-        with ThreadPoolExecutor() as pool:
+        runs = [(s, e, h) for s in stages for h in (False, True) for e in ("", *SCRIPTS)]
+        with ThreadPoolExecutor(3) as pool:
             results = list(pool.map(lambda r: measure(exe, *r), runs))
     ok = True
     for (stage, effects, hybrid), lines in zip(runs, results):
-        bad = check_hybrid(lines) if hybrid else check(stage, lines, effects)
+        bad = check_hybrid(lines, effects) if hybrid else check(stage, lines, effects)
         ok &= not bad
-        name = ("hybrid " if hybrid else "") + (f"{stage} with effects" if effects else stage)
+        name = ("hybrid " if hybrid else "") + (f"{stage} with {effects}" if effects else stage)
         text = summary_hybrid(lines) if hybrid else summary(lines, effects)
         print(f"test_snd_fast: {name}: {'OK' if not bad else 'FAIL'} ({text})")
         for b in bad:

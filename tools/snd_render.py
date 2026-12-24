@@ -92,6 +92,27 @@ def link_script(stage: str) -> list[tuple[int, list[int]]]:
     return cmds
 
 
+def mix_script(stage: str) -> list[tuple[int, list[int]]]:
+    """Volumes, levels and pans, as the game sends them: the DSP inputs' pans going round
+    and a level coming and going as with a sound that passes the player (snd_play_positional),
+    effects under them on numbers 1-7, a number's volume, and the music's fade at the end
+    of a dream (snd_bgm_fade_out) with its fade in."""
+    cmds = []
+    # what the game plays so: they send to the panned inputs
+    songs = [(1, 10), (1, 56), (1, 60)] + [s for s in effect_songs(stage) if s[0] == 3]
+    for i in range(140):
+        at = 44100 + 5145 * i
+        if i % 4 == 0:
+            bank, song = songs[i // 4 % len(songs)]
+            cmds.append((at, [1, 1 + i // 4 % 7, bank, song]))
+        ctl = 1 + (i // 4 - i % 2) % 7
+        cmds.append((at + 1470, [0x18, ctl, (-128 + abs(127 - i * 9 % 254)) & 0xFF]))
+        cmds.append((at + 2940, [0x11, *(0x80 | (i + 8 * v) % 31 for v in range(4))]))
+    cmds += [(44100 * 6, [5, 0, 1, 16]), (44100 * 10, [5, 0, 127, 16]), (44100 * 13, [5, 3, 80, 0]),
+             (44100 * 14, [5, 0, 60, 7]), (44100 * 15, [5, 0, 100, 0])]
+    return sorted(cmds, key=lambda c: c[0])
+
+
 def cmd_args(cmds, rate: int = 44100) -> list[str]:
     """--cmd options for tools/snd_render.c and tools/snd_ref, times converted to `rate`."""
     out = []

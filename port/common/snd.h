@@ -121,6 +121,8 @@ struct snd_dsp {
     int32_t inputs, sft, y, read_value;
     uint16_t frc, adrs, write_value;
     uint32_t rw_addr;
+    uint16_t pan_coef;          /* the first of the 16 coefficients that pan inputs 1-4 */
+    bool can_pan, panned;       /* panned: they were set; a renderer that wants to know clears it */
     uint8_t read_pending;
     bool write_pending;
 };
@@ -147,7 +149,12 @@ struct snd_seq {
     } pending;
     uint8_t held;               /* notes waiting for their note off */
     bool mod_off;               /* the modulation wheel was last set below 64 */
-    int16_t level_offset;       /* added to every note's level (fades), in TL steps */
+    int16_t level_offset;       /* added to every note's level, in TL steps */
+    /* the volume: what each new note's velocity loses, and a fade on its way there */
+    uint8_t cut;
+    bool fading, fade_started;  /* fade_started: until the fade is over, even if there was nothing to do */
+    uint16_t fade_cut, fade_step;   /* 8.8 */
+    uint8_t fade_wait;          /* sequencer steps to the next step of the fade */
     uint8_t transpose;          /* added to every new note's key, in semitones */
     struct snd_channel chan[16];
 };
@@ -209,9 +216,26 @@ bool snd_effect_stop(struct snd_song *s, unsigned ctl);
 void snd_effect_transpose(struct snd_song *s, unsigned ctl, unsigned semitones);
 void snd_effect_unpan(struct snd_song *s, unsigned ctl);
 
-/* One of the four by its driver command number: 1 start (bank, song), 2 stop,
- * 0x17 transpose (semitones), 0x0E pan. */
-void snd_effect_command(struct snd_song *s, unsigned op, unsigned ctl, unsigned a, unsigned b);
+/* Command 5, snd_seq_volume: ctl (0, the music, too) plays its new notes with
+ * 127 - volume less velocity. At once if rate is 0, else in `rate` steps of a tenth of
+ * a second; a fade to volume 0 ends with the sequence stopped. */
+void snd_volume(struct snd_song *s, unsigned ctl, unsigned volume, unsigned rate);
+
+/* Command 0x18, snd_seq_level: a level offset for ctl's notes, in the SCSP's steps of
+ * 0.375 dB; negative is quieter. */
+void snd_level(struct snd_song *s, unsigned ctl, int offset);
+
+/* Command 0x11: where the effect program puts what the slots send to its inputs 1-4:
+ * 0 left, 15 the middle, 30 right, with bit 7 set; a byte without it changes nothing. */
+void snd_input_pans(struct snd_song *s, const uint8_t pans[4]);
+
+/* One of these by its driver command number, with the command's first four parameters:
+ * 1 start (ctl, bank, song), 2 stop (ctl), 5 volume (ctl, volume, rate), 0x0E pan (ctl),
+ * 0x11 the inputs' pans, 0x17 transpose (ctl, semitones), 0x18 level (ctl, offset). */
+struct snd_driver_command {
+    uint8_t op, p[4];
+};
+void snd_effect_command(struct snd_song *s, const struct snd_driver_command *c);
 
 /* Renders frames of interleaved stereo at SND_RATE. */
 void snd_render(struct snd_song *s, int16_t *out, unsigned frames);

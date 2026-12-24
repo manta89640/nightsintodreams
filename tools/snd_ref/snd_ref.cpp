@@ -230,6 +230,8 @@ template<typename T> static void bus_write(uint32 A, T V)
         log_sequences();
     if (evlog && (A & 0x1FFFFF) >= 0x100400 && (A & 0x1FFFFF) < 0x100430 && (log_timers || ((A & 0xFFC) != 0x418 && (A & 0xFFE) != 0x422)))
         fprintf(evlog, "%lld common a=%03x v=%0*x\n", (long long)(now - t0), A & 0xFFF, (int)sizeof(T) * 2, (unsigned)V);
+    if (evlog && sizeof(T) == 2 && (A & 0x1FFFFF) >= 0x100700 && (A & 0x1FFFFF) < 0x100780)     /* a DSP coefficient */
+        fprintf(evlog, "%lld coef %u %04x\n", (long long)(now - t0), (A & 0x7F) >> 1, (unsigned)V);
 }
 
 static void bus_rmw(uint32 A, uint8 (*cb)(M68K *, uint8))

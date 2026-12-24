@@ -33,3 +33,21 @@ void sfx_pan(unsigned ctl, unsigned pan)
     if (route.pan)
         route.pan(route.user, ctl, pan);
 }
+
+void sfx_volume(unsigned ctl, unsigned volume, unsigned rate)
+{
+    if (route.volume)
+        route.volume(route.user, ctl, volume, rate);
+}
+
+void sfx_level(unsigned ctl, int offset)
+{
+    if (route.level)
+        route.level(route.user, ctl, offset);
+}
+
+void sfx_voice_pans(const unsigned char pans[4])
+{
+    if (route.voice_pans)
+        route.voice_pans(route.user, pans);
+}
