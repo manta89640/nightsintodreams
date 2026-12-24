@@ -197,12 +197,16 @@ What the pairs show still differs, largest first:
 - [x] The other shared objects: wind currents and their leaves, trees and bushes with the chips
       hidden in them, pinwheels, switches, swinging points: exact in the demos and in 16 driven scenes
       (`tests/test_shared_port.py`).
+- [x] The 18 enemies of the six dreams with the game's handlers, exact in the demos but for three
+      that depend on Nightopians.
+- [ ] Nightopians, driven scenes for the attacks the demos don't show, and room for them in the DSi's
+      texture memory: [progress/enemies.md](progress/enemies.md).
 - [ ] What gets louder nearby (`snd_play_positional`, `func_0600E968`): wind currents, waterfalls and
       Frozen Bell's humming models are silent. The effects player has no volume for each number yet.
 - [ ] The child being hurt, which spills up to 50 chips (`func_06041384`), and what Mystic Forest's and
       Splash Garden's switches change (`PRG3P 0x060BDAAC`, `PRG4P 0x060BD574`).
-- [ ] Finish the remaining scenery handlers, object lighting, enemy behaviours and
-      animations, and the remaining stage-specific effects. Compare live scoring, the HUD and
+- [ ] Finish the remaining scenery handlers, object lighting
+      and the remaining stage-specific effects. Compare live scoring, the HUD and
       particle timing against the Saturn and restore the NBG2 and NBG3 text layers.
 - [x] Backgrounds: the layers, their colours, order and mixing come from the game's own VDP2
       state after it loads the stage (`tools/vdp2_snapshot.py`, the registers' shadow included).

@@ -24,28 +24,18 @@ void live_input(struct stage_play *sp, uint32_t held, uint32_t pressed)
     sp->live.pending |= buttons(pressed);
 }
 
-/* What an enemy, a hit, a paraloop and the like show, and the points they give. */
+/* What a hit, a paraloop and the like show. */
 void live_event(struct stage_play *sp, enum live_event kind, const struct obj_body *b)
 {
     struct live_state *l = &sp->live;
     if (l->status != LIVE_FLYING) return;
-    if (kind == LIVE_ENEMY) {
-        ++l->enemies;
-        score_add(sp, 200, 1);
-    } else if (kind == LIVE_HIT) {
+    if (kind == LIVE_HIT)
         sp->score.links = sp->score.link_time = 0;
-    }
     struct live_burst *f = &l->bursts[l->next_burst];
     *f = (struct live_burst){ .x = b->x, .y = b->y, .z = b->z, .age = 1, .kind = kind };
     if (kind == LIVE_LOOP) f->radius = b->vz + b->vz/2;
     if (kind == LIVE_BREAK) f->y -= 192 * UNIT;
     l->next_burst = (l->next_burst + 1) % COUNT(l->bursts);
-}
-
-static int near(const struct obj_body *a, const struct obj_body *b, int radius)
-{
-    int x = (a->x - b->x) >> 16, y = (a->y - b->y) >> 16, z = (a->z - b->z) >> 16;
-    return x*x + y*y + z*z < radius * radius;
 }
 
 /* PRG4P D93E and DC14. Each pair alternates on opposite phases.
@@ -89,69 +79,6 @@ void materials_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     if (sp->gs.stage == 0)
         for (unsigned i = 0; i < 4; ++i)
             cycle_texture(sp, 16+i, 0x0603D6A8, (*ticks/4 + i) & 3, 385);
-}
-
-/* PRG*P sprite tables, keyed by the initial handler in the placement list.
- * A zero frame count selects the state scripts instead of a fixed cycle. */
-static const struct enemy_type enemies[6][3] = {
-    {{0x9C60,0x70AC,3,HOVER}, {0x8A8E,0x4A68,4,SWOOP}, {0x9390,0x62D4,0,GRAB}},
-    {{0xD020,0x8510,9,HOP},   {0xBE40,0x44E0,4,SWOOP}, {0xC7AE,0x610C,0,CHASE}},
-    {{0xC664,0xA04C,3,SWOOP}, {0xB71C,0x5F7C,0,STRIKE}, {0xBDDC,0x8F38,0,GRAB}},
-    {{0xC5A4,0x6E04,0,STRIKE}, {0xBC5E,0x5418,3,SWOOP}, {0xCCA8,0xA0C0,3,SWOOP}},
-    {{0xB540,0x4718,0,STRIKE}, {0xBC56,0x7A94,0,CHASE}, {0xC542,0x9CC4,3,SWOOP}},
-    {{0x8B4C,0x4738,0,GRAB},  {0x942E,0x5AF8,0,CHASE}, {0x9CC4,0x7CA4,3,SWOOP}},
-};
-
-const struct enemy_type *enemy_type_for(unsigned stage, uint32_t handler)
-{
-    if (stage / 2 >= COUNT(enemies)) return NULL;
-    const struct enemy_type *group = enemies[stage/2];
-    for (unsigned i = 0; i < COUNT(enemies[0]); ++i) {
-        const struct enemy_type *e = &group[i];
-        unsigned init = PRG_OVERLAY_BASE + e->init;
-        if (handler == init || (e->motion == GRAB && handler == init + 0x70) ||
-            (e->motion == HOP && handler == init + 0x80)) return e;
-    }
-    return NULL;
-}
-
-/* The code and its table move together between overlays. The eight
- * state script pointers are at fixed offsets from the init function. */
-uint32_t enemy_script(const struct stage_play *sp, const struct enemy_type *e, unsigned state)
-{
-    if (!e || state >= 8) return 0;
-    unsigned offset = e->init + 4*state;
-    switch (e->motion) {
-    case GRAB:   offset += 0x230; break;
-    case STRIKE: offset -= 0x20; break;
-    case CHASE:  offset -= 0x2e; break;
-    default: return 0;
-    }
-    return offset + 4 <= sp->prg_size ? be32(sp->prg + offset) : 0;
-}
-
-static void upload_enemy(const struct stage_play *sp, const struct enemy_type *e,
-                         void (*upload)(const struct tex_entry *))
-{
-    unsigned gfx = PRG_OVERLAY_BASE + e->gfx;
-    if (!e->frames) {
-        /* Only load frames reached by the implemented states. A script
-         * ends with a negative frame number, as in spr_anim_step. */
-        unsigned states = e->motion == GRAB ? 0xff : e->motion == STRIKE ? 0xe3 : 0x4f;
-        for (unsigned i = 0; i < 8; ++i) {
-            if (!(states & (1u << i))) continue;
-            unsigned at = enemy_script(sp, e, i) - PRG_OVERLAY_BASE;
-            for (unsigned j = 0; j < 256 && at < sp->prg_size && sp->prg_size-at >= 2; ++j, at += 4) {
-                int frame = (int16_t)be16(sp->prg + at);
-                if (frame < 0) break;
-                stage_sprite_frame(sp, gfx, frame, upload);
-            }
-        }
-    }
-    for (unsigned f = 0; f < e->frames; ++f)
-        stage_sprite_frame(sp, gfx, f, upload);
-    if (e->motion == HOP)
-        for (unsigned f = 0; f < 24; ++f) stage_sprite_frame(sp, 0x060BA704, f, upload);
 }
 
 struct upload_model {
@@ -223,180 +150,7 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
     for (unsigned i = 0; i < sp->tex.boot_frames && i < TEX_FRAMES_MAX; i++)
         if (i < 45 || i > 56 || (i < 51) == (child == 1))
             upload(&(struct tex_entry){ .srca = sp->tex.frames[i], .size = sp->tex.frame_size[i] });
-    for (unsigned i = 0; i < COUNT(enemies[0]); ++i)
-        upload_enemy(sp, &enemies[sp->gs.stage/2][i], upload);
-}
-
-static void draw_stage_sprite(struct stage_play *sp, const struct obj_body *b, int patrol)
-{
-    if (!sp->draw || !sp->draw->zl || b->rot_x <= 0) return;
-    const uint8_t *table = stage_sprite_frame(sp, b->gfx, b->frame, NULL);
-    if (!table) return;
-    struct sprite_obj spr = { .frames = table, .frame = b->frame, .scale_x = b->rot_x,
-                              .angle = b->rot_z, .flags = (uint16_t)b->draw_flags << 8 };
-    struct sprite_ctx ctx = { .mctx = sp->draw->ctx, .tex_table = sp->tex.sprite,
-                              .tex_count = sp->tex.n_sprite };
-    mtx_push(&sp->ms);
-    mtx_translate(&sp->ms, b->x, b->y, b->z);
-    if (patrol) {
-        spr.angle = 0;
-        spr.flags = mtx_top(&sp->ms)->m[0][3] < 0 ? 0x4000 : 0;
-    }
-    sprite_draw_billboard(&ctx, &sp->ms, sp->draw->zl, &spr);
-    mtx_pop(&sp->ms);
-}
-
-/* 0603C4E2 and 0603C594. A caught enemy reuses its velocity fields
- * for the loop centre, with yaw, azimuth and elevation in the low words.
- * Its radius and sprite scale each decrease by 1/64 of the initial value. */
-void enemy_spiral_start(struct obj_body *b, const struct obj_body *loop)
-{
-    int32_t sn, cs;
-    math_sincos(loop->rot_y, &sn, &cs);
-    int32_t dx = (b->x - loop->x)*4, dz = (b->z - loop->z)*4;
-    int x = math_mul_hi(cs, dx) - math_mul_hi(sn, dz);
-    int y = (b->y - loop->y) >> 16;
-    int z = math_mul_hi(cs, dz) + math_mul_hi(sn, dx);
-    unsigned r2 = x*x + y*y;
-    b->vx = loop->x;
-    b->vy = loop->y;
-    b->vz = loop->z;
-    b->rot_y = loop->rot_y;
-    b->work64 = math_atan2(x, y);
-    b->work68 = math_atan2(math_sqrt(r2), z);
-    b->work0[0] = (int16_t)loop->color < 0;
-    b->course_pos = math_sqrt(r2 + z*z) * (4*UNIT);
-    b->work76 = b->course_pos >> 6;
-    b->work72 = b->rot_x * (UNIT/64);
-    b->work16 = 0;
-}
-
-int enemy_spiral_step(struct obj_body *b)
-{
-    int32_t radius = b->course_pos - b->work76;
-    if (radius < 0 || !b->rot_x) return 0;
-    b->course_pos = radius;
-    int32_t sn, cs;
-    math_sincos(b->work68, &sn, &cs);
-    int32_t z = math_mul_hi(sn, radius) * UNIT;
-    int32_t r = math_mul_hi(cs, radius) * 4;
-    int spin = b->work0[0] ? 0x800 : -0x800;
-    b->rot_z += spin;
-    b->work64 = (int16_t)(b->work64 + spin);
-    math_sincos(b->work64, &sn, &cs);
-    int32_t x = cs * r;
-    b->y = b->vy + sn * r;
-    math_sincos(-b->rot_y, &sn, &cs);
-    b->x = b->vx + math_fxmul(cs*4, x) - math_fxmul(sn*4, z);
-    b->z = b->vz + math_fxmul(cs*4, z) + math_fxmul(sn*4, x);
-    int scale = b->rot_x * UNIT + (uint16_t)b->work16 - b->work72;
-    if (scale < 0) scale = 0;
-    b->rot_x = scale >> 16;
-    b->work16 = (int16_t)scale;
-    return 1;
-}
-
-static void spin_out(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    if (!enemy_spiral_step(&obj->b)) obj_free(sys, obj);
-    else if (sp->gs.draw_pass) draw_stage_sprite(sp, &obj->b, 0);
-}
-
-/* First second of 0603C79C. Travel at 3/4 of the dash impulse and
- * ricochet at the ground and ceiling. The stun sequence is still pending. */
-static void tumble(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    struct obj_body *b = &obj->b;
-    if (!b->anim_timer--) {
-        obj_free(sys, obj);
-        return;
-    }
-    b->course_pos += b->vx;
-    b->y += b->vy;
-    path_place_obj(&sp->path, obj);
-    int32_t top, floor;
-    ground_height(&sp->ground, b->x, b->z, b->y, &top, &floor);
-    if (b->y > floor || b->y < top) {
-        b->y = b->y > floor ? floor : top;
-        b->vy = -(b->vy >> 1);
-        b->vx -= b->vx >> 2;
-    }
-    b->rot_z += b->vx < 0 ? -0x800 : 0x800;
-    if (sp->gs.draw_pass) draw_stage_sprite(sp, b, 0);
-}
-
-static void defeat(struct stage_play *sp, struct obj_node *o, int caught)
-{
-    struct obj_body *b = &o->b;
-    live_event(sp, LIVE_ENEMY, b);
-    sfx_play(3, 1, caught ? 47 : 48);
-    /* Detach contact before the next tick. The sprite continues on the
-     * effect list and can no longer hurt the player or score twice. */
-    struct touch_list *tl = &sp->touch;
-    int n = 0;
-    for (int i = 0; i < tl->count; ++i)
-        if (tl->pt[i].obj != o) tl->pt[n++] = tl->pt[i];
-    tl->count = n;
-    if (o->spawn_slot) sp->spawn.slots[o->spawn_slot-1].state = SPAWN_REMOVED;
-    o->spawn_slot = 0;
-    obj_move_to_list(&sp->gs.objs, o, OBJ_LIST_EFFECT);
-    b->draw_flags = 0;
-    b->rot_z = 0;
-    if (caught) {
-        enemy_spiral_start(b, &sp->paraloop->b);
-        o->handler = spin_out;
-        o->handler_id = 0x0603C594;
-    } else {
-        const struct obj_body *pl = &sp->pl_obj->b;
-        b->vx = pl->vx + (pl->vx >> 1);
-        b->vy = pl->vy + (pl->vy >> 1);
-        b->anim_timer = 60;
-        o->handler = tumble;
-        o->handler_id = 0x0603C79C;
-    }
-}
-
-static void enemy(struct stage_play *sp, struct obj_node *o, const struct enemy_type *e, int draw)
-{
-    struct obj_body *b = &o->b;
-    const struct obj_body *pl = &sp->pl_obj->b;
-    unsigned tick = sp->gs.tick_count + 11*o->spawn_slot;
-    if (!near(b, pl, 1024)) return;
-    if (e->motion == HOP && b->work0[5] != sp->mare) return;
-    if (e->motion == GRAB && b->work0[6] != sp->mare) return;
-    if ((e->motion == STRIKE || e->motion == CHASE) &&
-        (b->work0[10] != sp->mare || b->frame < 0)) return;
-    if (e->motion == STRIKE && !near(b, pl, 384)) return;
-    int patrol = e->motion == SWOOP || e->motion == HOVER;
-    if (patrol) {
-        if (!b->anim_index) {
-            b->work68 = b->x;
-            b->work72 = b->y;
-            b->work76 = b->z;
-            b->anim_index = 1;
-        }
-        int32_t sn, cs;
-        math_sincos_fx((int16_t)(tick * 320), &sn, &cs);
-        b->x = b->work68 + cs * (e->motion == SWOOP ? 38 : 10);
-        b->y = b->work72 + sn * (e->motion == SWOOP ? 48 : 18);
-        b->z = b->work76 + sn * 12;
-    }
-    b->gfx = PRG_OVERLAY_BASE + e->gfx;
-    if (patrol) b->frame = (tick / 6) % e->frames;
-    b->rot_x = 256;
-    int contact = near(b, pl, 40);
-    int holding = (sp->pl.mode == PLAYER_MODE_HOLD && sp->pl.held_obj == o) ||
-                  (e->motion == GRAB && b->work0[4] == 4);
-    int knocked = !patrol && (b->draw_flags & 4);
-    int caught = stage_paraloop_hit(sp, o, 20) >= 0;
-    if (!holding && (knocked || caught || (contact && sp->pl.dash_timer))) {
-        defeat(sp, o, caught);
-        return;
-    }
-    if (contact && (patrol || e->motion == HOP)) stage_enemy_hit(sp);
-    if (draw) draw_stage_sprite(sp, b, patrol);
+    enemy_textures(sp, upload);
 }
 
 static void objective(struct stage_play *sp, const struct obj_body *b, int palace, int remaining);
@@ -414,9 +168,7 @@ static void objects(struct stage_play *sp, int draw)
             break;
         default:
             if (!o->spawn_slot) break;
-            const struct enemy_type *e = enemy_type_for(sp->gs.stage, o->handler_id);
-            if (e) enemy(sp, o, e, draw);
-            else if (draw) live_scenery(sp, o);
+            if (draw) live_scenery(sp, o);
             break;
         }
     }
@@ -569,7 +321,7 @@ static void effects(struct stage_play *sp)
             }
         }
         int loop = f->kind == LIVE_LOOP;
-        int blast = f->kind == LIVE_ENEMY || f->kind == LIVE_BREAK;
+        int blast = f->kind == LIVE_BREAK;
         if (blast && age <= 18)
             sprite(sp, 94+(age-1)/6, x-24, y-24, 48, 48, z);
         if (age > 30) continue;
@@ -599,7 +351,6 @@ void live_tick(struct stage_play *sp)
     pad->trig = l->pending;
     pad->pad_type = 4;
     l->pending = 0;
-    if (l->invulnerable) l->invulnerable--;
     if (sp->paraloop_bigger > 0) sp->paraloop_bigger--;
     if (l->acrobat_ticks) {
         if ((pad->trig & 0x1800) && sp->pl.mode == PLAYER_MODE_FLIGHT) l->tricks++;

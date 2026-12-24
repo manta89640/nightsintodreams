@@ -12,7 +12,7 @@ struct obj_body;
 struct stage_files;
 
 enum live_status { LIVE_OFF, LIVE_FLYING, LIVE_PAUSED, LIVE_TIMEOUT, LIVE_CLEAR };
-enum live_event { LIVE_ENEMY, LIVE_BREAK, LIVE_HIT, LIVE_BOOST, LIVE_LOOP };
+enum live_event { LIVE_BREAK, LIVE_HIT, LIVE_BOOST, LIVE_LOOP };
 
 struct live_burst {
     int32_t x, y, z;
@@ -24,18 +24,11 @@ struct live_state {
     enum live_status status;
     unsigned rings, enemies;
     uint16_t held, pending, acrobat_ticks, tricks, attract_ticks;
-    uint8_t invulnerable, next_burst;
+    uint8_t next_burst;
     uint8_t panel;               /* the counts are on a second screen (panel.h) */
     struct live_burst bursts[12];
     struct dyn_tex_slot slots[20];
 };
-
-/* The three placement handlers in each PRG overlay. Animation scripts
- * and frame parts are big-endian data in that same overlay. */
-enum enemy_motion { SWOOP, HOVER, HOP, GRAB, STRIKE, CHASE };
-struct enemy_type { uint16_t init, gfx; uint8_t frames, motion; };
-const struct enemy_type *enemy_type_for(unsigned stage, uint32_t handler);
-uint32_t enemy_script(const struct stage_play *sp, const struct enemy_type *type, unsigned state);
 
 /* Placement and collision offsets are relative to PRG_OVERLAY_BASE. */
 enum prop_flags { PROP_SCALED = 1, PROP_FIXED_YAW = 2, PROP_FLOATING = 4, PROP_RAIL = 8 };
@@ -65,11 +58,8 @@ void live_event(struct stage_play *sp, enum live_event kind, const struct obj_bo
 void object_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *));
 void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *));
 int stage_paraloop_hit(const struct stage_play *sp, const struct obj_node *obj, int32_t radius);
-int stage_enemy_hit(struct stage_play *sp);
 void capture_draw(struct stage_play *sp, const struct obj_node *obj);
 /* palace.c: with the beam at the dream's end, if beam (its scale, 16.16). */
 void palace_draw(struct stage_play *sp, const struct obj_node *obj, int32_t beam);
 void live_scenery(struct stage_play *sp, const struct obj_node *o);
-void enemy_spiral_start(struct obj_body *enemy, const struct obj_body *loop);
-int enemy_spiral_step(struct obj_body *enemy);
 #endif

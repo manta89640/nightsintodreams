@@ -163,7 +163,7 @@ hanging by the hand `func_060289B0`, `func_06028C94`), Magnet's grabber (`PRG6P 
 and throwing him at the ground; cutting the paraloop trail, `func_06018B1E`; its sprite script
 steps, `spr_anim_step`), and NiGHTS hurt (`func_0602543A`, `lbl_0602552A`, the hurt trick
 `func_06024D8C`) with the clock that takes 300 ticks off the time (`func_0601B1A4`,
-`func_0601B2C4`, `func_0601B280`). The replay omits other stage objects (most enemies, currents,
+`func_0601B2C4`, `func_0601B280`). The replay omits other stage objects (Nightopians, currents,
 course triggers), the other tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
@@ -201,7 +201,7 @@ tools/sh2sys) and in the port and compares, on each of the 3600 ticks:
 - everything those objects draw: the model or sprite, its frame, the points after morphing
   and the matrix.
 
-Both must match exactly. Points that come from code which isn't ported (enemies, mostly) are fed
+Both must match exactly. Points that come from code which isn't ported are fed
 to the port as the game gives them, as are the random numbers at the start of each tick.
 `tests/test_sfx_port.py` runs on the same harness and compares the sounds: which, when, from which
 call, and the pitch and pan set on their channel.
@@ -288,19 +288,11 @@ The check build still uses recorded input for the original differential comparis
   The grabber in Spring Valley, Mystic Forest and Stick Canyon can cut the trail,
   spring forward, catch the player and be shaken off. In the Forest replay its trail
   cut prevents a spurious paraloop at tick 3487.
-- Two more enemy families run in live flight. The striker in Mystic Forest, Splash
-  Garden and Soft Museum turns, closes in and swings through an arc. The chaser in
-  Frozen Bell, Soft Museum and Stick Canyon reacts to a fast approach, matches speed
-  and spins to a stop before attacking. Each uses the stage's animation scripts.
-  Neither has its Nightopian interactions yet.
-- The snowman hops and throws five snowballs along the course. A snowball hit uses
-  the normal hurt sequence until the snow trap is implemented. The remaining eight
-  stage and enemy combinations use simple patrols with short animation cycles.
-- Dashing and paralooping remove the enemy from the contact list and award points
-  once. The paraloop pulls the sprite into a shrinking spiral over 64 ticks
-  (`0603C4E2` and `0603C594`). A dash sends it tumbling for one second. Ground
-  rebounds are approximate and the subsequent stun sequence is still missing.
-  An enemy hit can cost the player five seconds.
+- All enemies run the game's handlers in demos and live play (`enemies.c`, `dream_enemies.c`):
+  they attack, are held, spiral into a paraloop (`0603C4E2`, `0603C594`), or are thrown by a
+  dash, bounce and lie stunned (`0603C724`, `0603C79C`, `0603CA88`). They don't meet Nightopians
+  yet, and the DSi leaves out some animations for lack of texture memory. Which types there are,
+  and what isn't checked against the game: [progress/enemies.md](progress/enemies.md).
 - The DSi keeps the counts on the lower screen, over a night sky (`port/common/panel.c`): only
   links, the acrobat time and the last ten seconds show over the flight.
 - The DSi HUD uses the game's numeral, pickup, link, Ideya and gauge textures. Score, bonus

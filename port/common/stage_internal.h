@@ -113,6 +113,16 @@ int shape_contains_point(const uint8_t *shape, int32_t scale, int32_t ox, int32_
 void stage_add_solid(struct stage_play *sp, const struct obj_node *obj, const uint8_t *boxes);
 /* func_0602543A: NiGHTS is hurt, unless hurt already or safe for a moment after it. */
 void player_be_hurt(struct stage_play *sp);
+/* The same, whatever they are doing. */
+void player_hurt_begin(struct stage_play *sp);
+int player_is_hurt(const struct stage_play *sp);
+/* math_normalize2d (0x06007DC6): (x, y), 16.16, scaled to length 1. */
+void stage_normalize2d(int32_t *x, int32_t *y);
+/* func_060349D0: the unit vector along d (16.16), and |d| in whole units. */
+uint32_t unit_vector(int32_t dx, int32_t dy, int32_t dz, int32_t out[3]);
+/* func_06018B1E: is obj within sqrt(r2) units of the trail NiGHTS has drawn? Then that is
+ * cut there, and the result -1. */
+int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, int32_t r2);
 /* func_06026728: NiGHTS and the child pose at the end of a mare. */
 void player_mare_clear(struct stage_play *sp);
 /* 0x060221B0: NiGHTS appears, waiting in the palace. */
@@ -142,6 +152,8 @@ void stage_draw_sprite(struct stage_play *sp, struct obj_body *b);
 void stage_draw_billboard(struct stage_play *sp, struct obj_body *b);
 /* spr_draw_billboard_unscaled: the object's sprite at the top matrix, not turned or scaled by it. */
 void stage_draw_billboard_unscaled(struct stage_play *sp, struct obj_body *b);
+/* The same with a table of frames of its own, of which it draws the first. */
+void stage_draw_picture_unscaled(struct stage_play *sp, struct obj_body *b, const uint8_t *frames);
 
 /* The tests can watch what is drawn, with the top matrix: a model and its points (frame 1
  * for a mirror image), or a billboard's frames and frame. */
@@ -178,6 +190,13 @@ int spawn_capture(struct stage_play *sp, unsigned mare, int at_once);
 
 /* Gives a placed ring, star ring or acrobat ring its handler; 0 if it is none. */
 int ring_bind(struct obj_node *obj);
+
+/* ---- enemies.c ---- */
+
+/* Gives a placed enemy of a dream its handler; 0 if it is none. */
+int enemy_bind(const struct stage_play *sp, struct obj_node *obj);
+/* The textures of all the dream's enemies, and of what they throw. */
+void enemy_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *));
 
 /* ---- items.c ---- */
 
