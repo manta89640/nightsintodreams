@@ -183,10 +183,7 @@ int main(int argc, char **argv)
             fprintf(trace, "\n");
         }
         for (; next_cmd < ncmd && cmd[next_cmd].at <= now; next_cmd++) {
-            if (cmd[next_cmd].op == 1)
-                snd_effect_start(s, cmd[next_cmd].ctl, cmd[next_cmd].bank, cmd[next_cmd].song);
-            else if (cmd[next_cmd].op == 2)
-                snd_effect_stop(s, cmd[next_cmd].ctl);
+            snd_effect_command(s, cmd[next_cmd].op, cmd[next_cmd].ctl, cmd[next_cmd].bank, cmd[next_cmd].song);
         }
         if (fast)
             snd_fast_render(&f, buf, 1);

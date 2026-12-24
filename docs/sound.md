@@ -351,15 +351,20 @@ arguments, where the game calls the two; the platform routes them (`sfx_route`) 
 | `0x06032520` | the dream's opening stops number 2 | `opening_handler` |
 | `0x06033370` | the Ideya closing in (the first one's object) | `ideya_handler` |
 | `0x0603E486` | dualizing at the Ideya Palace | `palace_handler` |
+| (listed as `SITES` in `tests/test_sfx_port.py`) | rings, links, chips and stars, the Ideya Capture | `rings.c`, `score.c`, `stage.c`, `capture.c` |
 
-The other call sites (about 170) are in game code the port doesn't have: the child's
+Two more go straight to the driver: `sfx_transpose` (`func_0600E844`, a link's sound a note
+higher each time) and `sfx_pan` (`func_0600E868`, 0x20 or 0x60 for the two channels links take
+turns on).
+
+The other call sites are in game code the port doesn't have: the child's
 footsteps by surface (`func_06025A4C` and after), the stage's objects, menus.
 `tests/test_sfx_port.py` plays each normal stage's demo in the game (tools/sh2sys) and in the
 port and holds the calls from these sites to the port's, tick for tick, over the ticks the
 port is exact for (`tests/test_game_port.py`).
 
 Not ported: the driver's sequence volume and fade (command 5, `snd_seq_volume`), its level
-offset (command 0x18, `snd_seq_level`), transpose and detune (0x16, 0x17), pause and continue
+offset (command 0x18, `snd_seq_level`), detune, pause and continue
 (3, 4) and stop all (6). The game uses them for the music's fades, the pause menu and
 leaving a stage.
 

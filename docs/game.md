@@ -163,7 +163,7 @@ hanging by the hand `func_060289B0`, `func_06028C94`), Magnet's grabber (`PRG6P 
 and throwing him at the ground; cutting the paraloop trail, `func_06018B1E`; its sprite script
 steps, `spr_anim_step`), and NiGHTS hurt (`func_0602543A`, `lbl_0602552A`, the hurt trick
 `func_06024D8C`) with the clock that takes 300 ticks off the time (`func_0601B1A4`,
-`func_0601B2C4`, `func_0601B280`). The replay omits other stage objects (rings, most enemies, currents,
+`func_0601B2C4`, `func_0601B280`). The replay omits other stage objects (most enemies, currents,
 course triggers), the other tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
@@ -189,6 +189,25 @@ from the placement record (`func_0603D170`). Chips and stars advance their anima
 draw ticks. Attracted items rotate around the player and close in along a cosine curve
 on alternate ticks. Their timing depends on the shared random sequence. In live play
 an attracted pickup plays its collection sound when it reaches the player.
+
+## Stage objects against the game
+
+`tests/test_objects_port.py` plays all six demos in the game (`tests/object_trace.py`, in
+tools/sh2sys) and in the port and compares, on each of the 3600 ticks:
+
+- the points, links, link time, dash gauge, chips, stars, bonus time and chips still needed;
+- every object of a ported kind (`HANDLERS` in the test): its place, movement, turn, frame,
+  colours and work bytes;
+- everything those objects draw: the model or sprite, its frame, the points after morphing
+  and the matrix.
+
+Both must match exactly. Points that come from code which isn't ported (enemies, mostly) are fed
+to the port as the game gives them, as are the random numbers at the start of each tick.
+`tests/test_sfx_port.py` runs on the same harness and compares the sounds: which, when, from which
+call, and the pitch and pan set on their channel.
+
+Two things the game does that are easy to miss: a ring's last frame draws with radius scale 0, and
+petals of a broken Capture share the pose the Capture was last drawn in.
 
 ## Live flight
 
@@ -230,10 +249,11 @@ The check build still uses recorded input for the original differential comparis
   placement flags also select fixed grips, solid obstacles and decorative models.
   Paraloops reveal three winged bonuses that enlarge the loop, attract items or
   refill dash stock.
-- Rings use the placement's position, rotation and scale, a crossing test against the previous
-  trail sample and the animated material tables at `0603D5F0` and `0603D670`. Star rings track
-  each half independently. The acrobat ring grants 480 ticks of ribbon effects and a simplified
-  L/R trick bonus.
+- Rings, star rings and acrobat rings (`port/common/rings.c`), the Ideya Capture
+  (`capture.c`), points, links and their popups (`score.c`) and the flurries of flakes
+  (`objects.c`) run the same code in recorded and live play: see
+  [Stage objects against the game](#stage-objects-against-the-game). The tricks an acrobat
+  ring lets NiGHTS do are still simplified.
 - Each dream has three enemy types with multipart sprites from its stage overlay.
   The grabber in Spring Valley, Mystic Forest and Stick Canyon can cut the trail,
   spring forward, catch the player and be shaken off. In the Forest replay its trail

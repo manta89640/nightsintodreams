@@ -1,6 +1,6 @@
 /* Single-player flight. Object positions, models, sprite parts and texture
  * IDs refer to the normal-stage overlays and PCOMH. */
-#include "stage.h"
+#include "stage_internal.h"
 
 #include "be.h"
 #include "sfx.h"
@@ -24,63 +24,22 @@ void live_input(struct stage_play *sp, uint32_t held, uint32_t pressed)
     sp->live.pending |= buttons(pressed);
 }
 
-/* func_0601A2BC: 64 ticks to extend a link, up to ten times the base award. */
+/* What an enemy, a hit, a paraloop and the like show, and the points they give. */
 void live_event(struct stage_play *sp, enum live_event kind, const struct obj_body *b)
 {
     struct live_state *l = &sp->live;
     if (l->status != LIVE_FLYING) return;
-    int points = 0;
-    switch (kind) {
-    case LIVE_RING:
-        l->rings++;
-        /* fall through */
-    case LIVE_CHIP:
-    case LIVE_STAR:
-        l->links++;
-        l->link_time = 64;
-        points = 10 * (l->links < 10 ? l->links : 10);
-        break;
-    case LIVE_ENEMY:
+    if (kind == LIVE_ENEMY) {
         ++l->enemies;
-        points = 200;
-        break;
-    case LIVE_HIT:
-        l->links = l->link_time = 0;
-        break;
-    case LIVE_BREAK: points = 1000; break;
-    case LIVE_LOOP: case LIVE_BOOST: break;
+        score_add(sp, 200, 1);
+    } else if (kind == LIVE_HIT) {
+        sp->score.links = sp->score.link_time = 0;
     }
-    if (sp->dualized == 1 && kind != LIVE_BREAK) points *= 2;
-    l->score += points;
     struct live_burst *f = &l->bursts[l->next_burst];
-    *f = (struct live_burst){ .x = b->x, .y = b->y, .z = b->z,
-                              .points = points, .age = 1, .kind = kind };
+    *f = (struct live_burst){ .x = b->x, .y = b->y, .z = b->z, .age = 1, .kind = kind };
     if (kind == LIVE_LOOP) f->radius = b->vz + b->vz/2;
     if (kind == LIVE_BREAK) f->y -= 192 * UNIT;
     l->next_burst = (l->next_burst + 1) % COUNT(l->bursts);
-}
-
-/* The segment from the preceding trail point to the player in the
- * ring's local frame (func_0601752C). A sign change crosses the plane. */
-static int crossing(const struct stage_play *sp, const struct obj_body *b,
-                    int scale, int yaw, int roll, int half)
-{
-    const struct obj_body *p = &sp->pl_obj->b;
-    const struct trail_point *q = &sp->trail[((sp->trail_head - 16u) & 0xFF0u) >> 4];
-    int32_t s, c;
-    math_sincos_fx(yaw, &s, &c);
-    int32_t dx = p->x - b->x, dz = p->z - b->z;
-    int32_t x = math_fxmul(c, dx) - math_fxmul(s, dz);
-    int32_t z = math_fxmul(c, dz) + math_fxmul(s, dx);
-    int32_t prev = math_fxmul(c, q->x - b->x) - math_fxmul(s, q->z - b->z);
-    math_sincos_fx(roll, &s, &c);
-    int32_t y = math_fxmul(c, p->y - b->y) - math_fxmul(s, x);
-    x = math_fxmul(c, x) + math_fxmul(s, p->y - b->y);
-    prev = math_fxmul(c, prev) + math_fxmul(s, q->y - b->y);
-    if ((prev ^ x) >= 0) return 0;
-    if (half == 1) return z >= -50 * scale && z <= 50 * scale && y >= -120 * scale && y <= 0;
-    if (half == 2) return z >= -120 * scale && z <= 0 && y >= -50 * scale && y <= 50 * scale;
-    return 1;
 }
 
 static int near(const struct obj_body *a, const struct obj_body *b, int radius)
@@ -103,81 +62,32 @@ static void garden_materials(struct tex_state *t, unsigned tick)
         t->model[i].srca = t->model[i].pad + ((tick >> 2) & 3)*0x30;
 }
 
-/* func_0603D336, animation table D_0603D670. */
-static void live_materials(struct stage_play *sp)
+/* A frame of a cycle of textures: tables of (which one, ctrl to OR). */
+static void cycle_texture(struct stage_play *sp, unsigned slot, uint32_t table, unsigned step, unsigned first)
 {
-    if (sp->gs.stage == 6) garden_materials(&sp->tex, sp->gs.tick_count);
-    unsigned phase = ((sp->gs.play_time + 3) / 4) % 14;
-    const uint8_t *step = gmem_at(&sp->mem, 0x0603D670u + phase*4, 4);
-    if (!step) return;
-    for (unsigned i = 1; i <= 2; ++i)
-        sp->live.slots[i] = (struct dyn_tex_slot){ 219 + 4*(i-1) + be16(step), be16(step+2) };
-    /* Four phases of Spring Valley's small animated scenery. */
-    if (sp->gs.stage == 0) {
-        for (unsigned i = 0; i < 4; ++i) {
-            unsigned k = (sp->gs.play_time/4 + i) & 3;
-            step = gmem_at(&sp->mem, 0x0603D6A8 + 4*k, 4);
-            if (step) sp->live.slots[16+i] = (struct dyn_tex_slot){385 + be16(step), be16(step+2)};
-        }
-    }
-    phase = (sp->gs.play_time / 2) & 31;
-    step = gmem_at(&sp->mem, 0x0603D5F0u + phase*4, 4);
-    if (step) sp->live.slots[0] = (struct dyn_tex_slot){ 281 + be16(step), be16(step+2) };
+    const uint8_t *e = gmem_at(&sp->mem, table + 4*step, 4);
+    if (e) sp->live.slots[slot] = (struct dyn_tex_slot){ first + be16(e), be16(e+2) };
 }
 
-/* func_060402F4 and func_060407E0. Each half of a star ring is independent.
- * Keep the object alive for the 60-tick collapse after the last crossing. */
-static void ring(struct stage_play *sp, struct obj_node *obj, int draw)
+/* 0x0603D336, on the manager list: the materials that change by themselves, before
+ * the objects using them. (The chips' palette and the shading are in tex.c.) */
+void materials_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
-    struct obj_body *b = &obj->b;
-    int dual = obj->handler_id == 0x060407B4u;
-    int acrobat = obj->handler_id == 0x060400E4u;
-    if (acrobat && !sp->gs.freeze) b->rot_x += 0x80;
-    int scale = be16(b->work0+4);
-    if (!b->anim_index) {
-        b->anim_index = 1;
-        b->work0[0] = dual ? 3 : 1;
-        if (dual) b->gouraud = 0x1B04;
+    (void)sys;
+    struct stage_play *sp = user;
+    uint8_t *ticks = &obj->b.work0[0], *spin = &obj->b.work0[1];
+    if (sp->gs.stage == 6) garden_materials(&sp->tex, sp->gs.tick_count);
+    if (!(sp->gs.tick_count & 3)) {
+        *spin = (*spin + 1) % 14;
+        cycle_texture(sp, 1, 0x0603D670, *spin, 219);
+        cycle_texture(sp, 2, 0x0603D670, *spin, 223);
     }
-    if (b->anim_timer) {
-        if (!--b->anim_timer) {
-            obj_free(&sp->gs.objs, obj);
-            return;
-        }
-        scale += (60 - b->anim_timer) * (dual ? 16 : -16);
-    } else if (!sp->gs.freeze && near(b, &sp->pl_obj->b, (dual ? 128 : 80)*scale/256)) {
-        for (int bit = 1; bit <= (dual ? 2 : 1); bit *= 2) {
-            if (!(b->work0[0] & bit)) continue;
-            int offset = dual && bit == 1 ? -0x4000 : 0;
-            int yaw = b->rot_y - (b->rot_x ? offset : 0);
-            int roll = dual && b->rot_x ? 0 : b->rot_z + offset;
-            if (!crossing(sp, b, scale*256, yaw, roll, dual ? (b->rot_x ? 2 : 1) : 0)) continue;
-            b->work0[0] &= ~bit;
-            if (acrobat) {
-                /* func_060400FC starts an eight-second acrobatics window. */
-                sp->live.acrobat_ticks = 480;
-                sp->live.tricks = 0;
-                live_event(sp, LIVE_BOOST, b);
-            } else {
-                int stock = sp->dash_stock + (dual ? 2 : 1);
-                sp->dash_stock = stock > 100 ? 100 : stock;
-                live_event(sp, LIVE_RING, b);
-                sfx_play(5, 1, dual ? 13 : 17);
-            }
-            if (!b->work0[0]) {
-                if (dual) sfx_play(5, 1, 14);
-                b->anim_timer = 60;
-                if (obj->spawn_slot) {
-                    sp->spawn.slots[obj->spawn_slot-1].state = -2;
-                    obj->spawn_slot = 0;
-                }
-            }
-        }
-    }
-    if (!draw) return;
-    unsigned variant = (unsigned[]){3, 1, 2, 0}[b->work0[0]];
-    unsigned addr = dual ? 0x06082154 + variant*80 : acrobat ? 0x06080330 : 0x060806D0;
-    live_model(sp, b, addr, scale);
+    *ticks = (*ticks + 1) % 64;
+    cycle_texture(sp, 0, 0x0603D5F0, *ticks / 2, 281);
+    /* Four phases of Spring Valley's small animated scenery. */
+    if (sp->gs.stage == 0)
+        for (unsigned i = 0; i < 4; ++i)
+            cycle_texture(sp, 16+i, 0x0603D6A8, (*ticks/4 + i) & 3, 385);
 }
 
 /* PRG*P sprite tables, keyed by the initial handler in the placement list.
@@ -245,7 +155,8 @@ static void upload_enemy(const struct stage_play *sp, const struct enemy_type *e
 
 void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *))
 {
-    const unsigned ranges[][2] = {{1,10},{14,23},{30,32},{38,46},{54,58},{94,96}};
+    const unsigned ranges[][2] = {{1,10},{30,32},{38,46},{54,58},{94,96}};
+    object_textures(sp, upload);
     for (unsigned i = 0; i < COUNT(ranges); ++i)
         for (unsigned id = ranges[i][0]; id <= ranges[i][1] && id <= sp->tex.n_sprite; ++id)
             upload(&sp->tex.sprite[id-1]);
@@ -483,9 +394,6 @@ static void objects(struct stage_play *sp, int draw)
         struct obj_node *o = &sys->pool[idx];
         idx = o->next_idx; /* a collected object can free itself */
         switch (o->handler_id) {
-        case 0x060400E4: case 0x060402DA: case 0x060407B4:
-            ring(sp, o, draw);
-            break;
         case 0x06040DE0:
             if (draw && sp->gs.stage == 0) {
                 struct obj_body flower = o->b;
@@ -521,7 +429,6 @@ static void objects(struct stage_play *sp, int draw)
     for (int i = sys->lists[OBJ_LIST_EFFECT].head_idx; i >= 0; i = sys->pool[i].next_idx) {
         struct obj_node *o = &sys->pool[i];
         if (o->handler_id == 0x0603F238 || o->handler_id == 0x0603F5CC) {
-            live_capture(sp, &o->b, o->handler_id == 0x0603F5CC, draw);
             if (!draw) continue;
             struct obj_body cap = o->b;
             cap.y -= 192 * UNIT;
@@ -567,7 +474,7 @@ static void live_hud(const struct stage_play *sp)
     rect(sp, 152, 4, 48, 22, 0x3005);
     rect(sp, 302, 5, 28, 17, 0x3005);
     rect(sp, 293, 24, 37, 17, 0x3005);
-    number(sp, l->score, 81, 6, 7, 0);
+    number(sp, l->status == LIVE_CLEAR ? score_total(sp) : sp->score.points, 81, 6, 7, 0);
     if (seconds <= 10 && (sp->gs.tick_count & 16))
         rect(sp, 150, 3, 52, 24, 0x181B);
     number(sp, seconds, 199, 5, 3, 1);
@@ -581,8 +488,8 @@ static void live_hud(const struct stage_play *sp)
     }
     sprite(sp, 31, 124, 206, 104, 9, 0);
     if (sp->dash_stock) sprite(sp, 32, 126, 209, sp->dash_stock, 3, 0);
-    if (l->links > 1) {
-        number(sp, l->links, 63, 49, 1, 1);
+    if (sp->score.links > 1) {
+        number(sp, sp->score.links - 1, 63, 49, 1, 1);
         sprite(sp, 30, 65, 48, 56, 23, 0);
     }
     if (l->acrobat_ticks) {
@@ -652,7 +559,6 @@ static void effects(struct stage_play *sp)
         int age = f->age;
         int top = y-24-age;
         if (top >= 43 && top < 182 && !(x < 144 && top < 74) && x >= 22 && x < 340) {
-            if (f->points) number(sp, f->points, x+10, top, 1, 0);
             if (f->kind == LIVE_HIT) {
                 rect(sp, x-9, top+7, 7, 3, 0x001F);
                 number(sp, 5, x+10, top, 1, 0);
@@ -689,13 +595,12 @@ void live_tick(struct stage_play *sp)
     pad->trig = l->pending;
     pad->pad_type = 4;
     l->pending = 0;
-    if (l->link_time && !--l->link_time) l->links = 0;
     if (l->invulnerable) l->invulnerable--;
     if (l->attract_ticks) l->attract_ticks--;
     if (sp->paraloop_bigger > 0) sp->paraloop_bigger--;
     if (l->acrobat_ticks) {
         if ((pad->trig & 0x1800) && sp->pl.mode == PLAYER_MODE_FLIGHT) l->tricks++;
-        if (!--l->acrobat_ticks) l->score += 10 * l->tricks;
+        if (!--l->acrobat_ticks && l->tricks) score_bonus(sp, 10 * l->tricks, 1);
     }
     for (unsigned i = 0; i < COUNT(l->bursts); ++i)
         if (l->bursts[i].age && ++l->bursts[i].age > 40) l->bursts[i].age = 0;
@@ -703,7 +608,6 @@ void live_tick(struct stage_play *sp)
     stage_tick(sp);
     if (draw) {
         tex_animate_shading(&sp->tex, sp->gs.tick_count, sp->mare);
-        live_materials(sp);
         live_hud(sp);
     }
     objects(sp, draw);

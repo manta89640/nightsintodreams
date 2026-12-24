@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #include "frame.h"
+#include "vdp1_gx.h"
 #include "platform/platform.h"
 
 /* `make dsi` packs the game files into the ROM's NitroFS. An SD card copy is
@@ -98,6 +99,7 @@ static volatile uint32_t vblanks;
 static void count_vblank(void)
 {
     vblanks++;
+    vdp1_gx_vblank();
 }
 
 uint32_t frame_vblanks(void)

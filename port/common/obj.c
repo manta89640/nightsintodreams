@@ -121,6 +121,7 @@ void obj_run_list(struct obj_sys *sys, enum obj_list_id list_id, void *user)
     int32_t cur = sys->lists[list_id].head_idx;
     while (cur >= 0) {
         struct obj_node *n = &sys->pool[cur];
+        sys->running = cur;
         if (n->handler) {
             n->handler(sys, n, user);
         }

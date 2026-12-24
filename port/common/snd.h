@@ -148,6 +148,7 @@ struct snd_seq {
     uint8_t held;               /* notes waiting for their note off */
     bool mod_off;               /* the modulation wheel was last set below 64 */
     int16_t level_offset;       /* added to every note's level (fades), in TL steps */
+    uint8_t transpose;          /* added to every new note's key, in semitones */
     struct snd_channel chan[16];
 };
 
@@ -201,6 +202,16 @@ bool snd_song_start(struct snd_song *s, const struct snd_banks *banks, const str
  * step. False if there is no such number or song. */
 bool snd_effect_start(struct snd_song *s, unsigned ctl, unsigned bank, unsigned song);
 bool snd_effect_stop(struct snd_song *s, unsigned ctl);
+
+/* Driver commands 0x17 and 0x0E, as snd_seq_transpose and snd_seq_pan send them:
+ * the new notes of ctl sound `semitones` higher until told otherwise, whatever is
+ * started on it; the pans its channels were given are forgotten. */
+void snd_effect_transpose(struct snd_song *s, unsigned ctl, unsigned semitones);
+void snd_effect_unpan(struct snd_song *s, unsigned ctl);
+
+/* One of the four by its driver command number: 1 start (bank, song), 2 stop,
+ * 0x17 transpose (semitones), 0x0E pan. */
+void snd_effect_command(struct snd_song *s, unsigned op, unsigned ctl, unsigned a, unsigned b);
 
 /* Renders frames of interleaved stereo at SND_RATE. */
 void snd_render(struct snd_song *s, int16_t *out, unsigned frames);

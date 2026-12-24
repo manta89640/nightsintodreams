@@ -281,3 +281,20 @@ void tex_animate_chips(struct tex_state *t, uint32_t tick)
     t->chip_phase = (t->chip_phase + 1u) % (2 * CHIP_PALETTES);
     memcpy(t->vram + dst, t->chip_pal[t->chip_phase >> 1], 256);
 }
+
+void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours[16])
+{
+    if (!t->vram || model >= t->n_model)
+        return;
+    uint32_t dst = t->model[model].colr * 8u;
+    if (dst < 0x10000u || dst + 256u > t->clut_ofs || dst + 256u > TEX_VRAM_SIZE)
+        return;
+    uint8_t raw[32];
+    for (int i = 0; i < 16; i++) {
+        raw[2 * i] = (uint8_t)(colours[i] >> 8);
+        raw[2 * i + 1] = (uint8_t)colours[i];
+    }
+    build_clut(t->vram + dst, raw, t->fade_target, 0, 0);
+    t->changed_palette = t->model[model].colr;
+    t->palette_changes++;
+}

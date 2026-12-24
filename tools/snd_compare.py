@@ -140,6 +140,9 @@ class Steps:
             before = self.isr[after[0] - 1][1][ctl] if after and after[0] else None
             # started: playing another song than before (not that one ending); stopped: not
             # playing. A stop of a number that isn't playing changes nothing: the next interrupt
+            if c[0] > 2:        # it shows in the next notes only: before the start that follows it
+                out.append((self.port_step(after[0]) - R.SEQ_PERIOD // 2, c))
+                continue
             done = (lambda st: st[0] == "1" and st != before) if c[0] == 1 else (lambda st: st[0] == "0")
             i = next((i for i in after[:50] if done(self.isr[i][1][ctl])), after[0])
             # a start plays at that step; a stop lets its notes go as the driver takes it

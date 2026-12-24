@@ -1,11 +1,14 @@
 /* Normal dream scenery and the multipart Ideya models. Model pointers and
  * placement handlers are from PCOMH, RD*PH and the matching PRG*P overlay. */
 #include <string.h>
-#include "stage.h"
+#include "stage_internal.h"
 #include "be.h"
 #include "sprite.h"
 
 #define UNIT 65536
+
+void (*stage_draw_trace)(const struct stage_play *sp, uint32_t addr, unsigned frame,
+                         const uint8_t *points, unsigned size);
 
 /* poly_draw_model_color consumes a radius record before the vertices.
  * poly_draw_model starts at vertex zero. The two occur even within one
@@ -24,6 +27,7 @@ static void draw_part(struct stage_play *sp, uint32_t addr, int radius_scale,
         .attrs = gmem_at(&sp->mem, be32(h+16), np*16),
     };
     if (!m.points || !m.polygons || !m.attrs) return;
+    if (stage_draw_trace) stage_draw_trace(sp, addr, 0, m.points, (nv + !!radius_scale)*12);
     struct model_obj_params params = { .radius_scale = radius_scale, .sprite_scale = 0x100,
                                        .gouraud_base = shading };
     struct vdp1_zsort_list *zl = sp->draw->zl;
@@ -37,6 +41,16 @@ static void part(struct stage_play *sp, uint32_t addr, int radius_scale,
                  uint16_t shading, const uint8_t *points)
 {
     draw_part(sp, addr, radius_scale, shading, points, 0);
+}
+
+void stage_draw_model(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading)
+{
+    part(sp, addr, radius_scale ? radius_scale : 1, shading, NULL);
+}
+
+void stage_draw_model_points(struct stage_play *sp, uint32_t addr, uint16_t shading, const uint8_t *points)
+{
+    part(sp, addr, 0, shading, points);
 }
 
 static void store_word(uint8_t *p, uint32_t v)
@@ -93,51 +107,6 @@ static const uint8_t *pose(struct stage_play *sp, uint32_t a, uint32_t b,
         store_word(buf+k, v);
     }
     return buf;
-}
-
-/* 0603F370, 0603F5CC and 0603FCD4. The three hinged parts are spaced
- * a third of a turn apart. The other four use the same local origin. */
-void live_capture(struct stage_play *sp, struct obj_body *b, int absorbing, int draw)
-{
-    const uint8_t *keys = gmem_at(&sp->mem, absorbing ? 0x060400B0 : 0x06040094, absorbing ? 52 : 28);
-    const uint8_t *parts = gmem_at(&sp->mem, 0x060886CC, 28);
-    if (!keys || !parts) return;
-    unsigned end = absorbing ? 5 : 2;
-    unsigned phase = b->gfx;
-    if (phase >= (end << 16)) phase = 0;
-    if (!sp->gs.freeze) {
-        unsigned step = be32(keys + 8 + (phase >> 16)*8);
-        phase += math_fxmul(step, absorbing ? 0x14000 : 0x18000);
-        if (phase >= (end << 16)) phase -= (absorbing ? 2 : end) << 16;
-        b->gfx = phase;
-        b->rot_x -= 170;
-    }
-    if (!draw) return;
-    const uint8_t *k = keys + 4 + (phase >> 16)*8;
-    const uint8_t *from = gmem_at(&sp->mem, be32(k), 28);
-    const uint8_t *to = gmem_at(&sp->mem, be32(k+8), 28);
-    if (!from || !to) return;
-    int32_t sn, cs;
-    math_sincos(phase >> 1, &sn, &cs);
-    mtx_push(&sp->ms);
-    mtx_translate(&sp->ms, b->x, b->y - 152*UNIT - sn*8, b->z);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    mtx_rot_z(&sp->ms, b->rot_z);
-    for (unsigned i = 0; i < 7; i++) {
-        uint32_t addr = be32(parts + i*4);
-        const uint8_t *hdr = gmem_at(&sp->mem, addr, 20);
-        uint8_t buf[24*12];
-        if (!hdr || be32(hdr+4) > 24) continue;
-        const uint8_t *pts = pose(sp, be32(from+i*4), be32(to+i*4), be32(hdr+4), phase & 65535, buf);
-        if (!pts) continue;
-        mtx_push(&sp->ms);
-        if (i < 3 || i == 5) mtx_rot_y(&sp->ms, b->rot_x);
-        if (i >= 1 && i < 3) mtx_rot_y(&sp->ms, 0x5555);
-        if (i == 2) mtx_rot_y(&sp->ms, 0x5555);
-        part(sp, addr, 0, 0x1A98, pts);
-        mtx_pop(&sp->ms);
-    }
-    mtx_pop(&sp->ms);
 }
 
 /* The PRG loaders for these placements assign a model and forward to

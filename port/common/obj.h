@@ -89,6 +89,7 @@ struct obj_sys {
     struct obj_node dummy_node;       /* returned when the pool is empty (0x0600D140) */
     struct obj_node chain_dummy_node; /* same, for obj_chain_alloc (0x0600D340) */
     struct obj_list_head lists[OBJ_LIST_COUNT];
+    int32_t running;    /* the pool index of the object obj_run_list last ran */
     int32_t free_head;    /* -1 when the pool is empty */
     int32_t count;
 };

@@ -599,6 +599,18 @@ static void print_sprite_textures(const struct tex_state *tex, unsigned first, u
     }
 }
 
+/* One of the textures print_sprite_textures prints? Models have sprites of their own. */
+static int billboard_texture(const struct stage_play *sp, uint16_t srca)
+{
+    static const uint16_t ranges[3][2] = { { ITEM_TEX_FIRST, ITEM_TEX_LAST }, { 0x181, 0x18A }, { 0x218, 0x220 } };
+    for (int r = 0; r < 3; r++) {
+        if ((r == 1 && sp->gs.stage != 0) || (r == 2 && sp->gs.stage != 6)) continue;
+        for (unsigned id = ranges[r][0]; id <= ranges[r][1]; id++)
+            if (sp->tex.sprite[id - 1].srca == srca) return 1;
+    }
+    return 0;
+}
+
 static void print_billboards(const struct stage_play *sp, int tick)
 {
     if ((tick & 3) == 0) {
@@ -607,7 +619,7 @@ static void print_billboards(const struct stage_play *sp, int tick)
     }
     for (unsigned i = 0; i < draw_zl.count; i++) {
         const struct vdp1_cmd *c = &draw_cmds[i];
-        if ((c->ctrl & 15) == 1)
+        if ((c->ctrl & 15) == 1 && billboard_texture(sp, c->srca))
             printf("%d %u %u %u %u %u %u %u %u %u %u\n", tick, c->ctrl, c->pmod, c->colr,
                    c->srca, c->size, (uint16_t)c->xa, (uint16_t)c->ya, (uint16_t)c->xc,
                    (uint16_t)c->yc, ((uint32_t)c->z_bucket << 16) | c->fine_z);
@@ -749,19 +761,19 @@ static void test_grabber(struct stage_play *sp, const struct stage_files *f, int
     sp->paraloop = &loop;
     sp->paraloop_live = -1;
     live_tick(sp);
-    if (sp->live.enemies != 1 || sp->live.score != 200 || o->handler_id != 0x0603C594) abort();
+    if (sp->live.enemies != 1 || sp->score.points != 200 || o->handler_id != 0x0603C594) abort();
     sp->paraloop_live = 0;
     sp->paraloop = NULL;
     int count = sys->count;
     for (int t = 0; t < 65; ++t) o->handler(sys, o, sp);
-    if (sys->count != count-1 || sp->live.score != 200) abort();
+    if (sys->count != count-1 || sp->score.points != 200) abort();
 }
 
 /* Isolate the objective transitions from steering. Visit each capture with
  * 20 chips, run its absorption timer, and return the Ideya to the palace. */
 static void test_live_mares(struct stage_play *sp, const struct stage_files *f, int stage)
 {
-    if (!stage_start_live(sp, f, stage) || sp->live.score || sp->mare ||
+    if (!stage_start_live(sp, f, stage) || sp->score.points || sp->mare ||
         sp->live.status != LIVE_FLYING || sp->gs.time_left != 7200) abort();
     /* A press and release between simulation ticks must survive once. */
     live_input(sp, PAD_L, PAD_L);
@@ -793,6 +805,16 @@ static void test_live_mares(struct stage_play *sp, const struct stage_files *f, 
         if (cap->handler_id != 0x0603F5CC) abort();
         for (int t = 0; t < 20; ++t) cap->handler(sys, cap, sp);
         if (sp->chips_held || sp->chips_needed || sp->dualized != 1) abort();
+        /* the time bonus is given on the next tick */
+        if (!(sp->score.event & MARE_CAPTURE_BROKEN)) abort();
+        sp->score.event = 0;
+        sp->score.points = 1000 * (mare + 1);
+        /* No time passes here, so what the Capture threw out is cleared by hand. */
+        for (i = sys->lists[OBJ_LIST_EFFECT].head_idx; i >= 0;) {
+            struct obj_node *o = &sys->pool[i];
+            i = o->next_idx;
+            if (o->handler_id != 0x0603F5CC) obj_free(sys, o);
+        }
         pl->course_pos = palace->b.course_pos;
         pl->course = palace->b.course;
         pl->x = palace->b.x;
@@ -802,7 +824,7 @@ static void test_live_mares(struct stage_play *sp, const struct stage_files *f, 
         palace->handler(sys, palace, sp);
         if (sp->gs.time_left != 7200) abort();
     }
-    if (sp->live.status != LIVE_CLEAR || sp->live.score != 4000) abort();
+    if (sp->live.status != LIVE_CLEAR || sp->score.points || score_total(sp) != 10000) abort();
     live_tick(sp);
     if (sp->gs.time_left != 7200) abort();
 }
@@ -1156,11 +1178,11 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         if (tick == 181 && pattern == 0 && start == sp->pl_obj->b.course_pos) abort();
     }
     if (empty || drops || !high || sp->gs.demo.mode || sp->gs.demo.buf) abort();
-    if (pattern == 3 && (tick != 7200 || sp->live.status != LIVE_TIMEOUT || sp->live.score)) abort();
-    if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !sp->live.score ||
+    if (pattern == 3 && (tick != 7200 || sp->live.status != LIVE_TIMEOUT || sp->score.points)) abort();
+    if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !sp->score.points ||
                          start == sp->pl_obj->b.course_pos)) abort();
     printf("stage %d pattern %d t%u status%d score%u chips%d stars%d rings%u kills%u max%u empty%u drops%u\n",
-           stage, pattern, tick, sp->live.status, sp->live.score, sp->chips_held, sp->stars_held,
+           stage, pattern, tick, sp->live.status, sp->score.points, sp->chips_held, sp->stars_held,
            sp->live.rings, sp->live.enemies, high, empty, drops);
     if (pattern == 3) {
         static const unsigned grab[] = {0x9390, 0, 0xBDDC, 0, 0, 0x8B4C};
@@ -1194,8 +1216,19 @@ static void print_scenery(struct stage_play *sp)
         } else if (i < 2) {
             live_palace(sp, &b);
         } else {
-            b.gfx = i == 2 ? 0 : i == 3 ? 0x14678 : 0x34567;
-            live_capture(sp, &b, i == 4, 1);
+            struct obj_node cap = { .b = b, .handler_id = i == 4 ? 0x0603F5CC : 0x0603F238 };
+            cap.b.gfx = (i == 2 ? 0 : i == 3 ? 0x14678 : 0x34567) + (i == 4 ? 0xFFF : 0xCCC);
+            int32_t s, c;
+            math_sincos((int16_t)(cap.b.gfx >> 1), &s, &c);
+            int32_t bob = -s * 32;      /* work0+0: the bob, +4: scale 1, +10: every petal */
+            for (int k = 0; k < 4; k++) cap.b.work0[k] = (uint8_t)(bob >> (24 - 8*k));
+            cap.b.work0[5] = 1;
+            cap.b.work0[10] = 7;
+            cap.b.work0[12] = 0xFF;     /* the wings' turn: -170 */
+            cap.b.work0[13] = 0x56;
+            sp->capture_pose.poses = i == 4 ? 0x060400B0 : 0x06040094;
+            sp->capture_pose.at = (int32_t)cap.b.gfx;
+            capture_draw(sp, &cap);
         }
         if (sp->ms.depth || !draw_zl.count) abort();
         printf("%u\n", draw_zl.count);
@@ -1385,7 +1418,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "live", "scenery", "player_draw", "light", "tex", "sfx")]
+    "spawn", "stage", "score", "rings", "capture", "objects", "live", "scenery", "player_draw", "light", "tex", "sfx")]
 
 
 def build_harness(tmpdir):
@@ -2199,14 +2232,18 @@ def test_scenery(exe, stage):
             assert expected == got, (i, j, expected, got)
 
 
-def test_live_flight(exe):
+def fly(exe, stage, pattern):
+    cmd = [exe, "live", *stage_files(stage), str(stage), "20", str(pattern)]
+    line = subprocess.check_output(cmd, text=True)
+    return int(line.split("kills")[1].split()[0])
+
+
+def test_live_flight(exe, jobs):
     """Exercise all stages with no replay, past the one-minute demo limit."""
-    defeats = 0
-    for stage, *_ in NORMAL_STAGES:
-        for pattern in range(5):
-            cmd = [exe, "live", *stage_files(stage), str(stage), "20", str(pattern)]
-            line = subprocess.check_output(cmd, text=True)
-            defeats += int(line.split("kills")[1].split()[0])
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(jobs) as pool:
+        defeats = sum(pool.map(lambda flight: fly(exe, *flight),
+                               [(stage, pattern) for stage, *_ in NORMAL_STAGES for pattern in range(5)]))
     assert defeats, "no enemies defeated in live flight"
 
 
@@ -2361,11 +2398,71 @@ def test_demo_replay(exe, ticks, jobs):
         return [(st, f.result()) for st, f in zip(stages, futs)]
 
 
+PARTS = ("functions", "scenery", "live", "items", "replay")
+
+
+def run_functions(exe, args):
+    n_obj = test_obj(exe, args.nights)
+    print(f"  [PASS] obj_*: {n_obj} differential checks exact")
+    n_demo = test_demo_input(exe, args.nights, ticks=600)
+    print(f"  [PASS] game_demo_step (func_0602FD70): {n_demo} ticks across 6 DEMOs exact")
+    n_anim = test_anim(exe, args.nights)
+    print(f"  [PASS] anim_step (func_06029B94): {n_anim} motion ticks (45 joints + root) exact")
+    n_path = test_paths(exe, args.nights)
+    print(f"  [PASS] path_eval & path_place_obj: {n_path} queries across 6 stages exact")
+    n_math = test_math_vel_cam(exe, args.nights)
+    print(f"  [PASS] math/vel/cam (atan2, angle_step, func_06024612, cam): {n_math} checks exact")
+    n_ground = test_ground(exe)
+    print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
+    n_sp_steps, n_sp_objs = test_spawn(exe, args.nights)
+    print(f"  [PASS] stage spawner (func_060111D0, func_06011538/158C): {n_sp_steps} steps ({n_sp_objs} stage objs) exact")
+    test_enemy_spiral(exe, args.nights)
+    print("  [PASS] enemy paraloop spirals (func_0603C4E2, func_0603C594) exact over 256 ticks")
+
+
+def run_scenery(exe, args):
+    test_stage_shading(exe)
+    print("  [PASS] all six stage Gouraud uploads match func_060114EC")
+    test_scenery(exe, 4)
+    test_scenery(exe, 8)
+    print("  [PASS] palace, Capture, cannon and gate vertices exact in ten poses")
+
+
+def run_live(exe, args):
+    test_live_flight(exe, args.jobs)
+    print("  [PASS] 30 live flights, 9 scripted enemy encounters and all 24 mare transitions")
+
+
+def run_items(exe, args):
+    from concurrent.futures import ProcessPoolExecutor
+    test_item_flight(exe, args.nights)
+    print("  [PASS] attracted chip and star flight (func_06042D30) with matched seeds")
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        commands = sum(pool.map(test_billboards, [exe] * len(GRD_STEMS), GRD_STEMS))
+    print(f"  [PASS] billboards: pickup textures, chip palettes and {commands} commands across 6 stages exact")
+
+
+def run_replay(exe, args):
+    for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
+        name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]
+        for what, got, floor, dv in (("", matched, EXACT_TICKS, div),
+                                     (" draw:", d_matched, EXACT_DRAW_TICKS, d_div)):
+            line = f"  DEMO{stage:02d} ({name}){what} start state and {got}/{total} ticks exact"
+            if dv:
+                t, field, off, g, c = dv
+                line += f"; first divergence at tick {t}: {field}+{off}: game {g}, C {c}"
+            want = min(floor[stage], total)
+            assert got >= want, f"DEMO{stage:02d} regressed: {got} < {want} ticks exact\n{line}"
+            print("  [PASS]" + line[1:])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--replay-ticks", type=int, default=3600,
                     help="60 Hz ticks per DEMO to replay (default 3600, the whole demo)")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--part", choices=PARTS, action="append",
+                    help="run only this part (may be given again); the parts don't depend on each other")
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -2375,53 +2472,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmpdir:
         exe = build_harness(tmpdir)
 
-        n_obj = test_obj(exe, nights_bytes)
-        print(f"  [PASS] obj_*: {n_obj} differential checks exact")
-
-        n_demo = test_demo_input(exe, nights_bytes, ticks=600)
-        print(f"  [PASS] game_demo_step (func_0602FD70): {n_demo} ticks across 6 DEMOs exact")
-
-        n_anim = test_anim(exe, nights_bytes)
-        print(f"  [PASS] anim_step (func_06029B94): {n_anim} motion ticks (45 joints + root) exact")
-
-        n_path = test_paths(exe, nights_bytes)
-        print(f"  [PASS] path_eval & path_place_obj: {n_path} queries across 6 stages exact")
-
-        n_math = test_math_vel_cam(exe, nights_bytes)
-        print(f"  [PASS] math/vel/cam (atan2, angle_step, func_06024612, cam): {n_math} checks exact")
-
-        n_ground = test_ground(exe)
-        print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
-        n_sp_steps, n_sp_objs = test_spawn(exe, nights_bytes)
-        print(f"  [PASS] stage spawner (func_060111D0, func_06011538/158C): {n_sp_steps} steps ({n_sp_objs} stage objs) exact")
-
-        test_enemy_spiral(exe, nights_bytes)
-        print("  [PASS] enemy paraloop spirals (func_0603C4E2, func_0603C594) exact over 256 ticks")
-        test_stage_shading(exe)
-        print("  [PASS] all six stage Gouraud uploads match func_060114EC")
-        test_scenery(exe, 4)
-        test_scenery(exe, 8)
-        print("  [PASS] palace, Capture, cannon and gate vertices exact in ten poses")
-        test_live_flight(exe)
-        print("  [PASS] 30 live flights, 9 scripted enemy encounters and all 24 mare transitions")
-        test_item_flight(exe, nights_bytes)
-        print("  [PASS] attracted chip and star flight (func_06042D30) with matched seeds")
-        from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-            commands = sum(pool.map(test_billboards, [exe] * len(GRD_STEMS), GRD_STEMS))
-        print(f"  [PASS] billboards: pickup textures, chip palettes and {commands} commands across 6 stages exact")
-
-        for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
-            name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]
-            for what, got, floor, dv in (("", matched, EXACT_TICKS, div),
-                                         (" draw:", d_matched, EXACT_DRAW_TICKS, d_div)):
-                line = f"  DEMO{stage:02d} ({name}){what} start state and {got}/{total} ticks exact"
-                if dv:
-                    t, field, off, g, c = dv
-                    line += f"; first divergence at tick {t}: {field}+{off}: game {g}, C {c}"
-                want = min(floor[stage], total)
-                assert got >= want, f"DEMO{stage:02d} regressed: {got} < {want} ticks exact\n{line}"
-                print("  [PASS]" + line[1:])
+        args.nights = nights_bytes
+        for part in args.part or PARTS:
+            globals()["run_" + part](exe, args)
 
     dt = time.monotonic() - t0
     print(f"ALL GAME PORT TESTS PASSED ({dt:.2f}s)")

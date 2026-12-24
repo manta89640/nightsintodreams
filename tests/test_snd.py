@@ -18,10 +18,13 @@ for each stage's song against the real driver on an emulated SCSP:
            one every 150 ms on control numbers 1-7 in turn, every fourth stopped
            (tools/snd_render.py effect_script): the effects' notes, and the music's
            that they take slots from, must pair the same way
+  links    and with the rising sounds of rings, chips and stars in a link (link_script)
 """
+import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,19 +50,23 @@ def run(label: str, cmd: list) -> bool:
 
 
 def against_reference(tmp: Path, replay: Path) -> bool:
-    ok = True
+    jobs = []
     for stage in sorted(R.STAGES):
         seq = R.PRS / f"{stage}SEQ.BIN"
         if not seq.exists():
             continue
         playlist, parts, _ = R.song(stage, R.seq_banks(seq.read_bytes()), None, [0])
-        ok &= check_stage(tmp, replay, stage, playlist, parts, ())
-        ok &= check_stage(tmp, replay, stage, playlist, parts, R.effect_script(stage))
-    return ok
+        for what, cmds in (("", ()), ("effects", R.effect_script(stage)), ("a link", R.link_script(stage))):
+            work = tmp / f"{stage}{len(jobs)}"
+            work.mkdir()
+            jobs.append((work, replay, stage, playlist, parts, cmds, what))
+    R.build()               # once, before the jobs that use it
+    with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        return all(list(pool.map(check_stage, *zip(*jobs))))
 
 
-def check_stage(tmp: Path, replay: Path, stage: str, playlist, parts, cmds) -> bool:
-    name = f"{stage} with effects" if cmds else stage
+def check_stage(tmp: Path, replay: Path, stage: str, playlist, parts, cmds, what="effects") -> bool:
+    name = f"{stage} with {what}" if cmds else stage
     # at the Saturn's own speed, with the effect: what the SCSP makes of the driver's writes
     C.run_ref(stage, playlist, parts, SECONDS, tmp / "ref.wav", tmp / "ref.log", speed=1, ram=tmp / "ram.bin",
               cmds=cmds)

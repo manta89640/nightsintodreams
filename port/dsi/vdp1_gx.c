@@ -25,10 +25,22 @@
  * a frame changes PLTT_BASE without remapping bank E during rendering. */
 #define LUT_CHIP_START ((LUT_DYN_END - LUT_DYN_START) + (LUT_LAND_END - LUT_LAND_START))
 #define LUT_LIGHT_START (LUT_CHIP_START + CHIP_PALETTES * 256)
-#define LIGHT_COUNT ((65536 - LUT_LIGHT_START) / 32)
+/* The last 16 colours are VDP2's, for the one bank of its colour RAM that sprites use
+ * (the score popups' words, in VDP1 colour mode 0). */
+#define LUT_BANK_START (65536 - 32)
+#define BANK_COLR 0x0010
+#define LIGHT_COUNT ((LUT_BANK_START - LUT_LIGHT_START) / 32)
 _Static_assert(LIGHT_COUNT > 0 && LIGHT_COUNT <= 255, "invalid palette bank E layout");
 static uint8_t highlights[LUT_CHIP_START/32];
 static struct tex_gains gains[LIGHT_COUNT];
+
+/* A palette the game changed (tex_set_palette), at all eight fog levels: bank E can be
+ * written only while the 3D engine isn't drawing, so the vblank interrupt copies it. */
+#define CHANGED_COLOURS (8 * 16)
+static uint16_t changed[CHANGED_COLOURS];
+static uint32_t changed_at;             /* halfwords into bank E */
+static volatile bool changed_pending;
+static uint32_t changes_seen;
 
 #define TEX_SLOTS 1024
 #define BANK      (128 * 1024)
@@ -59,6 +71,8 @@ static unsigned dropped;       /* textures that didn't fit */
 
 static int32_t lut_offset(uint16_t colr)
 {
+    if (colr == BANK_COLR)
+        return LUT_BANK_START;
     if ((uint16_t)(colr - chip_colr) < 32u)
         return LUT_CHIP_START + (textures->chip_phase >> 1) * 256 + (colr - chip_colr) * 8;
     uint32_t a = (uint32_t)colr * 8;
@@ -132,6 +146,7 @@ void vdp1_gx_upload_begin(const struct tex_state *t, int live)
     tex_used = 0;
     dropped = 0;
 
+    changed_pending = false;
     vramSetBankE(VRAM_E_LCD);
     unsigned n = 0;
     for (uint32_t a = LUT_DYN_START; a < LUT_DYN_END; a += 2)
@@ -143,9 +158,18 @@ void vdp1_gx_upload_begin(const struct tex_state *t, int live)
             VRAM_E[n++] = be16(t->chip_pal[i] + j) & 0x7FFF;
     memset(highlights, 0, sizeof highlights);
     if (live) upload_highlights(t);
+    changes_seen = t->palette_changes;
     vramSetBankE(VRAM_E_TEX_PALETTE);
     vramSetBankA(VRAM_A_LCD);
     vramSetBankC(VRAM_C_LCD);
+}
+
+void vdp1_gx_upload_bank(const uint8_t *cram)
+{
+    vramSetBankE(VRAM_E_LCD);
+    for (unsigned i = 0; i < 16; i++)
+        VRAM_E[LUT_BANK_START / 2 + i] = be16(cram + 2 * (BANK_COLR + i)) & 0x7FFF;
+    vramSetBankE(VRAM_E_TEX_PALETTE);
 }
 
 /* Queue distinct pixel rectangles. Palettes and horizontal/vertical flips
@@ -473,8 +497,37 @@ PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
 
 static unsigned list_words;
 
+void vdp1_gx_vblank(void)
+{
+    if (!changed_pending)
+        return;
+    vramSetBankE(VRAM_E_LCD);
+    for (unsigned i = 0; i < CHANGED_COLOURS; i++)
+        VRAM_E[changed_at + i] = changed[i];
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    changed_pending = false;
+}
+
+static void take_palette_change(void)
+{
+    if (!textures || changes_seen == textures->palette_changes)
+        return;
+    changes_seen = textures->palette_changes;
+    int32_t off = lut_offset(textures->changed_palette);
+    if (off < 0 || off + CHANGED_COLOURS * 2 > LUT_CHIP_START)
+        return;
+    changed_pending = false;            /* while it is filled in */
+    for (unsigned i = 0; i < CHANGED_COLOURS; i++)
+        changed[i] = be16(vram + 8u * textures->changed_palette + 2 * i) & 0x7FFF;
+    changed_at = (uint32_t)off / 2;
+    for (unsigned fog = 0; fog < 8; fog++)
+        highlights[off / 32 + fog] = 0;     /* the brighter copy has the old colours */
+    changed_pending = true;
+}
+
 void vdp1_gx_finish(void)
 {
+    take_palette_change();
     *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
     *wp++ = 0;
     list_words = (unsigned)(wp - list);

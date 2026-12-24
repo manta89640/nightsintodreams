@@ -17,6 +17,7 @@ struct land;
 void vdp1_gx_upload_land(const struct land *land, uint16_t size, uint16_t pmod);
 void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod);
 void vdp1_gx_upload_end(void);
+void vdp1_gx_upload_bank(const uint8_t *cram);   /* sprites' colours in VDP2's colour RAM */
 
 /* One frame: commands in VDP1 drawing order. gouraud is the command's 4
  * colours, or NULL to read them from CMDGRDA. */
@@ -33,6 +34,7 @@ unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices);
  * engine has the whole list. */
 void vdp1_gx_finish(void);
 void vdp1_gx_send(void);
+void vdp1_gx_vblank(void);    /* for the vblank interrupt: palettes the game changed */
 void vdp1_gx_wait(void);      /* until the last frame's list is in the 3D engine */
 
 unsigned vdp1_gx_missing(void);   /* commands drawn untextured: texture not uploaded */

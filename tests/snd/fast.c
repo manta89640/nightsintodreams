@@ -78,10 +78,7 @@ static bool only_hybrid;       /* --only-hybrid */
 static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
 {
     for (; *next < ncmd && cmd[*next].at <= sample; ++*next) {
-        if (cmd[*next].op == 1)
-            snd_effect_start(s, cmd[*next].ctl, cmd[*next].bank, cmd[*next].song);
-        else
-            snd_effect_stop(s, cmd[*next].ctl);
+        snd_effect_command(s, cmd[*next].op, cmd[*next].ctl, cmd[*next].bank, cmd[*next].song);
     }
 }
 

@@ -30,6 +30,8 @@ struct tex_state {
     unsigned boot_models, boot_frames; /* before appending the stage lists */
     uint8_t chip_pal[CHIP_PALETTES][256]; /* 16 colours at eight fog levels, big-endian */
     uint8_t chip_phase;            /* 0..23, two steps per palette */
+    uint16_t changed_palette;      /* CMDCOLR of what tex_set_palette last wrote, */
+    uint32_t palette_changes;      /* and how many times it has */
     uint32_t palace_shading;       /* last source copied to the palace's Gouraud tables */
     uint32_t pix_ofs;              /* GBR_TEX_VRAM_OFS: next pixels */
     uint32_t clut_ofs;             /* GBR_TEX_VRAM_PTR - VDP1_VRAM: next colour table */
@@ -46,6 +48,9 @@ void tex_load_dream_name(struct tex_state *t, uint8_t stage);
 
 /* func_0603D336: advance the chip palette every fourth game tick. */
 void tex_animate_chips(struct tex_state *t, uint32_t tick);
+
+/* vdp1_build_fog_cluts on a model texture's palette, from 16 new colours. */
+void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours[16]);
 
 void tex_load_shading(struct tex_state *t, uint8_t stage);
 void tex_animate_shading(struct tex_state *t, unsigned tick, unsigned mare);

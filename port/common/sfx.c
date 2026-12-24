@@ -21,3 +21,15 @@ void sfx_stop(unsigned ctl)
     if (route.stop)
         route.stop(route.user, ctl);
 }
+
+void sfx_transpose(unsigned ctl, unsigned semitones)
+{
+    if (route.transpose)
+        route.transpose(route.user, ctl, semitones);
+}
+
+void sfx_pan(unsigned ctl, unsigned pan)
+{
+    if (route.pan)
+        route.pan(route.user, ctl, pan);
+}

@@ -78,7 +78,7 @@ struct game_state {
     uint8_t draw_pass;      /* GBR_DRAW_PASS (+0x06E): 1 on the frame that draws */
     int8_t pause_lock;      /* GBR_PAUSE_LOCK (+0x07F) */
     uint8_t debug_opts;     /* GBR_DEBUG_OPTS (+0x095) */
-    uint32_t play_time;     /* GBR_PLAY_TIME (+0x2C8) */
+    uint32_t play_time;     /* GBR_PLAY_TIME (+0x2C8): ticks since the mare's Capture came */
 
     struct pad_state pad1;
     struct demo_replay demo;

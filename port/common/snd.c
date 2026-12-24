@@ -841,7 +841,10 @@ static void start_layer(struct snd_song *s, unsigned n, struct layer_slot *ls, u
     }
     /* The bend isn't in yet: the pitch pass adds it, when it differs from what
      * it last wrote for this slot. */
-    slot_write(s, n, 8, pitch_reg(key, l[25], pitch));
+    /* 0x3A6C: transposed, unless that goes past the last key. The pitch pass
+     * doesn't know of it: a voice that slides or wavers falls back to its key. */
+    unsigned moved = key + (q ? s->seq[q].transpose : 0);
+    slot_write(s, n, 8, pitch_reg(moved & 0x80 ? key : moved & 0x7F, l[25], pitch));
 }
 
 /* FM input: the stack position of another layer's slot, relative to this one (0x37C8).
@@ -1461,6 +1464,30 @@ bool snd_effect_stop(struct snd_song *s, unsigned ctl)
     seq_stop(s, ctl);
     act(s);
     return true;
+}
+
+void snd_effect_transpose(struct snd_song *s, unsigned ctl, unsigned semitones)
+{
+    if (ctl != 0 && ctl < SND_SEQS)
+        s->seq[ctl].transpose = (uint8_t)semitones;
+}
+
+void snd_effect_unpan(struct snd_song *s, unsigned ctl)
+{
+    if (ctl < SND_SEQS)
+        for (int c = 0; c < 16; c++)
+            s->seq[ctl].chan[c].pan &= 0x3F;
+}
+
+void snd_effect_command(struct snd_song *s, unsigned op, unsigned ctl, unsigned a, unsigned b)
+{
+    switch (op) {
+    case 1:    snd_effect_start(s, ctl, a, b); break;
+    case 2:    snd_effect_stop(s, ctl); break;
+    case 0x0E: snd_effect_unpan(s, ctl); break;
+    case 0x17: snd_effect_transpose(s, ctl, a); break;
+    default:   break;
+    }
 }
 
 /* The driver's timer B interrupt: note offs that are due, then each sequence's

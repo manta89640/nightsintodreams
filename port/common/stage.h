@@ -59,9 +59,29 @@ struct trail_point {
                           pushing NiGHTS stores the whole course_pos here */
 };
 
+/* D_0601A764: the score popups' 16 sprite sets, which the game writes in place. */
+#define POPUP_TEXT_ADDR 0x0601A764u
+#define POPUP_TEXT_SIZE (32 + 16 * 162)
+
+enum mare_event { MARE_CHIPS_GIVEN = 1, MARE_CAPTURE_BROKEN = 2, MARE_DONE = 4 };
+
+/* The points and the link (play_state, 0x060FFE50, and after). */
+struct score_state {
+    uint32_t points;         /* 0x060FFE90 */
+    int16_t links;           /* play_state+14 */
+    int8_t link_time;        /* play_state+2: ticks left to go on with the link */
+    int8_t popup_delay;      /* play_state+1: when the next popup may start */
+    uint8_t popup;           /* play_state+0: its sprite set */
+    uint8_t event;           /* play_state+10: what the mare came to last tick, enum mare_event */
+    uint32_t mare_points[4]; /* 0x060FFE98 */
+    uint8_t bonus_time;      /* GBR+108 bit 7: the Capture is broken, and points count double */
+    uint8_t popup_text[POPUP_TEXT_SIZE];
+};
+
 struct stage_play {
     struct game_state gs;
     struct live_state live;
+    struct score_state score;
     struct player_state pl;
     struct cam_state cam;
     struct path_table path;
@@ -145,6 +165,7 @@ struct stage_play {
     int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
     uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */
     uint32_t rng;            /* GBR+752: LCG RNG */
+    uint32_t rand_state;     /* math_rand's (0x060FFEF4) */
     uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */
     uint32_t nights_size;
@@ -170,6 +191,10 @@ struct stage_play {
         int16_t speed_w;     /* obj+70 */
         int32_t orbit_r;     /* obj+72 */
     } nightmaren;
+    struct {                 /* the Capture's parts as last posed (0x060F48F8); its petals share them */
+        uint32_t poses;
+        int32_t at;
+    } capture_pose;
     struct {                 /* Magnet manager (PRG6P 0x060BC4B4..0x060BC612) */
         uint8_t state;       /* 0=idle 0x060BC50C, 1=turn 0x060BC51C, 2=hold 0x060BC580, 3=return 0x060BC5B4 */
         int16_t target;      /* 0x060BC4B8 */
@@ -194,5 +219,7 @@ const uint8_t *stage_sprite_frame(const struct stage_play *sp, uint32_t gfx, uns
 
 /* One 60 Hz tick (game_frame). */
 void stage_tick(struct stage_play *sp);
+/* The points of all the mares so far. */
+uint32_t score_total(const struct stage_play *sp);
 
 #endif

@@ -80,6 +80,18 @@ def effect_script(stage: str) -> list[tuple[int, list[int]]]:
     return sorted(cmds, key=lambda c: c[0])
 
 
+def link_script(stage: str) -> list[tuple[int, list[int]]]:
+    """The commands of a long link, as the game sends them (func_0601A2BC): each ring,
+    half star ring, chip and star higher than the last on number 5, with a pan. No song
+    follows itself: snd_compare.py knows a start by its song."""
+    higher, pan = [0, 4, 2, 7, 4, 11, 7, 14, 11, 19], [0x0B, 0x13]
+    cmds = []
+    for i in range(48):
+        at, song = 44100 + 8820 * i, (17, 13, 15, 14)[i % 4]
+        cmds += [(at, [0x17, 5, higher[min(i % 12, 9)]]), (at, [0x0E, 5, 0x80 | pan[i & 1]]), (at, [1, 5, 1, song])]
+    return cmds
+
+
 def cmd_args(cmds, rate: int = 44100) -> list[str]:
     """--cmd options for tools/snd_render.c and tools/snd_ref, times converted to `rate`."""
     out = []

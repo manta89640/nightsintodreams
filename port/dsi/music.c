@@ -33,7 +33,7 @@
 #define VOICES      (0xFFFFu & ~BOTH)
 #define HALF        1024        /* the channels' volume of the renderer's output: half, as the voices */
 #define PLAYER_HZ   1000        /* how often the thread looks */
-#define COMMANDS    32          /* effects the main loop can have waiting for the thread */
+#define COMMANDS    64          /* commands the main loop can have waiting for the thread */
 
 _Static_assert(SOUND_CLOCK / MUSIC_TIMER == MUSIC_RATE && MUSIC_TIMER % 32 == 0 && TICK_FREQ == SYSTEM_CLOCK / 64,
                "the channels' rate");
@@ -57,7 +57,7 @@ static u32 render_seen, frames_seen;    /* the totals at the main loop's last lo
 
 /* The game's effects, from the main loop to the thread: one writer, one reader. */
 static struct {
-    uint8_t op, ctl, bank, song;
+    uint8_t op, ctl, a, b;      /* as snd_effect_command takes them */
 } command[COMMANDS];
 static volatile u32 command_head, command_tail;
 
@@ -142,10 +142,7 @@ static void render_locked(u32 until)
     for (; command_tail != command_head; command_tail++) {
         __sync_synchronize();
         const typeof(command[0]) *c = &command[command_tail % COMMANDS];
-        if (c->op)
-            snd_effect_start(&fast.song, c->ctl, c->bank, c->song);
-        else
-            snd_effect_stop(&fast.song, c->ctl);
+        snd_effect_command(&fast.song, c->op, c->ctl, c->a, c->b);
     }
     render_total_us += us_since(t0);
     mutexUnlock(&render_lock);
@@ -194,15 +191,15 @@ static int player_main(void *arg)
     return 0;
 }
 
-static void queue_command(unsigned op, unsigned ctl, unsigned bank, unsigned song)
+static void queue_command(unsigned op, unsigned ctl, unsigned a, unsigned b)
 {
     u32 head = command_head;
     if (head - command_tail >= COMMANDS)
-        return;                 /* the thread is 32 effects behind: this one is lost */
+        return;                 /* the thread is that many behind: this one is lost */
     command[head % COMMANDS].op = (uint8_t)op;
     command[head % COMMANDS].ctl = (uint8_t)ctl;
-    command[head % COMMANDS].bank = (uint8_t)bank;
-    command[head % COMMANDS].song = (uint8_t)song;
+    command[head % COMMANDS].a = (uint8_t)a;
+    command[head % COMMANDS].b = (uint8_t)b;
     __sync_synchronize();
     command_head = head + 1;
 }
@@ -216,10 +213,22 @@ static void effect_play(void *user, unsigned ctl, unsigned bank, unsigned song)
 static void effect_stop(void *user, unsigned ctl)
 {
     (void)user;
-    queue_command(0, ctl, 0, 0);
+    queue_command(2, ctl, 0, 0);
 }
 
-static const struct sfx_sink effects = { effect_play, effect_stop, NULL };
+static void effect_transpose(void *user, unsigned ctl, unsigned semitones)
+{
+    (void)user;
+    queue_command(0x17, ctl, semitones, 0);
+}
+
+static void effect_pan(void *user, unsigned ctl, unsigned pan)
+{
+    (void)user;
+    queue_command(0x0E, ctl, pan, 0);
+}
+
+static const struct sfx_sink effects = { effect_play, effect_stop, effect_transpose, effect_pan, NULL };
 
 void music_stop(void)
 {

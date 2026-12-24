@@ -177,19 +177,21 @@ bool landview_enter(bool live)
         vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
     for (unsigned i = 0; i < play.tex.boot_frames && i < TEX_FRAMES_MAX; i++)
         vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
-    upload_sprites(ITEM_TEX_FIRST, ITEM_TEX_LAST);
     if (stage == 0)                         /* PRG1P 0x060B837A, 840C, 8464 */
         upload_sprites(0x181, 0x18A);
     if (stage == 6)                         /* PRG4P 0x060BBAD6, frames 0..7 */
         upload_sprites(0x218, 0x220);
     if (live)
         live_textures(&play, upload_entry);
+    else
+        object_textures(&play, upload_entry);
     vdp1_gx_upload_end();
     unsigned used;
     vdp1_gx_tex_stats(&used, &dropped);
     plat_log("tex KB: land %u, all %u, dropped %u\n", land_used >> 10, used >> 10, dropped);
 
     bool sky = sky_load(stage);
+    vdp1_gx_upload_bank(sky_cram());
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */
     return dropped == 0;
@@ -214,11 +216,11 @@ static void flight_guide(void)
     if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
         printf("  %s\n  Score %u\n  %u rings   %u enemies\n",
                play.live.status == LIVE_CLEAR ? "Stage clear!" : "Time up!",
-               play.live.score, play.live.rings, play.live.enemies);
+               (unsigned)score_total(&play), play.live.rings, play.live.enemies);
         action = "Retry";
     } else if (play.live.status == LIVE_PAUSED) {
         printf("  Paused\n  Score %u\n  %u rings   %u enemies\n",
-               play.live.score, play.live.rings, play.live.enemies);
+               (unsigned)score_total(&play), play.live.rings, play.live.enemies);
         action = "Resume";
     } else if (play.live.acrobat_ticks) {
         printf("  Acrobat time!\n  Tap L or R for tricks.\n\n");
