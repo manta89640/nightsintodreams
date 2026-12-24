@@ -300,6 +300,8 @@ The check build still uses recorded input for the original differential comparis
   (`0603C4E2` and `0603C594`). A dash sends it tumbling for one second. Ground
   rebounds are approximate and the subsequent stun sequence is still missing.
   An enemy hit can cost the player five seconds.
+- The DSi keeps the counts on the lower screen, over a night sky (`port/common/panel.c`): only
+  links, the acrobat time and the last ten seconds show over the flight.
 - The DSi HUD uses the game's numeral, pickup, link, Ideya and gauge textures. Score, bonus
   timing, trails, absorption particles and explosions are approximations. The original text
   layers and the full set of stage-specific effects remain open.

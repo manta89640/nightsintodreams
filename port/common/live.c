@@ -439,19 +439,13 @@ static void rect(const struct stage_play *sp, int x, int y, int w, int h, unsign
     vdp1_zsort_insert(sp->draw->zl, &c, 0);
 }
 
-static void live_hud(const struct stage_play *sp)
+static void live_counts(const struct stage_play *sp)
 {
     const struct live_state *l = &sp->live;
-    unsigned seconds = (sp->gs.time_left + 59) / 60;
-    /* Dark backplates keep small white digits legible over snow and clouds. */
     rect(sp, 7, 5, 77, 17, 0x3005);
-    rect(sp, 152, 4, 48, 22, 0x3005);
     rect(sp, 302, 5, 28, 17, 0x3005);
     rect(sp, 293, 24, 37, 17, 0x3005);
     number(sp, l->status == LIVE_CLEAR ? score_total(sp) : sp->score.points, 81, 6, 7, 0);
-    if (seconds <= 10 && (sp->gs.tick_count & 16))
-        rect(sp, 150, 3, 52, 24, 0x181B);
-    number(sp, seconds, 199, 5, 3, 1);
     sprite(sp, CHIP_TEX_ID, 286, 6, 17, 17, 0);
     number(sp, sp->chips_held, 327, 6, 2, 0);
     sprite(sp, ITEM_TEX_FIRST, 274, 25, 16, 16, 0);
@@ -462,6 +456,22 @@ static void live_hud(const struct stage_play *sp)
     }
     sprite(sp, 31, 124, 206, 104, 9, 0);
     if (sp->dash_stock) sprite(sp, 32, 126, 209, sp->dash_stock, 3, 0);
+}
+
+static void live_hud(const struct stage_play *sp)
+{
+    const struct live_state *l = &sp->live;
+    unsigned seconds = (sp->gs.time_left + 59) / 60;
+    /* Dark backplates keep small white digits legible over snow and clouds. With the counts
+     * on a second screen, only what needs an answer at once stays: the last seconds, the
+     * links and the acrobat time. */
+    if (!l->panel || seconds <= 10) {
+        rect(sp, 152, 4, 48, 22, 0x3005);
+        if (seconds <= 10 && (sp->gs.tick_count & 16))
+            rect(sp, 150, 3, 52, 24, 0x181B);
+        number(sp, seconds, 199, 5, 3, 1);
+    }
+    if (!l->panel) live_counts(sp);
     if (sp->score.links > 1) {
         number(sp, sp->score.links - 1, 63, 49, 1, 1);
         sprite(sp, 30, 65, 48, 56, 23, 0);

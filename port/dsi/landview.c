@@ -10,6 +10,7 @@
 #include "common/stage.h"
 #include "common/terrain.h"
 #include "frame.h"
+#include "hud.h"
 #include "landtex.h"
 #include "music.h"
 #include "platform/platform.h"
@@ -132,6 +133,7 @@ static bool restart_stage(bool live)
     };
     vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
     play.draw = &body_draw;
+    play.live.panel = live;                 /* the counts go on the lower screen */
     return true;
 }
 
@@ -198,49 +200,13 @@ bool landview_enter(bool live)
     return dropped == 0;
 }
 
-/* The console is the 32x24 tile layer on the lower screen. Leave it
- * alone between status changes so flight doesn't pay for text rendering. */
-static void flight_guide(void)
-{
-    static const char *const names[] = {
-        "Spring Valley", "Frozen Bell", "Mystic Forest",
-        "Splash Garden", "Soft Museum", "Stick Canyon",
-    };
-    static unsigned last;
-    unsigned key = (play.gs.stage << 24) | (play.live.status << 16) |
-                   (play.mare << 8) | play.chips_needed | (play.live.acrobat_ticks ? 128 : 0);
-    if (!play.live.status || (tick && last == key)) return;
-    last = key;
-    consoleClear();
-    printf("\n  NiGHTS into Dreams...\n\n  %s\n  Mare %d / 4\n\n", names[play.gs.stage/2], play.mare + 1);
-    const char *action = "Pause";
-    if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
-        printf("  %s\n  Score %u\n  %u rings   %u enemies\n",
-               play.live.status == LIVE_CLEAR ? "Stage clear!" : "Time up!",
-               (unsigned)score_total(&play), play.live.rings, play.live.enemies);
-        action = "Retry";
-    } else if (play.live.status == LIVE_PAUSED) {
-        printf("  Paused\n  Score %u\n  %u rings   %u enemies\n",
-               (unsigned)score_total(&play), play.live.rings, play.live.enemies);
-        action = "Resume";
-    } else if (play.live.acrobat_ticks) {
-        printf("  Acrobat time!\n  Tap L or R for tricks.\n\n");
-    } else if (play.chips_needed > 0) {
-        printf("  Bring blue chips to the\n  Ideya Capture.\n  %d more needed\n", (int)play.chips_needed);
-    } else {
-        printf("  Ideya freed!\n  Return to the palace.\n\n");
-    }
-    printf("\n  D-pad     Steer\n  A / B / Y Dash\n  L / R     Tricks\n\n"
-           "  Start     %s\n  Select    Another dream\n\n"
-           "  Loop around enemies or\n  dash through them to attack.\n", action);
-}
-
 void landview_music(void)
 {
     /* the stages' sound files go by other names than their landscapes */
     static const char *const stems[LANDTEX_STAGES] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
     music_play(stems[landtex_stage()]);
-    flight_guide();
+    if (play.live.status)
+        hud_open(&play);
 }
 
 /* One tick of the stage; whether it was a tick that draws. */
@@ -452,7 +418,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
             bool pause = play.live.status == LIVE_FLYING;
             play.live.status = pause ? LIVE_PAUSED : LIVE_FLYING;
             play.live.pending = 0;
-            flight_guide();
+            hud_draw(&play);
             landview_pace_reset();
         }
         if (play.live.status == LIVE_PAUSED) return;
@@ -467,7 +433,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
         return;
     }
 
-    if (!st && play.live.status) flight_guide();
+    if (!st && play.live.status) hud_draw(&play);
     uint64_t ts = plat_time_us();
     draw_sky();
     us_sky += plat_time_us() - ts;

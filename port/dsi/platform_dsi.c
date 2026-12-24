@@ -304,11 +304,27 @@ static void capture(uint32_t *copy, uint32_t source)
         copy[i] = src[i];
 }
 
+uint16_t *plat_new_shot(const char *label)
+{
+    unsigned n = dsi_report.n_shots;
+    uint16_t *copy = n < MAX_SHOTS ? malloc(SHOT_BYTES) : NULL;
+    if (copy) {
+        dsi_report.shots[n].addr = (uint32_t)copy;
+        snprintf(dsi_report.shots[n].label, sizeof dsi_report.shots[n].label, "%s", label);
+    }
+    return copy;
+}
+
+void plat_shot_done(void)
+{
+    DC_FlushRange((void *)dsi_report.shots[dsi_report.n_shots].addr, SHOT_BYTES);
+    dsi_report.n_shots++;
+    report_sync();
+}
+
 void plat_capture_screen(const char *label)
 {
-    if (dsi_report.n_shots == MAX_SHOTS)
-        return;
-    uint32_t *copy = malloc(SHOT_BYTES);
+    uint32_t *copy = (uint32_t *)plat_new_shot(label);
     if (!copy)
         return;
     /* Bank D may hold a background (sky.c): keep it, and capture the 3D
@@ -334,11 +350,5 @@ void plat_capture_screen(const char *label)
     }
     free(solid);
     free(saved_d);
-    DC_FlushRange(copy, SHOT_BYTES);
-
-    unsigned n = dsi_report.n_shots;
-    dsi_report.shots[n].addr = (uint32_t)copy;
-    snprintf(dsi_report.shots[n].label, sizeof dsi_report.shots[n].label, "%s", label);
-    dsi_report.n_shots = n + 1;
-    report_sync();
+    plat_shot_done();
 }

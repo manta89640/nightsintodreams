@@ -25,6 +25,7 @@ struct live_state {
     unsigned rings, enemies;
     uint16_t held, pending, acrobat_ticks, tricks, attract_ticks;
     uint8_t invulnerable, next_burst;
+    uint8_t panel;               /* the counts are on a second screen (panel.h) */
     struct live_burst bursts[12];
     struct dyn_tex_slot slots[20];
 };

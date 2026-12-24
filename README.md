@@ -70,7 +70,7 @@ palace with the freed Ideya. Fly through rings to recharge your dash and keep a 
 | Start | Pause, resume or retry after time runs out or the stage ends |
 | Select | Switch to a different random stage |
 
-The lower screen shows your objective and controls. This build covers the normal flight stages.
+The lower screen shows your score, time, chips, stars, Ideya, dash gauge and objective. This build covers the normal flight stages.
 You can dash into enemies or catch them in a paraloop. Paraloops also reveal hidden
 power-ups. Breakable objects release eight chips. Some enemies can grab, chase or strike
 you. Others still use simple patrols. Scenery interactions, scoring and visual effects

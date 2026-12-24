@@ -16,6 +16,7 @@
 #include "common/sdiv.h"
 #include "common/snd_stage.h"
 #include "frame.h"
+#include "hud.h"
 #include "landtex.h"
 #include "music.h"
 #include "view.h"
@@ -351,6 +352,7 @@ static bool pace_check(void)
     for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; i++)
         ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name, false);
     ok &= pace_run(0, 0, "Live", true);
+    hud_capture("panel");
     return ok;
 }
 

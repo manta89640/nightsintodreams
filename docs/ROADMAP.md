@@ -138,6 +138,8 @@ Next:
       the Saturn the nearest mesh hides the mesh behind it. The DS blends a 3D dot only with the
       one layer right behind it: under a lit storm or rainbow dot the clouds don't show through,
       and Mystic Forest's mist, in front of the 3D layer, makes the glass solid while it is lit.
+- [x] Live flight's counts on the lower screen, from the game's own HUD pieces over a night sky
+      drawn in code (`panel.c`, banks H and I). Only the parts that change are drawn and sent.
 - [ ] The rest of the backgrounds: Alps' rainbows (NBG1, a third layer: no VRAM left), the
       palette animations (Alps' shimmer at 0x060CAA00, Magnet's sky darkening with height at
       0x060CA600), the colour offset (-4 on every layer), the HUD layers
