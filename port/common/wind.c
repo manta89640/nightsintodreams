@@ -197,7 +197,19 @@ static void lift_leaves_init_handler(struct obj_sys *sys, struct obj_node *obj, 
 }
 
 /* ---- Wind currents (0x0603EDA0): they push NiGHTS along their roll ----
- * work0 is how hard, 16.16. Their sound, which gets louder nearby, isn't played yet. */
+ * work0 is how hard, 16.16. */
+
+static void current_sound(struct stage_play *sp, const struct obj_body *b)
+{
+    static const struct near_sound valley = { .range = 0x100, .ticks = 120, .loudest = 127, .voice = 2,
+                                              .ctl = 6, .bank = 3, .song = 11 };
+    static const struct near_sound others = { .range = 0x100, .ticks = 120, .loudest = 127, .voice = 4,
+                                              .ctl = 6, .bank = 3, .song = 13 };
+    if (sp->gs.stage == 0)
+        sfx_near(sp, b, &valley);
+    else if (sp->gs.stage == 12 || sp->gs.stage == 14)
+        sfx_near(sp, b, &others);
+}
 
 /* 0x0603EDB4 */
 static void current_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -206,6 +218,7 @@ static void current_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     const struct obj_body *b = &obj->b;
     if (spawn_check_despawn(&sp->spawn, sys, obj))
         return;
+    current_sound(sp, b);
     const struct obj_body *pl = &sp->pl_obj->b;
     if (pl->work0[6])       /* the child */
         return;

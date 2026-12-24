@@ -20,6 +20,7 @@
 #include "obj.h"
 #include "player.h"
 #include "player_draw.h"
+#include "sfx_near.h"
 #include "spawn.h"
 #include "terrain.h"
 
@@ -93,6 +94,7 @@ struct stage_play {
     struct game_state gs;
     struct live_state live;
     struct score_state score;
+    struct sfx_near near;
     struct player_state pl;
     struct cam_state cam;
     struct path_table path;

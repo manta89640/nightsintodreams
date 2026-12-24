@@ -106,6 +106,15 @@ static void placed_solid_handler(struct obj_sys *sys, struct obj_node *obj, void
     placed_model_draw(sp, obj);
 }
 
+/* 0x06041A3C: one that hums. */
+static void humming_solid_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    static const struct near_sound hum = { .range = 0xC0, .ticks = 110, .loudest = 127, .voice = 3,
+                                           .ctl = 6, .bank = 3, .song = 13 };
+    sfx_near(user, &obj->b, &hum);
+    placed_solid_handler(sys, obj, user);
+}
+
 static void placed_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
@@ -315,7 +324,7 @@ int solid_bind(struct stage_play *sp, struct obj_node *obj)
     case 0x0603CF3Cu:
     case 0x0603CF50u:
     case 0x0603D000u: obj->handler = placed_init_handler; return 1;
-    case 0x06041A3Cu: obj->handler = placed_solid_handler; return 1;    /* one that hums nearby, not played yet */
+    case 0x06041A3Cu: obj->handler = humming_solid_handler; return 1;
     case 0x060444B0u: obj->handler = post_init_handler; return 1;
     case 0x060445A0u: obj->handler = box_init_handler; return 1;
     }

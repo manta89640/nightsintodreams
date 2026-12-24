@@ -310,7 +310,7 @@ static void dream_end_handler(struct obj_sys *sys, struct obj_node *obj, void *u
         sp->nightmaren.mgr_mask = 31;
         sp->nightmaren.mgr_cmd = 2;
         sfx_play(4, 1, 36);     /* 0x0603E164 */
-        /* Also fades the music out. */
+        sfx_volume(0, 1, 16);
         obj->handler = dream_beam_handler;
         obj->handler_id = 0x0603E19Cu;
         left = 64;

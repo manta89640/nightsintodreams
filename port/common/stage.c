@@ -1466,6 +1466,9 @@ static void geyser_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             d->b.vy = rd_w0_i32(obj, 0) + jitter;
         }
     }
+    static const struct near_sound sound = { .range = 0x80, .ticks = 60, .loudest = 127, .voice = 3,
+                                             .ctl = 6, .bank = 3, .song = 10 };
+    sfx_near(sp, &obj->b, &sound);
 }
 
 static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -2012,6 +2015,10 @@ static void magnet_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     if (m != (uint8_t)sp->mare && !(m == 4u && (sp->mare == 1 || sp->mare == 3))) {
         return;
     }
+
+    static const struct near_sound sound = { .range = 0x80, .ticks = 30, .loudest = 127, .voice = 3,
+                                             .ctl = 6, .bank = 3, .song = 6 };
+    sfx_near(sp, &obj->b, &sound);
 
     int32_t r14 = obj->b.y - pl->b.y;
     int32_t r13 = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
@@ -3020,13 +3027,18 @@ static void alps_waterfall_stream_handler(struct obj_sys *sys, struct obj_node *
     sp->push_vy += push;
 }
 
+static const struct near_sound waterfall_sound = { .range = 0x80, .ticks = 20, .loudest = 127, .voice = 2,
+                                                   .ctl = 6, .bank = 3, .song = 8 };
+
 /* PRG1P 0x060BA9F0: the waterfall itself. */
 static void alps_waterfall_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     struct stage_play *sp = user;
     const struct obj_body *b = &obj->b;
-    if (!spawn_check_despawn(&sp->spawn, sys, obj))
-        prop_contact(sp, obj, 0x060BACA0u, 0x10000, b->rot_y, b->rot_z, b->rot_x != 0);
+    if (spawn_check_despawn(&sp->spawn, sys, obj))
+        return;
+    sfx_near(sp, b, &waterfall_sound);
+    prop_contact(sp, obj, 0x060BACA0u, 0x10000, b->rot_y, b->rot_z, b->rot_x != 0);
 }
 
 /* PRG1P 0x060BAC72 -> 0x060BAAD2: Spring Valley waterfall init. */
@@ -3405,6 +3417,14 @@ static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     if ((sp->gs.stage & 1u) || nights) {
         trail_find_loop(sp, sys);
     }
+}
+
+/* 0x0600E8D0 */
+static void near_sounds_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    sfx_near_tick(user);
 }
 
 /* The dream's opening: func_060324F8, then func_06032874 for the even
@@ -4152,6 +4172,9 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
 
     score_init(sp);
     struct obj_node *n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    n->handler = near_sounds_handler;
+    n->handler_id = 0x0600E8D0u;
+    n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = score_handler;
     n->handler_id = 0x06019EAEu;
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
@@ -4229,6 +4252,7 @@ int stage_start_live(struct stage_play *sp, const struct stage_files *files, uin
                         (int8_t)palace[1], y);
     path_place_obj(&sp->path, pl);
     spawn_fade(sp, OBJ_LIST_CORE, FADE_START);
+    sfx_volume(0, 127, 16);     /* the music, after the last dream's end */
     sp->dualized = -1;
     sp->opening_done = 1;
     sp->nightmaren.state = 9;

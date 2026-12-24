@@ -357,6 +357,9 @@ Two more go straight to the driver: `sfx_transpose` (`func_0600E844`, a link's s
 higher each time) and `sfx_pan` (`func_0600E868`, 0x20 or 0x60 for the two channels links take
 turns on).
 
+Sounds that get louder nearby go through `sfx_near` (`port/common/sfx_near.c`, the game's
+`snd_play_positional`), which sends the starts, level offsets and places below.
+
 The other call sites are in game code the port doesn't have: the child's
 footsteps by surface (`func_06025A4C` and after), the stage's objects, menus.
 `tests/test_sfx_port.py` plays each normal stage's demo in the game (tools/sh2sys) and in the
