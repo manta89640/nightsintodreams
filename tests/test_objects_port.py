@@ -137,7 +137,7 @@ static struct player_draw_target target = {
 int main(int argc, char **argv)
 {
     static struct stage_play sp;
-    static const struct sfx_sink sink = { play, stop, transpose, pan, NULL };
+    static const struct sfx_sink sink = { .play = play, .stop = stop, .transpose = transpose, .pan = pan };
     struct stage_files f;
     if (argc != 15) return 2;
     FILE *feed = fopen(argv[14], "r");
