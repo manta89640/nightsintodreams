@@ -829,11 +829,9 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
         int32_t cx = row_x;
         int32_t cz = row_z;
         for (unsigned c = 0; c < grid->cols; c++) {
-            uint32_t ptr = be32(grid->cells + (r * grid->cols + c) * 4);
-            if ((int32_t)ptr > 0
-                && cz > z_min && cz < z_max
-                && cx < x_lim && cx >= -x_lim) {
-                if (n_vis < MAX_VIS_PATCHES - 1) {
+            if (cz > z_min && cz < z_max && cx < x_lim && cx >= -x_lim) {
+                uint32_t ptr = be32(grid->cells + (r * grid->cols + c) * 4);
+                if ((int32_t)ptr > 0 && n_vis < MAX_VIS_PATCHES - 1) {
                     vis[n_vis].ptr = ptr;
                     vis[n_vis].x = cx - half_off_x;
                     vis[n_vis].z = cz - half_off_z;
@@ -902,6 +900,10 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
             if (sy <= min_y) min_y = sy;
             if (sy >= max_y) max_y = sy;
             if (zr >= max_z) max_z = zr;
+            /* Further corners can only enlarge these bounds. */
+            if (max_z > (32 << 16) && min_x < 176 && max_x >= -176 &&
+                min_y < 112 && max_y >= -112)
+                break;
         }
 
         if (max_z <= (32 << 16) || min_x >= 176 || max_x < -176 || min_y >= 112 || max_y < -112) {
@@ -927,48 +929,35 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
 
         int32_t vrow_x = vis[i].x;
         int32_t vrow_z = vis[i].z;
+        int surviving = 0;
         for (int vr = 0; vr < 9; vr++) {
             int32_t vx = vrow_x;
             int32_t vz = vrow_z;
-            for (int vc = 0; vc < 9; vc++) {
-                uint32_t raw = be32(patch + 8 + (vr * 9 + vc) * 4);
+            for (int vc = 0; vc < 9; vc++, vx += qstep_x, vz += qstep_z) {
                 struct xform_vert *v = &verts[vr * 9 + vc];
-                if (vz >= vz_max || raw == 0xFFFFFFFFu || vz <= vz_min
-                    || vx < -vx_lim || vx >= vx_lim) {
-                    v->raw = 0xFFFFFFFFu;
-                } else {
-                    v->raw = raw;
-                    v->x = vx;
-                    v->y = (int32_t)((raw & 0xFFFFu) << 16) - cam_y4;
-                    v->z = vz;
-                }
-                vx += qstep_x;
-                vz += qstep_z;
+                v->raw = LAND_HOLE;
+                if (vz >= vz_max || vz <= vz_min || vx < -vx_lim || vx >= vx_lim)
+                    continue;
+                uint32_t raw = be32(patch + 8 + (vr * 9 + vc) * 4);
+                if (raw == LAND_HOLE)
+                    continue;
+
+                /* Project while the camera-relative coordinates are in registers. */
+                int32_t y = (int32_t)(raw << 16) - cam_y4;
+                int32_t z4 = vz << 2;
+                int32_t zr = mul_hi(cos_p, z4) + mul_hi(sin_p, y);
+                if (zr > 0x0FEF0000 || zr <= 0x00100000)
+                    continue;
+                int32_t yr = mul_hi(cos_p, y) - mul_hi(sin_p, z4);
+                int32_t inv_z = inv_depth(cam->focal, zr);
+                v->x = mul_hi(inv_z, vx);
+                v->y = mul_hi(inv_z - (inv_z >> 3), yr);
+                v->z = zr;
+                v->raw = raw;
+                surviving++;
             }
             vrow_x -= qstep_z;
             vrow_z += qstep_x;
-        }
-
-        int surviving = 0;
-        for (int vi = 0; vi < 81; vi++) {
-            struct xform_vert *v = &verts[vi];
-            if (v->raw == 0xFFFFFFFFu)
-                continue;
-            int32_t z4 = v->z << 2;
-            int32_t zr = mul_hi(cos_p, z4) + mul_hi(sin_p, v->y);
-            if ((uint32_t)zr > 0x0FEF0000u || zr <= 0x00100000) {
-                v->raw = 0xFFFFFFFFu;
-                continue;
-            }
-            int32_t yr = mul_hi(cos_p, v->y) - mul_hi(sin_p, z4);
-            int32_t inv_z = inv_depth(cam->focal, zr);
-            int32_t sx = mul_hi(inv_z, v->x);
-            int32_t inv_z_y = inv_z - (inv_z >> 3);
-            int32_t sy = mul_hi(inv_z_y, yr);
-            v->x = sx;
-            v->y = sy;
-            v->z = zr;
-            surviving++;
         }
 
         PROF(4);
@@ -1027,7 +1016,7 @@ PORT_HOT static void render_grid(struct terrain_state *st, struct land *land,
 
                 int16_t left = (int16_t)(*vdp1_left1 - 1);
                 if (left <= 0)
-                    continue;
+                    return;   /* No more commands fit. The next grid still runs its hooks. */
                 *vdp1_left1 = (uint16_t)left;
 
                 int32_t z_max_q = v0->z;

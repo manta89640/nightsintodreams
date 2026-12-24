@@ -5,6 +5,7 @@
 
 #include "be.h"
 #include "hot.h"
+#include "recip.h"
 
 #define MODEL_MAX_VERTS 2048
 #define MODEL_MAX_POLYS 2048
@@ -154,8 +155,6 @@ PORT_HOT static void draw_model(struct model_render_ctx *ctx,
         int32_t y = (int32_t)be32(vp + 4);
         int32_t z = (int32_t)be32(vp + 8);
 
-        int32_t vx = dot3(m->m[0][0], x, m->m[0][1], y, m->m[0][2], z) + m->m[0][3];
-        int32_t vy = dot3(m->m[1][0], x, m->m[1][1], y, m->m[1][2], z) + m->m[1][3];
         int32_t vz = dot3(m->m[2][0], x, m->m[2][1], y, m->m[2][2], z) + m->m[2][3];
 
         struct proj_vert *pv = &proj_verts[i];
@@ -168,7 +167,11 @@ PORT_HOT static void draw_model(struct model_render_ctx *ctx,
         }
 
         int32_t z_masked = vz & (int32_t)0xFFFFFFF0u;
-        int32_t inv_z = math_div64((int32_t)ctx->focal, 0u, z_masked);
+        /* NEAR_CLIP keeps the masked depth in recip40's exact range. */
+        int32_t inv_z = ctx->focal == 0x100 ? (int32_t)recip40((uint32_t)z_masked)
+                                            : math_div64(ctx->focal, 0u, z_masked);
+        int32_t vx = dot3(m->m[0][0], x, m->m[0][1], y, m->m[0][2], z) + m->m[0][3];
+        int32_t vy = dot3(m->m[1][0], x, m->m[1][1], y, m->m[1][2], z) + m->m[1][3];
 
         int32_t sx = math_mul_hi(inv_z, vx);
         int32_t inv_z_y = inv_z;

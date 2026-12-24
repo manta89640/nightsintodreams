@@ -9,6 +9,7 @@
 #include "common/sky_scroll.h"
 #include "common/stage.h"
 #include "common/terrain.h"
+#include "flight_view.h"
 #include "frame.h"
 #include "hud.h"
 #include "landtex.h"
@@ -54,6 +55,12 @@ static int32_t model_next[MODEL_CMDS];
 static struct vdp1_zsort_list model_zl;
 static struct model_render_ctx model_ctx;
 static struct player_draw_target body_draw;
+
+static void begin_models(void)
+{
+    int budget = play.live.status ? MODEL_CMDS + 1 : LIST_BUDGET;
+    vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, budget, 0, 3);
+}
 
 static void *load(const char *name, uint32_t *size)
 {
@@ -120,6 +127,7 @@ static bool restart_stage(bool live)
     if (live) {
         if (!stage_start_live(&play, &files, state.stage))
             return false;
+        flight_view_init(&play, &state);
     } else {
         stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
     }
@@ -131,7 +139,7 @@ static bool restart_stage(bool live)
     body_draw = (struct player_draw_target){
         .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
     };
-    vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
+    begin_models();
     play.draw = &body_draw;
     play.live.panel = live;                 /* the counts go on the lower screen */
     return true;
@@ -217,14 +225,16 @@ static bool step(void)
         restart_stage(false);
     bool draws = play.gs.draw_pass != 0;
     if (draws) {                      /* vdp1_cmdlist_begin: this tick draws */
-        vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
+        begin_models();
         body_draw.n_gouraud = 0;
         model_ctx.tick_count = play.gs.tick_count;
     }
-    if (play.live.status)
+    if (play.live.status) {
+        flight_view_step(&play);
         live_tick(&play);
-    else
+    } else {
         stage_tick(&play);
+    }
     if (tick > 0) {     /* the game's sky starts a tick after the camera */
         sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
                           play.gs.tick_count - 1);   /* as the tick saw it */
@@ -242,7 +252,7 @@ static void render_terrain(void)
 {
     const struct obj_body *pl = &play.pl_obj->b;
     cam_fill_terrain_cam(&play.cam, &cam);
-    cam.far_clip = play.far_clip;           /* where the Saturn clips: 672 units */
+    cam.far_clip = play.far_clip;
     cam.player_x = pl->x;                   /* stage hooks read the player */
     cam.player_y = pl->y;
     cam.player_z = pl->z;
@@ -321,6 +331,8 @@ static uint32_t pace_vb0, pace_pairs;   /* vblank count at the reset, pairs due 
 static uint32_t frame_vb;               /* the vblank count its frame started at */
 static bool picture_held;
 
+static uint64_t picture_t0;    /* when the picture's ticks started */
+
 static bool run_due_ticks(void)
 {
     uint32_t due = (frame_vblanks() - pace_vb0) / 2;
@@ -340,6 +352,7 @@ static bool run_due_ticks(void)
     sky_stats(&cur_sky0, &cur_fills0);
     cur_pairs = pairs;
     uint64_t t0 = plat_time_us();
+    picture_t0 = t0;
     for (unsigned i = 0; i < pairs; i++) {
         step();
         step();
@@ -446,7 +459,8 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     /* vdp1_cmdlist_end: far buckets first, each with the terrain's list (1)
      * before the bodies' (0). */
     vdp1_gx_begin();
-    unsigned ti = 0;
+    unsigned first = play.live.status ? flight_terrain_start(&out, model_zl.count) : 0;
+    unsigned ti = first;
     for (int b = VDP1_ZSORT_BUCKETS - 1; b >= 0; b--) {
         while (ti < out.count && out.cmds[out.linked_order[ti]].z_bucket >= b)
             vdp1_gx_draw_terrain(&out.cmds[out.linked_order[ti++]]);
@@ -502,10 +516,12 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
                 worst[k] = *r;
         }
         last_picture_us = t2;
+        if (play.live.status)
+            flight_view_load(&play, &state, (unsigned)(t2 - picture_t0));
     }
     if (st) {
         st->commands = drawn;
-        st->terrain_quads = out.count;
+        st->terrain_quads = out.count - first;
         st->missing = vdp1_gx_missing();
         st->ds_polygons = polys;
         st->ds_vertices = verts;

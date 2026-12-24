@@ -61,16 +61,16 @@ static inline uint32_t recip40(uint32_t d)
 {
     unsigned s = (unsigned)__builtin_clz(d);                  /* 1..11 */
     uint32_t x = d << s;
-    uint64_t y = RECIP_TAB[(x >> 23) - 256];
+    uint32_t y = RECIP_TAB[(x >> 23) - 256];
     int64_t err = (int64_t)((UINT64_C(1) << 63) - (uint64_t)x * y);  /* |err| < 2^55 */
-    y = (uint64_t)((int64_t)y + (((int64_t)y * (int32_t)(err >> 31)) >> 32));
-    uint32_t q = (uint32_t)(y >> (23 - s));
-    int64_t r = (int64_t)(UINT64_C(1) << 40) - (int64_t)q * d;
-    while (r < 0) {
-        q--;
-        r += d;
-    }
-    while (r >= (int64_t)d) {
+    /* Newton's estimate is below the reciprocal by the squared relative
+     * error (< 1/512 squared). Both shifts round down, losing < 2 more
+     * units of y. Even at x = 2^31 the estimate fits in a word. */
+    y += (uint32_t)(((int64_t)y * (int32_t)(err >> 31)) >> 32);
+    uint32_t q = y >> (23 - s);
+    /* 0 <= 2^40 - q*d < d + 2^23, so its low word is the full remainder. */
+    uint32_t r = 0u - q * d;
+    while (r >= d) {
         q++;
         r -= d;
     }

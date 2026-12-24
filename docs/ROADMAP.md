@@ -112,10 +112,11 @@ Next:
 - [x] Real-time pacing on the DSi: 60 game ticks a second whatever the picture rate, drawn
       after each draw tick like the Saturn (`landview.c`); the boot log's `Pace` line measures
       it. In the Forest demo with its music: 59.8 ticks/s at ~29 pictures/s (two vblanks a
-      picture, the Saturn's 30). Per picture: terrain 4.3 ms (the ARM9's divider for the
-      projections, `sdiv.h`), drawing 3.0 ms, the sky 0.9 ms (a wrapping ring that only
-      resamples what scrolls in), two game ticks 4.6 ms; the per-polygon loops run from ITCM
-      (`PORT_HOT`). The music renderer is the largest cost left (~13.6 ms a picture).
+      picture, the Saturn's 30). The projections of the terrain and the models divide by a table and one Newton
+      step (`recip.h`) instead of waiting for the ARM9's divider; the sky is a wrapping ring
+      that only resamples what scrolls in; the per-polygon loops run from ITCM (`PORT_HOT`).
+      18-45% of the time is left over in the boot check's scenes. The music renderer is the
+      largest cost.
 - [x] Hardware voices on the DSi ([sound.md](sound.md#hardware-voices-the-dsis-hybrid)): the
       music's and effects' ordinary voices play on 14 of the DS's channels through calico's
       ARM7 sound driver, timed to the frame by an ARM9 thread; the renderer keeps the driver,
@@ -149,8 +150,16 @@ Next:
 
 ### Parity with the Saturn
 
-The goal of the DSi port is the Saturn's picture and behaviour, no more: the game's own far clip
-(672 units), fog and command budgets. `tools/parity_frames.py OUT_DIR` measures it: 132 frames, 22
+Live flight draws out to 960 units when there is time to spare. When a picture's ticks and
+drawing near its 33 ms the view shortens, to 672 units at the least, and it grows back when
+pictures are quick (`flight_view_load`). The DSi fades the last 224 units into the sky and uses
+the spawner's second window for decorative models and billboards. Interactive objects keep
+their usual activation range. Each quad uses four vertices before clipping, so live frames
+reserve space for clipping by keeping at most 1,400 quads. If a frame runs over that budget,
+the renderer drops the farthest ground first, after sorting both terrain grids together.
+
+Recorded demos retain the Saturn's far clip (672 units), fog and command budgets.
+`tools/parity_frames.py OUT_DIR` measures parity over 132 frames, 22
 moments of each attract demo, the Saturn's picture (the game's frame from `tools/sh2sys`, drawn by
 `tools/satframe.c`) beside the DSi's capture of the same tick, with the dots that differ marked.
 It also checks each DSi frame's terrain quads against the game's own count, which is how it found

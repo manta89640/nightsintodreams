@@ -15,6 +15,7 @@
 #include "platform/platform.h"
 #include "common/sdiv.h"
 #include "common/snd_stage.h"
+#include "flight_view.h"
 #include "frame.h"
 #include "hud.h"
 #include "landtex.h"
@@ -364,8 +365,16 @@ static bool live_check(void)
             return false;
         struct landview_stats st;
         char label[12];
+        unsigned peak_polys = 0, peak_verts = 0;
         for (unsigned i = 0; i < 180; ++i) {
             landview_frame(PAD_RIGHT | (i < 45 ? PAD_A : 0), i == 0 ? PAD_A : 0, &st);
+            if (st.ds_polygons > peak_polys) peak_polys = st.ds_polygons;
+            if (st.ds_vertices > peak_verts) peak_verts = st.ds_vertices;
+            if (st.commands > FLIGHT_QUADS || peak_polys >= 2048 || peak_verts >= 6144) {
+                plat_log("Live %u: geometry full at %u (%u commands, %u/%u)\n",
+                         s, i, st.commands, peak_polys, peak_verts);
+                return false;
+            }
             if (st.missing) {
                 plat_log("Live %u: %u missing at %u\n", s, st.missing, i);
                 return false;
@@ -374,7 +383,8 @@ static bool live_check(void)
             if (i == 179) {
                 snprintf(label, sizeof label, "play_%s", landtex_name(s));
                 plat_capture_screen(label);
-                plat_log("%s %u commands\n", label, st.commands);
+                plat_log("%s %u commands, peak %u polys / %u verts\n",
+                         label, st.commands, peak_polys, peak_verts);
             }
         }
     }

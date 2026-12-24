@@ -7,6 +7,7 @@
 #include "common/landscape.h"
 #include "common/terrain.h"
 #include "common/tex.h"
+#include "flight_view.h"
 #include "vdp1_gx.h"
 
 /* Saturn screen: 352x224. In one-player mode vdp1_cmdlist_begin sets the local
@@ -57,7 +58,10 @@ static const struct tex_state *textures;
 static uint16_t chip_colr;
 static struct tex_slot tex[TEX_SLOTS];
 static uint32_t tex_used;      /* bytes allocated across A and C */
-static unsigned drawn;         /* commands this frame: each one nearer */
+static unsigned drawn;
+static int next_z;             /* each command must be nearer than the last */
+static bool fade;
+static int fade_from;          /* the Z bucket it starts at */
 
 /* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
  * Commands"): a word of up to four command ids, then their parameters.
@@ -160,6 +164,21 @@ static inline unsigned bright_corner(uint32_t g)
 void vdp1_gx_upload_begin(const struct tex_state *t, int live)
 {
     glEnable(GL_BLEND);
+    /* Keep the game's colour fog. Fade only alpha into the scrolling sky
+     * over the last part of the live view. One table step per Z bucket. */
+    fade = live;
+    if (fade) {
+        enum { steps = FLIGHT_FADE / 8 };
+        _Static_assert(steps > 0 && steps < 32, "fade must fit the GX fog table");
+        glFogColor(0, 0, 0, 0);
+        glFogOffset(0x4000);
+        glFogShift(1);
+        for (int i = 0; i < 32; i++)
+            glFogDensity(i, i < steps ? i * 128 / steps : 127);
+        glEnable(GL_FOG | GL_FOG_ONLY_ALPHA);
+    } else {
+        glDisable(GL_FOG | GL_FOG_ONLY_ALPHA);
+    }
     textures = t;
     vram = t->vram;
     chip_colr = t->sprite[CHIP_TEX_ID - 1].colr;
@@ -360,8 +379,10 @@ void vdp1_gx_begin(void)
     glOrthof32(0, SAT_W, SAT_H, 0, -4096, 4096);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
-    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | (fade ? POLY_FOG : 0));
     drawn = 0;
+    next_z = fade ? -4095 : 0;
+    fade_from = (flight_far - FLIGHT_FADE) / 8;
     missing = 0;
     n_mesh = n_glass = 0;
     wp = list;
@@ -381,16 +402,12 @@ static const uint8_t add_sat[64] = {
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
 };
-/* The DS multiplies a texel by the vertex colour, so 16, the VDP1's neutral
- * Gouraud value, is doubled to full: twice[g], saturated. */
-static const uint8_t twice[32] = {
-    0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
-    31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
-};
 
+/* Double all three RGB555 channels together. Expand each high bit to
+ * five ones to saturate channels >= 16 without three table reads. */
 static inline uint32_t vertex_colour(uint32_t g)
 {
-    return twice[g & 31] | (uint32_t)twice[g >> 5 & 31] << 5 | (uint32_t)twice[g >> 10 & 31] << 10;
+    return ((g & 0x3DEFu) << 1) | ((g & 0x4210u) >> 4) * 31u;
 }
 
 static inline uint32_t gouraud_add(uint32_t colr, uint32_t g)
@@ -431,13 +448,20 @@ static bool hold(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uin
 /* One VDP1 quad: ctrl, pmod, colr, srca, size and the corners A-D (xy[8]),
  * its Gouraud colours g (or NULL to read CMDGRDA, at grda). */
 static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
-                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda,
+                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda, int bucket,
                           uint16_t held_z)
 {
     unsigned kind = ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
         return;
-    uint16_t depth = releasing ? held_z : (uint16_t)drawn++;
+    /* Ortho maps Z=0 to 0x4000 and each -128 to another 512 depth
+     * units. Space out distant buckets for fog, retaining painter order
+     * even within a bucket. Near quads need only a one-unit increment. */
+    if (fade && !releasing) {
+        int z = bucket > fade_from ? (fade_from - bucket) * 128 : 0;
+        if (z > next_z) next_z = z;
+    }
+    uint16_t depth = releasing ? held_z : (uint16_t)next_z++;
     if ((is_mesh(pmod) || is_half_transparent(pmod)) && !releasing &&
         hold(ctrl, pmod, colr, srca, size, xy, gouraud, grda, depth))
         return;
@@ -516,6 +540,7 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         o[7] = c2; o[8] = xy_word(xy[4], xy[5]); o[9] = c3; o[10] = xy_word(xy[6], xy[7]);
         wp = o + 11;
     }
+    drawn++;
 }
 
 PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
@@ -534,15 +559,15 @@ PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
         if (x1 <= 0 || x0 >= SAT_W || y1 <= 0 || y0 >= SAT_H)
             return;
         int16_t xy[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
-        quad((c->ctrl & 0xFFF0u) | 2u, c->pmod, c->colr, c->srca, c->size, xy, gouraud, c->grda, 0);
+        quad((c->ctrl & 0xFFF0u) | 2u, c->pmod, c->colr, c->srca, c->size, xy, gouraud, c->grda, c->z_bucket, 0);
         return;
     }
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda, 0);
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda, c->z_bucket, 0);
 }
 
 PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
 {
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda, 0);
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda, c->z_bucket, 0);
 }
 
 static void release(const struct held_quad *q, unsigned id)
@@ -550,9 +575,9 @@ static void release(const struct held_quad *q, unsigned id)
     if (wp + 32 > list + LIST_WORDS)
         return;
     *wp++ = PACK(FIFO_POLY_FORMAT, FIFO_BEGIN, 0, 0);
-    *wp++ = POLY_ALPHA(HALF_ALPHA) | POLY_ID(id) | POLY_CULL_NONE;
+    *wp++ = POLY_ALPHA(HALF_ALPHA) | POLY_ID(id) | POLY_CULL_NONE | (fade ? POLY_FOG : 0);
     *wp++ = GL_QUADS;
-    quad(q->ctrl, q->pmod, q->colr, q->srca, q->size, q->xy, q->gouraud, q->grda, q->z);
+    quad(q->ctrl, q->pmod, q->colr, q->srca, q->size, q->xy, q->gouraud, q->grda, 0, q->z);
 }
 
 /* The half-transparent quads blend with each other too, so they stay farthest first, each
