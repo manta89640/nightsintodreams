@@ -168,6 +168,7 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
     /* r12+1 bit 1 also draws func_06029518 first: not ported. */
     b.params.radius_scale = (int16_t)(o->work0[4] << 8 | o->work0[5]);
     b.params.gouraud_base = o->gouraud;
+    b.params.pmod_flip = ps->meshed && o->work0[6] ? 0x0100 : 0;
     b.params.cull_flags = (uint16_t)(o->draw_flags << 8 | (uint8_t)o->course);
     b.roll = ps->roll_bank;
 
@@ -204,20 +205,25 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
     mtx_pop(ms);
 }
 
+void model_textures(const struct gmem *mem, uint32_t model,
+                    void (*use)(void *user, unsigned id), void *user)
+{
+    struct model_raw m;
+    model_at(mem, model, &m);
+    for (uint32_t i = 0; m.attrs && i < m.num_polygons; i++) {
+        int16_t id = (int16_t)be16(m.attrs + i * 16 + 2);
+        if (id > 0)
+            use(user, (unsigned)id);
+    }
+}
+
 void player_form_textures(const struct gmem *mem, unsigned form,
                           void (*use)(void *user, unsigned id), void *user)
 {
     const uint8_t *f = gmem_at(mem, FORM_TABLE + form * 8u, 8);
     const uint8_t *parts = f ? gmem_at(mem, be32(f), 15 * 4) : NULL;
-    for (unsigned k = 0; parts && k < 15; k++) {
-        struct model_raw part;
-        model_at(mem, be32(parts + k * 4), &part);
-        for (uint32_t i = 0; part.attrs && i < part.num_polygons; i++) {
-            int16_t id = (int16_t)be16(part.attrs + i * 16 + 2);
-            if (id > 0)
-                use(user, (unsigned)id);
-        }
-    }
+    for (unsigned k = 0; parts && k < 15; k++)
+        model_textures(mem, be32(parts + k * 4), use, user);
 }
 
 void player_hand_pos(const struct gmem *mem, uint8_t stage, const struct obj_node *obj,

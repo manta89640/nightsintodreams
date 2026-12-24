@@ -697,7 +697,7 @@ static void require_uploaded(const struct tex_entry *e)
 static void test_enemy_attack(struct stage_play *sp, const struct stage_files *f,
                               int stage, unsigned id, int chase)
 {
-    if (!stage_start_live(sp, f, stage)) abort();
+    if (!stage_start_in_flight(sp, f, stage)) abort();
     struct obj_sys *sys = &sp->gs.objs;
     struct obj_body *pl = &sp->pl_obj->b;
     struct obj_node *o = obj_alloc(sys, OBJ_LIST_STAGE, NULL);
@@ -732,7 +732,7 @@ static void test_enemy_attack(struct stage_play *sp, const struct stage_files *f
 
 static void test_grabber(struct stage_play *sp, const struct stage_files *f, int stage, unsigned id)
 {
-    if (!stage_start_live(sp, f, stage)) abort();
+    if (!stage_start_in_flight(sp, f, stage)) abort();
     struct obj_sys *sys = &sp->gs.objs;
     struct obj_body *pl = &sp->pl_obj->b;
     struct obj_node *o = obj_alloc(sys, OBJ_LIST_STAGE, NULL);
@@ -776,8 +776,8 @@ static void test_grabber(struct stage_play *sp, const struct stage_files *f, int
  * 20 chips, run its absorption timer, and return the Ideya to the palace. */
 static void test_live_mares(struct stage_play *sp, const struct stage_files *f, int stage)
 {
-    if (!stage_start_live(sp, f, stage) || sp->score.points || sp->mare ||
-        sp->live.status != LIVE_FLYING || sp->gs.time_left != 7200) abort();
+    if (!stage_start_in_flight(sp, f, stage) || sp->score.points || sp->mare ||
+        sp->live.status != LIVE_PLAYING || sp->gs.time_left != 7200) abort();
     /* A press and release between simulation ticks must survive once. */
     live_input(sp, PAD_L, PAD_L);
     live_input(sp, 0, 0);
@@ -828,8 +828,8 @@ static void test_live_mares(struct stage_play *sp, const struct stage_files *f, 
         if (sp->gs.time_left != 7200) abort();
     }
     /* NiGHTS waits, then goes up; the clock stands still. */
-    if (sp->live.status != LIVE_FLYING) abort();
-    for (int t = 0; t < 400 && sp->live.status == LIVE_FLYING; ++t) {
+    if (sp->live.status != LIVE_PLAYING) abort();
+    for (int t = 0; t < 400 && sp->live.status == LIVE_PLAYING; ++t) {
         sp->gs.time_left--;
         palace->handler(sys, palace, sp);
     }
@@ -1183,7 +1183,7 @@ static void note_nights(void *user, unsigned id)
 
 static void test_live_child(struct stage_play *sp, const struct stage_files *f, int stage)
 {
-    if (!stage_start_live(sp, f, stage)) abort();
+    if (!stage_start_in_flight(sp, f, stage)) abort();
     stage_render_ctx(sp, &draw_ctx);
     sp->draw = &draw_target;
     player_form_textures(&sp->mem, player_stage_child(stage), note_child, sp);
@@ -1224,7 +1224,7 @@ static void test_live_child(struct stage_play *sp, const struct stage_files *f, 
 
 static void play_live(struct stage_play *sp, struct stage_files *f, int stage, int pattern)
 {
-    if (!stage_start_live(sp, f, stage)) abort();
+    if (!stage_start_in_flight(sp, f, stage)) abort();
     if (sp->gs.demo.mode || sp->gs.demo.buf || sp->gs.demo_mode || sp->cw.demo_mode ||
         sp->pl.mode != PLAYER_MODE_FLIGHT || sp->gs.time_left != 7200) abort();
     stage_render_ctx(sp, &draw_ctx);
@@ -1238,7 +1238,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         test_stage_props(sp, stage);
         mtx_init(&sp->ms);
         check_scenery_events(sp, stage);
-        if (!stage_start_live(sp, f, stage)) abort();
+        if (!stage_start_in_flight(sp, f, stage)) abort();
         stage_render_ctx(sp, &draw_ctx);
         sp->draw = &draw_target;
     }
@@ -1248,7 +1248,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     sp->live.status = LIVE_PAUSED;
     live_tick(sp);
     if (sp->gs.time_left != 7200 || sp->gs.play_time) abort();
-    sp->live.status = LIVE_FLYING;
+    sp->live.status = LIVE_PLAYING;
     /* The second screen, kept up part by part (and the first one without its counts). */
     static struct panel panel, fresh;
     static struct panel_art art;
@@ -1265,7 +1265,9 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     for (int i = 0; i < 5; i++) free((void *)read[i].p);
     panel_init(&panel, sp, &art);
     sp->live.panel = pattern & 1;
-    for (; tick < 7400 && sp->live.status == LIVE_FLYING; ++tick) {
+    unsigned best = 0;
+    for (; tick < 7400 && sp->live.status == LIVE_PLAYING; ++tick) {
+        if (sp->score.points > best) best = sp->score.points;
         unsigned keys = PAD_RIGHT;
         if (tick % 150 < 45) keys |= PAD_A;
         if (pattern == 1) keys |= tick % 240 < 120 ? PAD_UP : PAD_DOWN;
@@ -1283,7 +1285,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         if (tick == 1 && sp->gs.pad1.trig) abort();
         if (!draw) continue;
         panel_draw(&panel, sp);
-        if (tick % 600 == 0 || sp->live.status != LIVE_FLYING) panel_same(&panel, &fresh, sp, &art);
+        if (tick % 600 == 0 || sp->live.status != LIVE_PLAYING) panel_same(&panel, &fresh, sp, &art);
         if (draw_zl.count > high) high = draw_zl.count;
         if (!draw_target.n_parts) ++empty;
         if (draw_zl.count >= 757) ++drops;
@@ -1298,8 +1300,10 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     }
     if (companions(sp) != 1) { fprintf(stderr, "%d companions\n", companions(sp)); abort(); }
     if (empty || drops || !high || sp->gs.demo.mode || sp->gs.demo.buf) abort();
-    if (pattern == 3 && (tick != 7200 || sp->live.status != LIVE_TIMEOUT || sp->score.points)) abort();
-    if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !sp->score.points ||
+    /* The time is up at 7200: NiGHTS falls, and is the child. */
+    if (pattern == 3 && (tick != 7400 || sp->live.status != LIVE_PLAYING ||
+                         !(sp->pl_obj->b.work0[7] & 0x70) || sp->score.points)) abort();
+    if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !best ||
                          start == sp->pl_obj->b.course_pos)) abort();
     printf("stage %d pattern %d t%u status%d score%u chips%d stars%d rings%u kills%u max%u empty%u drops%u\n",
            stage, pattern, tick, sp->live.status, sp->score.points, sp->chips_held, sp->stars_held,
@@ -1400,7 +1404,7 @@ static void cmd_stage(char **a, const char *mode)
         return;
     }
     if (strcmp(mode, "shading") == 0) {
-        if (!stage_start_live(&sp, &f, stage)) abort();
+        if (!stage_start_in_flight(&sp, &f, stage)) abort();
         memset(draw_vram, 0, sizeof draw_vram);
         tex_load_shading(&sp.tex, stage);
         fwrite(draw_vram, 1, sizeof draw_vram, stdout);
@@ -1555,7 +1559,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "night", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
     "boss", "boss_valley")]
 
 

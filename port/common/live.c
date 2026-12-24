@@ -28,7 +28,7 @@ void live_input(struct stage_play *sp, uint32_t held, uint32_t pressed)
 void live_event(struct stage_play *sp, enum live_event kind, const struct obj_body *b)
 {
     struct live_state *l = &sp->live;
-    if (l->status != LIVE_FLYING) return;
+    if (l->status != LIVE_PLAYING) return;
     if (kind == LIVE_HIT)
         sp->score.links = sp->score.link_time = 0;
     struct live_burst *f = &l->bursts[l->next_burst];
@@ -146,6 +146,12 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
     struct upload_model to = { &sp->tex, upload };
     uint8_t child = player_stage_child(sp->gs.stage);
     player_form_textures(&sp->mem, child, upload_model_texture, &to);
+    /* The alarm clock, its hands and its light, and the spark of a hit (night.c). */
+    static const uint32_t night[] = { 0x0608B194, 0x0608B1F0, 0x0608B24C, 0x06090640 };
+    for (unsigned i = 0; i < COUNT(night); i++)
+        model_textures(&sp->mem, night[i], upload_model_texture, &to);
+    for (unsigned i = 0; i < 32; i++)
+        if (!stage_sprite_frame(sp, 0x060149FC, i, upload)) break;
     /* The bodies' animation frames, less the other child's (45..50 Elliot, 51..56 Claris). */
     for (unsigned i = 0; i < sp->tex.boot_frames && i < TEX_FRAMES_MAX; i++)
         if (i < 45 || i > 56 || (i < 51) == (child == 1))
@@ -345,7 +351,7 @@ static void effects(struct stage_play *sp)
 void live_tick(struct stage_play *sp)
 {
     struct live_state *l = &sp->live;
-    if (l->status != LIVE_FLYING) return;
+    if (l->status != LIVE_PLAYING) return;
     struct pad_state *pad = &sp->gs.pad1;
     pad->held = l->held | l->pending;
     pad->trig = l->pending;
@@ -363,5 +369,4 @@ void live_tick(struct stage_play *sp)
     if (draw) live_hud(sp);
     objects(sp, draw);
     if (draw) effects(sp);
-    if (sp->gs.time_left <= 0 && l->status == LIVE_FLYING) l->status = LIVE_TIMEOUT;
 }

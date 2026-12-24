@@ -232,6 +232,7 @@ Where the handlers are:
 | `capture.c`, `palace.c` | the Ideya Capture; the Ideya Palace, the end of a mare and of the dream |
 | `solids.c` | placed models, the overlays' props, posts and boxes nothing is drawn for |
 | `museum.c` | Soft Museum's: the floor and its ripples, springs, stretch walls, capsules, squeeze gates, the cannon, platforms, wobbling props, flowers, the trick scorer |
+| `night.c` | the time running out, the alarm clock and its light, the end of the night |
 | `wind.c` | wind currents and their leaves, trees and bushes the child shakes, pinwheels, flurries |
 | `objects.c` | sparks, flashes, hidden bonuses, breakable balls, number gates, switches, swinging points |
 | `score.c` | points, links and popups |
@@ -241,12 +242,20 @@ Where the handlers are:
 ## Live flight
 
 The standard DSi build chooses among Spring Valley, Frozen Bell, Mystic Forest, Splash Garden,
-Soft Museum and Stick Canyon. `stage_start_live` uses the palace placement in the stage overlay
+Soft Museum and Stick Canyon. `stage_start_in_flight` uses the palace placement in the stage overlay
 and the first capture record from `D_0603EB54`. It skips the opening and enters flight with
-7,200 ticks left. Returning a freed Ideya starts the next mare, and the
+7,200 ticks left. `stage_start_live` is the Saturn's own start (the opening, then the child on foot);
+the DSi build doesn't use it yet (`docs/progress/child.md`). Returning a freed Ideya starts the next mare, and the
 child parts from NiGHTS for a moment (`func_06026728`). The fourth return ends the run.
 There is no boss transition: the boss stages (`port/common/boss.c`) run only as demos so far, see
-`docs/progress/bosses.md`. Start retries from the first mare after timeout or clear.
+`docs/progress/bosses.md`. Start retries from the first mare after the night is lost or
+the dream cleared.
+
+When the time runs out NiGHTS falls and is the child again (`func_0602C534`, `func_060255C8`,
+`func_060258A0`), spilling up to 50 chips, and gets the dream's time anew. The alarm clock
+(`func_06034CB8`) grows overhead and chases: its light (`func_06035294`) throws the child down once,
+and caught in it again the night is over. All of it is in `night.c`; `dream_result` says how the
+dream stands for a results screen.
 
 `live_input` translates the platform pad bits into the player layout and saves new presses until
 the next 60 Hz tick. `live_tick` uses the same `stage_tick` simulation as recorded play. Live-only

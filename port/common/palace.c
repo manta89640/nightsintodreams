@@ -437,7 +437,7 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
 
     if (!b->companion_here && stage_obj_near_player(sp, b->x, b->y, b->z, 256 * UNIT) >= 0) {
         b->companion_here = 0xFF;
-        if (!sp->live.status) {     /* live flight starts after the child has been here */
+        if (sp->opening_state) {    /* a start in flight comes after the child has been here */
             sp->nightmaren.mgr_mask = 1;
             sp->nightmaren.mgr_cmd = 2;
         }

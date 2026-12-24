@@ -359,8 +359,8 @@ def draws_of(draws, handlers, names):
 def drop_unseen(draws, tick):
     """Takes out what the game also draws in the ticks whose picture isn't shown."""
     if not tick & 1:
-        draws.pop("pinwheel", None)
-        draws.pop("caught enemy", None)
+        for name in ("pinwheel", "caught enemy", "alarm clock"):
+            draws.pop(name, None)
 
 
 def compare(exe, stage):

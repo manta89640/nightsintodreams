@@ -426,8 +426,13 @@ def run_port(exe, scenes, name, game, ticks, steps):
                         tag + ".steps", str(scenes.stage), str(scenes.replaces), alife_file(scenes.stage)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise SystemExit("driven: %s: the port stopped (%d) %s" % (name, r.returncode, r.stderr[-300:]))
+    return parse_port(r.stdout)
+
+
+def parse_port(out):
+    """[(objects.Tick, player line)] of what MAIN prints"""
     run, tick, who = [], objects.Tick(), None
-    for line in r.stdout.splitlines():
+    for line in out.splitlines():
         p = line.split()
         if p[0] == "S":
             tick.sounds.append((p[1], *map(int, p[2:])))
@@ -460,12 +465,17 @@ def compare(exe, scenes, handlers, game, name):
     ticks = game["ticks"][:start + 1] + game[name]
     todo = [s for s in scenes.prelude if s[0] < start] + [(start + at, what, args) for at, what, args in steps]
     port = run_port(exe, scenes, name, game, ticks, todo)
+    return name, *compare_ticks(ticks, port, start, scenes.stage, handlers)
+
+
+def compare_ticks(ticks, port, start, stage, handlers):
+    """What differs in the ticks after start, [(tick from there, what, game, port)], and what was compared."""
     bad, seen = [], {}
     for t in range(start + 1, len(ticks)):
         g, (p, who) = ticks[t], port[t]
         at = t - start
         for part, a, b in zip(("place", "body", "r12", "r13", "floor", "shading"), game_player(g), who):
-            if a != b and (part != "floor" or scenes.stage == 8):
+            if a != b and (part != "floor" or stage == 8):
                 bad.append((at, "player " + part, a.hex() if isinstance(a, bytes) else a, b.hex() if isinstance(b, bytes) else b))
         for what, a, b in zip(objects.NAMES, objects.game_state(g["state"]), p.state):
             if a != b and what != "random":
@@ -485,11 +495,20 @@ def compare(exe, scenes, handlers, game, name):
             if a.get(n) != b.get(n):
                 bad.append((at, "drawing of " + n, *next(((x, y) for x, y in zip(a.get(n, ()), b.get(n, ())) if x != y),
                                                         (len(a.get(n, ())), len(b.get(n, ()))))))
-        a = [s[1:] for s in g["sounds"] if s[0] in SITES or objects.of_an_enemy(scenes.stage, s[0])]
+        a = [s[1:] for s in g["sounds"] if s[0] in SITES or objects.of_an_enemy(stage, s[0])]
         seen["sounds"] = seen.get("sounds", 0) + len(a)
         if a != p.sounds:
             bad.append((at, "sounds", a, p.sounds))
-    return name, bad, seen
+    return bad, seen
+
+
+def report(name, bad, seen, every):
+    kinds = {}
+    for b in bad:
+        kinds.setdefault(b[1], []).append(b)
+    print("%-32s %s  %s" % (name, "FAIL" if bad else "ok", ", ".join("%d %s" % (n, k) for k, n in seen.items() if n)))
+    for k, l in sorted(kinds.items(), key=lambda x: x[1][0][0])[:None if every else 3]:
+        print("    %s: %d ticks differ, first at %d: game %s, port %s" % (k, len(l), l[0][0], l[0][2], l[0][3]))
 
 
 def main(title, all_scenes, handlers):
@@ -529,11 +548,6 @@ def main(title, all_scenes, handlers):
     failed = 0
     for name, bad, seen in results:
         failed += bool(bad)
-        kinds = {}
-        for b in bad:
-            kinds.setdefault(b[1], []).append(b)
-        print("%-32s %s  %s" % (name, "FAIL" if bad else "ok", ", ".join("%d %s" % (n, k) for k, n in seen.items() if n)))
-        for k, l in sorted(kinds.items(), key=lambda x: x[1][0][0])[:None if args.v else 3]:
-            print("    %s: %d ticks differ, first at %d: game %s, port %s" % (k, len(l), l[0][0], l[0][2], l[0][3]))
+        report(name, bad, seen, args.v)
     print("%s: %s (%d scenes)" % (title, "FAIL" if failed else "OK", len(results)))
     return 1 if failed else 0

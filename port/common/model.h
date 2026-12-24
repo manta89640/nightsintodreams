@@ -40,6 +40,7 @@ struct model_obj_params {
     int16_t sprite_scale;       /* obj+16: 8.8 scale of sprite polygons */
     uint16_t gouraud_base;  /* obj+28: added to each polygon's CMDGRDA */
     uint16_t cull_flags;      /* obj+30: bits 15 and 8 are cull flags */
+    uint16_t pmod_flip;       /* bits of its polygons' CMDPMOD the game has turned over */
 };
 
 /* Renderer globals (GBR variables and screen-mode patches). */

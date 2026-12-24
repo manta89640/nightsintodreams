@@ -310,9 +310,9 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
         centred(p, TOP, "D-PAD steer | A B Y dash");
         centred(p, TOP + LINE, "L R tricks | LOOP attack");
         break;
-    case LIVE_TIMEOUT:
+    case LIVE_NIGHT_OVER:
     case LIVE_CLEAR:
-        centred(p, TOP, l->status == LIVE_CLEAR ? "^ STAGE CLEAR ^" : "TIME UP!");
+        centred(p, TOP, l->status == LIVE_CLEAR ? "^ STAGE CLEAR ^" : "NIGHT OVER");
         snprintf(line, sizeof line, "%u rings | %u enemies", l->rings, l->enemies);
         centred(p, TOP + LINE, line);
         break;
@@ -330,7 +330,7 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
         }
     }
     centred(p, TOP + 2 * LINE, l->status == LIVE_PAUSED ? "START resume | SELECT dream" :
-                                   l->status == LIVE_FLYING ? "START pause | SELECT dream" : "START retry | SELECT dream");
+                                   l->status == LIVE_PLAYING ? "START pause | SELECT dream" : "START retry | SELECT dream");
 }
 
 static void draw_title(struct panel *p, const struct stage_play *sp)

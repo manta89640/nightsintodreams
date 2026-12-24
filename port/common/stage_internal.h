@@ -123,6 +123,8 @@ uint32_t unit_vector(int32_t dx, int32_t dy, int32_t dz, int32_t out[3]);
 /* func_06018B1E: is obj within sqrt(r2) units of the trail NiGHTS has drawn? Then that is
  * cut there, and the result -1. */
 int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, int32_t r2);
+/* func_060255C8: NiGHTS falls, and is the child again. */
+void player_fall(struct stage_play *sp);
 /* func_06026728: NiGHTS and the child pose at the end of a mare. */
 void player_mare_clear(struct stage_play *sp);
 /* 0x060221B0: NiGHTS appears, waiting in the palace. */
@@ -209,6 +211,9 @@ void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj
 /* func_0604131C: a chip springs out of something, any way round. */
 void item_spill(struct stage_play *sp, const struct obj_body *from);
 
+/* func_06041384: up to 50 of the child's chips fly out. */
+void item_spill_all(struct stage_play *sp);
+
 /* ---- wind.c ---- */
 
 int wind_bind(struct obj_node *obj);
@@ -225,6 +230,17 @@ int palace_bind(struct obj_node *obj);
 void spawn_whitening(struct stage_play *sp);
 /* func_0603E4D0: the camera goes back out to its usual distance. */
 void spawn_camera_out(struct stage_play *sp);
+
+/* ---- night.c ---- */
+
+#define TIME_LEFT_DREAM 0x0000EA24  /* D_0602F06C, even stages */
+
+/* func_06034C4C: the alarm clock that comes for the child. */
+void spawn_alarm_clock(struct stage_play *sp);
+/* 0x06043A34: a spark where something was hit. */
+void spawn_hit_spark(struct stage_play *sp, enum obj_list_id list, int32_t x, int32_t y, int32_t z);
+/* func_0602C534, each tick: is the time up? */
+void night_step(struct stage_play *sp);
 
 /* ---- museum.c (stage 8) ---- */
 

@@ -8,7 +8,6 @@
 #include "sfx.h"
 #include "sprite.h"
 
-#define TIME_LEFT_DREAM 0x0000EA24  /* D_0602F06C, even stages */
 
 /* D_0602C070: where the child starts, per stage: x, y, z, course. */
 static const int16_t start_pos[16][4] = {
@@ -131,6 +130,7 @@ static void stage_lights_handler(struct obj_sys *sys, struct obj_node *obj, void
         dream_preset = 27;
     }
     light_request(&sp->light, 0, dream_preset, 50);
+    night_step(sp);
 }
 
 static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -146,6 +146,14 @@ static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     sp->cw.boss_look = sp->boss.look ? &sp->boss.look->b : NULL;
     sp->cw.freeze = sp->gs.freeze;
     cam_follow(&sp->cam, sp->pl_obj, &sp->cw, &sp->ms);
+}
+
+/* func_06025C5E: the spark where the ground has hurt the child. */
+static void show_struck(struct stage_play *sp)
+{
+    if (sp->struck)
+        spawn_hit_spark(sp, OBJ_LIST_EFFECT, sp->pl_obj->b.x, sp->pl_obj->b.y, sp->pl_obj->b.z);
+    sp->struck = 0;
 }
 
 static void player_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -167,6 +175,7 @@ static void player_handler(struct obj_sys *sys, struct obj_node *obj, void *user
         spawn_burst(sp, obj, sp->sparkle);
         sp->sparkle = 0;
     }
+    show_struck(sp);
     draw_body(sp, obj, &sp->pl, 0);
 }
 
@@ -270,14 +279,18 @@ static void p2_react(struct stage_play *sp, int32_t d2)
     }
 }
 
-/* func_06022EE8: the palace NiGHTS' animation step, then its draw. */
+/* func_06022EE8: a player-type object's animation step, then its draw. */
+static void animate_and_draw(struct stage_play *sp, struct obj_node *o, struct player_state *ps, int p2)
+{
+    uint16_t word6 = (uint16_t)(o->b.work0[6] << 8 | o->b.work0[7]);
+    anim_step(&ps->anim, sp->pw.anim_dir, sp->pw.plmot, sp->pw.plmot_size,
+              &o->b.rot_x, o->b.rot_z, word6);
+    draw_body(sp, o, ps, p2);
+}
+
 static void p2_animate_and_draw(struct stage_play *sp)
 {
-    struct obj_node *o = sp->p2.obj;
-    uint16_t word6 = (uint16_t)(o->b.work0[6] << 8 | o->b.work0[7]);
-    anim_step(&sp->p2.ps.anim, sp->pw.anim_dir, sp->pw.plmot, sp->pw.plmot_size,
-              &o->b.rot_x, o->b.rot_z, word6);
-    draw_body(sp, o, &sp->p2.ps, 1);
+    animate_and_draw(sp, sp->p2.obj, &sp->p2.ps, 1);
 }
 
 /* NiGHTS in the Ideya Palace: player-type code with its own work blocks,
@@ -310,7 +323,17 @@ static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         return;
     }
     if (sp->p2.step == 1) {
-        /* func_06022208, as motion 0x36 starts it: to its place in the palace */
+        /* func_06022208: where the time ran out, it leaves the child; then, in motion 0x36,
+         * it is in its place in the palace. */
+        if (ps->anim.motion_req != 0x36) {
+            obj->b.x = pl->b.x;
+            obj->b.z = pl->b.z;
+            if (ps->anim.frame >= 74)
+                ps->anim.morph_id = 7;
+            player_common(ps, obj, &sp->pw);
+            p2_animate_and_draw(sp);
+            return;
+        }
         const int16_t *pos = p2_pos[(sp->gs.stage >> 1) % 6u];
         obj->b.x = (int32_t)pos[0] << 16;
         obj->b.y = (int32_t)pos[1] << 16;
@@ -1977,6 +2000,55 @@ void player_be_hurt(struct stage_play *sp)
         player_hurt_begin(sp);
 }
 
+/* func_060258A0 */
+static void player_fall_step_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    if (player_fall_step(&sp->pl, obj, &sp->pw)) {
+        item_spill_all(sp);
+        obj->handler = player_handler;
+        obj->handler_id = 0x060225E0u;
+    }
+    show_struck(sp);
+    animate_and_draw(sp, obj, &sp->pl, 0);
+}
+
+/* func_060255C8 */
+static void player_fall_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    struct obj_node *nights = sp->p2.obj;
+    if (nights && !(obj->b.work0[7] & 0x70)) {
+        nights->handler_id = 0x06022208u;
+        sp->p2.step = 1;
+        sp->p2.ps.anim.motion_req = 5;
+        sp->p2.ps.anim.frame = 0;
+        sp->p2.ps.anim.morph_id = 0;
+        nights->b.work0[6] = 0;
+        nights->b.work0[7] = 1;
+        nights->b.x = obj->b.x;
+        nights->b.y = obj->b.y;
+        nights->b.z = obj->b.z;
+        nights->b.rot_x = obj->b.rot_x;
+        nights->b.rot_y = obj->b.rot_y;
+        nights->b.rot_z = obj->b.rot_z;
+    }
+    sp->cam.yaw_offset = (int16_t)((obj->b.rot_y + 0x2000) & 0xC000);
+    sp->cam.flags &= (uint16_t)~2u;
+    sp->cam.lead_yaw = 0;
+    player_fall_start(&sp->pl, obj, &sp->pw);
+    obj->handler = player_fall_step_handler;
+    obj->handler_id = 0x060258A0u;
+    player_fall_step_handler(sys, obj, user);
+}
+
+void player_fall(struct stage_play *sp)
+{
+    sp->pl_obj->handler = player_fall_handler;
+    sp->pl_obj->handler_id = 0x060255C8u;
+}
+
 /* math_sqrt32 (0x06007D10): square root, rounded down, always 16 steps. */
 static uint32_t stage_sqrt32(uint32_t v)
 {
@@ -2619,6 +2691,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
         cam->flags &= (uint16_t)~1u;
         sp->opening_done = 1;
         sp->opening_state = 6;
+        spawn_alarm_clock(sp);
         return;
     default:
         return;
@@ -3095,8 +3168,11 @@ static void demo_ending(struct game_state *gs, void *user)
     spawn_fade(user, OBJ_LIST_EFFECT, FADE_TO_BLACK);
 }
 
+/* Who plays, and from where. */
+enum start { START_DEMO, START_LIVE, START_IN_FLIGHT };
+
 static void stage_init(struct stage_play *sp, const struct stage_files *f,
-                       uint8_t stage, int loading_frames, int live)
+                       uint8_t stage, int loading_frames, enum start start)
 {
     memset(sp, 0, sizeof(*sp));
     struct game_state *gs = &sp->gs;
@@ -3105,9 +3181,9 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     gs->user = sp;
     gs->on_demo_ending = demo_ending;
     for (int i = 0; i < 3; i++)
-        sp->colour.a[i] = live ? 0xFF : -0xFF;      /* .L0602B682, .L0602EC00 */
-    if (live)
-        sp->live.status = LIVE_FLYING;
+        sp->colour.a[i] = start != START_DEMO ? 0xFF : -0xFF;      /* .L0602B682, .L0602EC00 */
+    if (start != START_DEMO)
+        sp->live.status = LIVE_PLAYING;
     else
         game_demo_start(gs, f->demo, f->demo_size, (stage & 1) ? 0x0708 : 0x0E10);
 
@@ -3204,6 +3280,7 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     sp->dash_stock = 40;
     sp->pw.dash_stock = &sp->dash_stock;
     sp->pw.sparkle = &sp->sparkle;
+    sp->pw.struck = &sp->struck;
     sp->pw.push_vx = &sp->push_vx;
     sp->pw.push_vy = &sp->push_vy;
     sp->pw.touch = &sp->touch;
@@ -3325,7 +3402,7 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = trail_handler;
     n->handler_id = 0x06017F80u;
-    if (!live) {
+    if (start != START_IN_FLIGHT) {
         n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
         n->handler = opening_handler;
         n->handler_id = 0x060324F8u;
@@ -3345,7 +3422,7 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
         n->handler = magnet_mgr_handler;
         n->handler_id = 0x060BC4E4u;
     }
-    if (!live) {
+    if (start != START_IN_FLIGHT) {
         n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
         n->handler = ideya_handler;
         n->handler_id = 0x06033246u;
@@ -3355,15 +3432,24 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
 void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
                      uint8_t stage, int loading_frames)
 {
-    stage_init(sp, f, stage, loading_frames, 0);
+    stage_init(sp, f, stage, loading_frames, START_DEMO);
+}
+
+#define LIVE_LOADING_FRAMES 20
+
+int stage_start_live(struct stage_play *sp, const struct stage_files *files, uint8_t stage)
+{
+    if ((stage & 1) || stage > 10) return 0;
+    stage_init(sp, files, stage, LIVE_LOADING_FRAMES, START_LIVE);
+    return 1;
 }
 
 /* Enter the first mare at its palace, with the opening's capture already
  * in place. The palace's course and height vary with the dream. */
-int stage_start_live(struct stage_play *sp, const struct stage_files *files, uint8_t stage)
+int stage_start_in_flight(struct stage_play *sp, const struct stage_files *files, uint8_t stage)
 {
     if ((stage & 1) || stage > 10) return 0;
-    stage_init(sp, files, stage, 20, 1);
+    stage_init(sp, files, stage, LIVE_LOADING_FRAMES, START_IN_FLIGHT);
     struct spawn_sys *ss = &sp->spawn;
     const uint8_t *palace = NULL;
     for (unsigned i = 0; i < ss->count; ++i) {
@@ -3397,6 +3483,7 @@ int stage_start_live(struct stage_play *sp, const struct stage_files *files, uin
     for (int i = 0; i < 256; ++i)
         sp->trail[i] = (struct trail_point){pl->b.x, y, pl->b.z, (uint32_t)pl->b.course_pos};
     cam_handler(&sp->gs.objs, sp->cam_obj, sp);
+    spawn_alarm_clock(sp);
     return 1;
 }
 
