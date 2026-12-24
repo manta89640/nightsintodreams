@@ -28,7 +28,8 @@
  * program says so if a frame asks for one), the sprite framebuffer by the
  * sprite type in SPCTL, priorities, colour calculation by ratio or by adding,
  * the colour offsets, the back screen. The output is 352x224, 8 bits a
- * channel. */
+ * channel, or 704x224 in the VDP2's high resolution (the title), where each
+ * VDP1 dot is two wide. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -462,8 +463,9 @@ static double fix(uint32_t raw, int sign_bit)      /* a 16.16 field with its sig
     return v / 65536.0;
 }
 
-static void compose(uint8_t *out)
+static void compose(uint8_t *out, int wide)
 {
+    const int width = W << wide;
     unsigned chctla = reg(0x28), chctlb = reg(0x2A), plsz = reg(0x3A), mpofn = reg(0x3C);
     unsigned prina = reg(0xF8), prinb = reg(0xFA), ccrna = reg(0x108), ccrnb = reg(0x10A), craofa = reg(0xE4);
     cram = hw + 0xCA000;
@@ -559,11 +561,11 @@ static void compose(uint8_t *out)
         double xsp = m[0] * (xst + dxst * y - pxv) + m[1] * (yst + dyst * y - pyv) + m[2] * (zst - pzv);
         double ysp = m[3] * (xst + dxst * y - pxv) + m[4] * (yst + dyst * y - pyv) + m[5] * (zst - pzv);
         uint32_t back = rgb555(be16(v2 + ((bkta + (back_lines ? (unsigned)y * 2u : 0u)) & 0x7FFFE)));
-        for (int x = 0; x < W; x++) {
+        for (int x = 0; x < width; x++) {
             uint32_t col[LAYERS] = { 0 };
             int pri[LAYERS] = { 0 }, cc[LAYERS] = { 0 }, ratio[LAYERS] = { 0 };
 
-            unsigned s = fb[y][x];
+            unsigned s = fb[y][x >> wide];
             int shadow = 0;
             if (s == 0x8000) {
                 /* the MSB alone: a transparent shadow, which darkens the
@@ -571,7 +573,7 @@ static void compose(uint8_t *out)
                 shadow = 1;
                 s = 0;
             }
-            if (s && window_shows(reg(0xD4) >> 8 & 0xFF, x, y)) {
+            if (s && window_shows(reg(0xD4) >> 8 & 0xFF, x >> wide, y)) {
                 if (mixed && (s & 0x8000)) {
                     col[SPRITE] = rgb555(s);
                     pri[SPRITE] = pris[0];
@@ -600,7 +602,7 @@ static void compose(uint8_t *out)
                     continue;
                 int32_t px = (int32_t)(((int64_t)l->scx + (int64_t)x * l->zx) >> 16);
                 int32_t py = (int32_t)(((int64_t)l->scy + (int64_t)y * l->zy) >> 16);
-                if (window_shows((unsigned)l->wctl, x, y) && cell_dot(l, px, py, &col[k])) {
+                if (window_shows((unsigned)l->wctl, x >> wide, y) && cell_dot(l, px, py, &col[k])) {
                     pri[k] = l->pri;
                     cc[k] = l->cc;
                     ratio[k] = l->ratio;
@@ -608,7 +610,7 @@ static void compose(uint8_t *out)
             }
             if (L[RBG0].on) {
                 double rx = kx * (xsp + dxp * x) + xp, ry = ky * (ysp + dyp * x) + yp;
-                if (window_shows((unsigned)L[RBG0].wctl, x, y) &&
+                if (window_shows((unsigned)L[RBG0].wctl, x >> wide, y) &&
                     cell_dot(&L[RBG0], (int32_t)floor(rx), (int32_t)floor(ry), &col[RBG0])) {
                     pri[RBG0] = L[RBG0].pri;
                     cc[RBG0] = L[RBG0].cc;
@@ -658,7 +660,7 @@ static void compose(uint8_t *out)
                 int v = (int)(c >> (8 * k) & 0xFF);
                 if (en)
                     v += off[sel][k];
-                out[(y * W + x) * 3 + k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+                out[(y * width + x) * 3 + k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
             }
         }
     }
@@ -689,13 +691,14 @@ int main(int argc, char **argv)
         static const uint8_t no_screens[2] = { 0, 0 };
         memcpy(hw + 0xFFCE0 + 0x20, no_screens, 2);
     }
-    static uint8_t out[W * H * 3];
-    compose(out);
+    static uint8_t out[2 * W * H * 3];
+    int wide = (reg(0) & 2) != 0;            /* TVMD's HRESO */
+    compose(out, wide);
     f = fopen(argv[2], "wb");
     if (!f)
         return 1;
-    fprintf(f, "P6\n%d %d\n255\n", W, H);
-    fwrite(out, 1, sizeof out, f);
+    fprintf(f, "P6\n%d %d\n255\n", W << wide, H);
+    fwrite(out, 1, (size_t)(W << wide) * H * 3, f);
     fclose(f);
     fprintf(stderr, "%u commands:", n_cmds);
     static const char *const names[16] = { "sprite", "scaled", "distorted", "?", "polygon", "polyline", "line", "?",
