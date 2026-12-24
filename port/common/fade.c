@@ -81,6 +81,8 @@ static const struct fade_kind {
     [FADE_TO_BLACK]    = { 0x06032FB4, 0x06033142, fade_handler, 0, -2, 0x80 },
     [FADE_FLASH]       = { 0x060330F4, 0x06033114, flash_handler, 0x100, -0x20, 8 },
     [FADE_WHITENING]   = { 0x0603D82C, 0x0603D83E, whitening_handler, 0xFF, -0x10, 0x10 },
+    [FADE_WHITE_OUT]   = { 0x06033054, 0x06033142, fade_handler, -1, 2, 0x80 },
+    [FADE_LAST_BLOW]   = { 0x060330B4, 0x06033142, fade_handler, 0x100, -0x10, 0x10 },
     [FADE_BACKGROUNDS] = { 0x060331F6, 0x06033218, backgrounds_handler, 0, -4, 0x40 },
 };
 

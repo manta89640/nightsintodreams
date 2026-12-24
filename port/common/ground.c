@@ -332,6 +332,11 @@ static void solid_boxes(const struct ground *g, int32_t x, int32_t z, int32_t se
 void ground_height(const struct ground *g, int32_t x, int32_t z, int32_t self_y,
                    int32_t *floor_y, int32_t *ceil_y)
 {
+    if ((g->stage & 1) && g->stage != 7) {      /* func_0601040C: only one boss has a landscape */
+        *floor_y = 1;
+        *ceil_y = 0x04000000;
+        return;
+    }
     if (g->stage == 2) {
         /* func_06010348: Snow's overhangs. */
         if (x >= 0x0A000000 && x < 0x0DC00000 && z >= 0x0A800000 && z < 0x14A00000) {

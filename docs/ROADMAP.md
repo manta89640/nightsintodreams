@@ -182,6 +182,8 @@ What the pairs show still differs, largest first:
       animation scripts. Port paraloop spirals and the first second of dash knockback.
 - [x] Restore the live palace meshes, the seven animated Capture parts and scenery from
       all six normal stages. Pack the object textures into shared pages.
+- [ ] The boss stages: Spring Valley's fight is exact over its demo in the shared code, but isn't
+      on the DSi yet, and the other bosses are not ported ([progress/bosses.md](progress/bosses.md)).
 - [x] The Ideya Palace, chips and stars, boosters, hoops, solid props, number gates, breakable
       balls and hidden bonuses as the game's handlers have them, in demos and live play alike.
 - [x] Load stage Gouraud tables, animate palace and star ring lighting and connect

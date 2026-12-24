@@ -29,6 +29,8 @@ enum fade_id {
     FADE_TO_BLACK,           /* a demo's end */
     FADE_FLASH,              /* yellow */
     FADE_WHITENING,          /* the child and NiGHTS change places, and a mare is done */
+    FADE_WHITE_OUT,          /* the time is up in a boss's stage */
+    FADE_LAST_BLOW,          /* from white, fast: a boss is beaten */
     FADE_BACKGROUNDS,        /* the backgrounds alone go black: the dream's end */
 };
 

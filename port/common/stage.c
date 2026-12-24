@@ -142,6 +142,9 @@ static void cam_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     sp->cw.look_x = sp->nightmaren.x;
     sp->cw.look_y = sp->nightmaren.y;
     sp->cw.look_z = sp->nightmaren.z;
+    sp->cw.boss = sp->boss.target ? &sp->boss.target->b : NULL;
+    sp->cw.boss_look = sp->boss.look ? &sp->boss.look->b : NULL;
+    sp->cw.freeze = sp->gs.freeze;
     cam_follow(&sp->cam, sp->pl_obj, &sp->cw, &sp->ms);
 }
 
@@ -400,8 +403,9 @@ const uint8_t *stage_data(const struct stage_play *sp, uint32_t addr, uint32_t *
         *available = sp->nights_size - off;
         return sp->nights + off;
     }
-    if (addr >= PRG_OVERLAY_BASE && sp->prg && addr - PRG_OVERLAY_BASE < sp->prg_size) {
-        uint32_t off = addr - PRG_OVERLAY_BASE;
+    uint32_t overlay = prg_overlay_base(sp->gs.stage);
+    if (addr >= overlay && sp->prg && addr - overlay < sp->prg_size) {
+        uint32_t off = addr - overlay;
         *available = sp->prg_size - off;
         return sp->prg + off;
     }
@@ -1017,6 +1021,7 @@ static void paraloop_form_handler(struct obj_sys *sys, struct obj_node *obj, voi
         obj_free(sys, obj);
         return;
     }
+    obj->b.gfx = 0x10000;       /* its scale */
     live_event(sp, LIVE_LOOP, &obj->b);
     sp->paraloop_live = -1;
     obj->b.rot_y = sp->pl_obj->b.rot_y;
@@ -3281,6 +3286,7 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
 {
     (void)record_idx;
     struct stage_play *sp = user;
+    if (boss_bind(sp, obj)) return;
     if (sp->live.status && sp->gs.stage == 6 && obj->handler_id == 0x060BD574) {
         obj->b.work64 = (uint16_t)stage_random(sp);
         obj->handler = garden_pulse_handler;
@@ -3392,9 +3398,12 @@ static void trail_follow_turn(struct stage_play *sp)
  * sets it. */
 static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
-    (void)obj;
     struct stage_play *sp = user;
     struct obj_node *pl = sp->pl_obj;
+    if (obj->handler_id == 0x06017ED8u) {       /* its first tick clears the trail */
+        obj->handler_id = 0x06017F80u;
+        return;
+    }
     if (pl->b.work0[6] != 0) {
         sp->pl.dash_timer = 0;
     }
@@ -4028,11 +4037,14 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     gmem_add(&sp->mem, MORPH_RAM_BASE, sp->morph.ram, sizeof sp->morph.ram);
     gmem_add(&sp->mem, 0x06004000u, f->nights, f->nights_size);
     gmem_add(&sp->mem, 0x06080000u, f->pcomh, f->pcomh_size);
-    gmem_add(&sp->mem, 0x06098000u, f->rd_hdr, f->rd_hdr_size);
+    int boss = boss_stage(stage);
+    gmem_add(&sp->mem, boss ? 0x06086000u : 0x06098000u, f->rd_hdr, f->rd_hdr_size);
     unsigned high_regions = sp->mem.n;
     gmem_add(&sp->mem, 0x00280000u, f->pltex, f->pltex_size);
     sp->pw.mem = &sp->mem;
-    {
+    if (boss) {
+        boss_enter(sp);
+    } else {
         unsigned v = (stage >> 1) % 6u;
         sp->far_clip = (int32_t)stage_view[v].far_clip << 16;
         sp->fog_near = stage_view[v].fog_near;
@@ -4048,11 +4060,17 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
      * the stage program occupies the same addresses as those pixels. */
     tex_load_dream_name(&sp->tex, stage);
     sp->mem.n = high_regions;
-    gmem_add(&sp->mem, PRG_OVERLAY_BASE, f->prg, f->prg_size);
+    gmem_add(&sp->mem, prg_overlay_base(stage), f->prg, f->prg_size);
     high_regions = sp->mem.n;
     /* load_dream_data reuses the same low RAM as PLTEX. The landscape
      * replaces those files once the stage textures are in VDP1 VRAM. */
-    if (f->rd && f->pcom) {
+    if (boss && f->rd && f->pcom) {
+        gmem_add(&sp->mem, boss_rd_base(stage), f->rd, f->rd_size);
+        high_regions = sp->mem.n;               /* the boss's animations are in it */
+        gmem_add(&sp->mem, 0x0029F000u, f->pcom, f->pcom_size);
+        tex_load_stage(&sp->tex, stage, sp->fog_r | sp->fog_g | sp->fog_b);
+        sp->mem.n = high_regions;
+    } else if (f->rd && f->pcom) {
         gmem_add(&sp->mem, 0x00200010u, f->rd, f->rd_size);
         gmem_add(&sp->mem, 0x00270000u, f->pcom, f->pcom_size);
         tex_load_stage(&sp->tex, stage, sp->fog_r | sp->fog_g | sp->fog_b);
@@ -4127,14 +4145,16 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     light_boot(&sp->light, &sp->mem);
     light_start(&sp->light);
     light_tick(&sp->light, gs->debug_flags, sp->light2_dir);
-    ln = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
-    ln->handler = stage_lights_handler;
-    ln->handler_id = 0x060B0000u;   /* in the stage overlay */
+    if (!boss) {
+        ln = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+        ln->handler = stage_lights_handler;
+        ln->handler_id = 0x060B0000u;   /* in the stage overlay */
+    }
 
     /* lbl_0602E6E4: the dream's time limit (the player's first face step,
      * above, read it as 0); back on the course's start, then the stage's start
      * point (0x0602C0F0), which moves the camera's tracked height too. */
-    gs->time_left = TIME_LEFT_DREAM;
+    gs->time_left = boss ? BOSS_TICKS : TIME_LEFT_DREAM;
     sp->pl_obj->b.course = 0;
     sp->pl_obj->b.course_pos = 0;
     const int16_t *sp0 = start_pos[stage & 15u];
@@ -4146,6 +4166,8 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     sp->pl_obj->b.course = (int8_t)sp0[3];
     sp->pl_obj->b.vy = 0;
     sp->pl.flags |= PLAYER_MOVE_LOCK;
+    if (boss)
+        boss_start_player(sp);
     obj_move_to_list(&gs->objs, sp->pl_obj, OBJ_LIST_CORE);
 
     /* The loading screen's frames run the camera and player (VBlank-OUT,
@@ -4161,6 +4183,8 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     sp->pl.flags &= (uint8_t)~PLAYER_MOVE_LOCK;
     sp->pl_obj->b.vy = 0;
     gs->game_mode = GAME_MODE_PLAY;
+    if (boss)
+        boss_loaded(sp);
 
     for (int i = 0; i < 256; i++) {
         sp->trail[i].x = sp->pl_obj->b.x;
@@ -4180,6 +4204,16 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = mare_events_handler;
     n->handler_id = 0x0601B74Cu;
+    if (boss) {
+        n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+        n->handler = trail_handler;
+        n->handler_id = 0x06017ED8u;
+        boss_start_objects(sp);
+        n = obj_alloc(&gs->objs, OBJ_LIST_EFFECT, &failed);
+        n->handler = spawner_handler;
+        n->handler_id = 0x06011538u;
+        return;
+    }
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = materials_handler;
     n->handler_id = 0x0603D336u;
@@ -4290,7 +4324,8 @@ void stage_tick(struct stage_play *sp)
                (size_t)sp->next_n_solids * sizeof(struct ground_box));
     }
     sp->next_n_solids = 0;
-    tex_animate_chips(&sp->tex, sp->gs.tick_count);
+    if (!(sp->gs.stage & 1))
+        tex_animate_chips(&sp->tex, sp->gs.tick_count);
     game_frame(&sp->gs);
     sp->gs.draw_pass ^= 1u;
 }

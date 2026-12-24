@@ -82,7 +82,7 @@ static void placed_model_draw(struct stage_play *sp, struct obj_node *obj)
 }
 
 /* 0x0603CF6C */
-static void placed_model_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+void placed_model_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     struct stage_play *sp = user;
     if (!spawn_check_despawn(&sp->spawn, sys, obj))

@@ -216,6 +216,8 @@ void museum_init(struct stage_play *sp);
 /* ---- solids.c ---- */
 
 int solid_bind(struct stage_play *sp, struct obj_node *obj);
+/* 0x0603CF6C: a placed model that may turn. */
+void placed_model_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
 void nights_solid_bounce(struct stage_play *sp, struct obj_node *obj, int r, int hit);
 void prop_contact(struct stage_play *sp, struct obj_node *obj, uint32_t shapes, int32_t scale,
                   int16_t rot_y, int16_t rot_z, int stops_nights);

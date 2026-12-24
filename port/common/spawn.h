@@ -30,6 +30,7 @@ typedef void (*spawn_bind_fn)(struct obj_node *obj, uint16_t record_idx, void *u
 struct spawn_sys {
     const uint8_t *prg;
     uint32_t prg_size;
+    uint32_t prg_base;
     uint32_t type_table_addr;   /* D_06011A24[stage] */
     uint32_t place_table_addr;  /* D_06011AA4[stage] */
     int32_t win_radius;         /* D_060111B0[stage], integer world units */

@@ -2078,6 +2078,7 @@ static void touch_grab(struct player_state *ps, struct obj_node *obj,
     }
     ps->anim.motion_req = motion;
     o->b.draw_flags |= 2u;
+    sfx_play(1, 1, 7);          /* 0x06026A8E */
     hold_place(ps, obj, w);
 }
 

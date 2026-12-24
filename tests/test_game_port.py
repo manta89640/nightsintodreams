@@ -1543,7 +1543,8 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel")]
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel",
+    "boss", "boss_valley")]
 
 
 def build_harness(tmpdir):

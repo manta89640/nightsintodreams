@@ -16,7 +16,7 @@
 #define CHIP_TEX_ID     109   /* D_060EEB60, first chip sprite (1-based) */
 #define CHIP_PALETTES   12
 #define TEX_VRAM_SIZE   0x80000
-#define TEX_CHANGES     4     /* palettes that can change in one picture */
+#define TEX_CHANGES     16    /* palettes that can change in one picture */
 
 struct tex_gains { uint8_t channel[3][32]; };
 void tex_highlight(const uint8_t *palette, uint16_t lit[16], struct tex_gains *gains);
@@ -52,6 +52,8 @@ void tex_animate_chips(struct tex_state *t, uint32_t tick);
 
 /* vdp1_build_fog_cluts on a model texture's palette, from 16 new colours. */
 void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours[16]);
+/* The same for the colour tables at a CMDCOLR. */
+void tex_set_colours(struct tex_state *t, uint16_t colr, const uint16_t colours[16]);
 
 void tex_load_shading(struct tex_state *t, uint8_t stage);
 void tex_animate_shading(struct tex_state *t, unsigned tick);
