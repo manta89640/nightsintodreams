@@ -1,7 +1,7 @@
 /* Measures the fast renderer (port/common/snd_fast.c) against the exact player
  * (port/common/snd.c) on one song; tests/test_snd_fast.py runs it and holds the
  * numbers to its limits.
- *   fast SND SEQ SDDRVS.TSK seconds rate playlist offset... [--cmd T:OP,CTL,BANK,SONG]...
+ *   fast SND SEQ SDDRVS.TSK seconds rate playlist offset... [--cmd T:OP,P1,...]...
  * --cmd: a sound effect command (as tools/snd_render.c takes them) for both, at the
  * end of the sequencer period sample T falls in.
  * Prints one "name value..." line per measurement:
@@ -68,7 +68,7 @@ static uint8_t playlist[64];
 static struct snd_song exact;
 static struct snd_fast fast;
 static int16_t *words;
-static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
+static struct { unsigned long at; struct snd_driver_command c; } cmd[1024];
 static unsigned ncmd;
 static bool fm_half;           /* --fm-half */
 static bool effect_half;       /* --effect-half */
@@ -78,7 +78,7 @@ static bool only_hybrid;       /* --only-hybrid */
 static void commands(struct snd_song *s, unsigned *next, uint32_t sample)
 {
     for (; *next < ncmd && cmd[*next].at <= sample; ++*next) {
-        snd_effect_command(s, cmd[*next].op, cmd[*next].ctl, cmd[*next].bank, cmd[*next].song);
+        snd_effect_command(s, &cmd[*next].c);
     }
 }
 
@@ -467,8 +467,8 @@ int main(int argc, char **argv)
             continue;
         }
         if (!strcmp(argv[i], "--cmd") && i + 1 < argc && ncmd < sizeof cmd / sizeof cmd[0]) {
-            sscanf(argv[++i], "%lu:%u,%u,%u,%u", &cmd[ncmd].at, &cmd[ncmd].op, &cmd[ncmd].ctl, &cmd[ncmd].bank,
-                   &cmd[ncmd].song);
+            uint8_t *p = cmd[ncmd].c.p;
+            sscanf(argv[++i], "%lu:%hhu,%hhu,%hhu,%hhu,%hhu", &cmd[ncmd].at, &cmd[ncmd].c.op, &p[0], &p[1], &p[2], &p[3]);
             ncmd++;
             continue;
         }

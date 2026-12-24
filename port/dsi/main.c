@@ -314,9 +314,12 @@ static bool divider_check(void)
 /* The viewer as it runs: two seconds of a stage's demo from a given tick,
  * with its music, paced by real time. The game should keep 60 ticks a second
  * whatever the picture rate, and the music should never run dry (skips). */
-/* make dsi PACE_SOAK=1: each stage's whole demo, a minute, instead of two seconds. */
+/* make dsi PACE_SOAK=1: each stage's whole demo, a minute, instead of two seconds.
+ * make dsi LIVE_SOAK=1: 40 seconds of live flight in each dream. */
 #ifdef PACE_SOAK
 #define PACE_VBLANKS 3560
+#elif defined LIVE_SOAK
+#define PACE_VBLANKS 2400
 #else
 #define PACE_VBLANKS 120
 #endif
@@ -379,6 +382,15 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name, bool l
 
 static bool pace_check(void)
 {
+#ifdef LIVE_SOAK
+    static const char *const dreams[LANDTEX_STAGES] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
+    bool kept = true;
+    view_init();
+    plat_log("Live flight, %u s each:\n", PACE_VBLANKS / 60);
+    for (unsigned s = 0; s < LANDTEX_STAGES; s++)
+        kept &= pace_run(s, 0, dreams[s], true);
+    return kept;
+#endif
 #ifdef PACE_SOAK
     static const struct { unsigned land, tick; const char *name; } runs[] = {
         { 0, 0, "FORE" }, { 1, 0, "ALPS" }, { 3, 0, "SEA" }, { 4, 0, "RUBB" }, { 5, 0, "SNOW" }, { 2, 0, "MAG" },
@@ -453,6 +465,9 @@ static bool mode_check(void)
 
 static bool self_check(void)
 {
+#ifdef LIVE_SOAK
+    return pace_check();
+#endif
     view_init();
     if (!landtex_load(0))
         return false;
@@ -520,9 +535,11 @@ static bool self_check(void)
 /* make dsi CAPTURE_SERIES=<landscape>: in place of the boot check, screenshots
  * of one stage's demo after ticks SERIES_FIRST, + SERIES_STEP, ... (ticks that
  * draw), named t<tick>, for tools/parity_frames.py to set beside the game's. */
+#ifndef SERIES_FIRST
 #define SERIES_FIRST 299
 #define SERIES_STEP 150
 #define SERIES_FRAMES 22
+#endif
 static bool series_check(void)
 {
     view_init();

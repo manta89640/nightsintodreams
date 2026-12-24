@@ -1393,8 +1393,7 @@ static void find_tone(struct snd_fast *f)
 
 /* The rest of the inputs, if the program does no more than pass them on to its
  * outputs: in the stages' programs, inputs 1-4 (which some sound effects send to)
- * go through filters whose coefficients are 0, and come out of one or two outputs
- * as they went in. Found by an impulse; such an input's level, through the
+ * start in the middle, and come out of one or two outputs as they went in. Found by an impulse; such an input's level, through the
  * outputs' slots, joins the direct one of each voice that sends to it (a sample
  * or two early). */
 static void find_through(struct snd_fast *f)
@@ -1422,6 +1421,51 @@ static void find_through(struct snd_fast *f)
             f->through[in][1] = (int16_t)(r > 0x7FFF ? 0x7FFF : r);
         }
     }
+}
+
+/* Inputs 1-4 each have four coefficients the game pans them with: left and right as
+ * they are, and through a filter that makes the far ear's sound: a low-pass, 2 dB down
+ * up to 1 kHz. It becomes a plain gain here, the filter's for a pulse of 8 samples,
+ * whose sound is mostly below 3 kHz as the effects' is. The four inputs are alike. */
+static void find_pan_gains(struct snd_fast *f)
+{
+    enum { PROBE = 1 << 18, SAMPLES = 96, PULSE = 8 };
+    static int16_t answer[SAMPLES][16];
+    struct snd_dsp *d = &f->song.dsp;
+    for (unsigned k = 0; k < 4; k++) {
+        for (unsigned j = 0; j < 4; j++)
+            d->coef[d->pan_coef + j] = j == k ? 0xFFF : 0;
+        snd_dsp_impulse(&f->song, 1, PROBE, SAMPLES, answer);
+        for (unsigned side = 0; side < 2; side++) {
+            int32_t v[SAMPLES], sum = 0;
+            uint64_t power = 0;
+            for (unsigned t = 0; t < SAMPLES; t++) {
+                v[t] = 0;
+                for (unsigned o = 0; o < 16; o++)
+                    v[t] += answer[t][o] * f->song.slot[o].effect[side] / 16384;
+                sum += v[t] - (t < PULSE ? 0 : v[t - PULSE]);
+                power += (uint64_t)((int64_t)sum * sum);
+            }
+            power /= PULSE;
+            uint32_t gain = 0;
+            for (uint32_t bit = 1u << 14; bit; bit >>= 1)
+                if ((uint64_t)(gain | bit) * (gain | bit) <= power)
+                    gain |= bit;
+            f->pan_gain[k][side] = (int16_t)gain;
+        }
+    }
+}
+
+static void pan_inputs(struct snd_fast *f)
+{
+    const int16_t *coef = &f->song.dsp.coef[f->song.dsp.pan_coef];
+    for (unsigned in = 1; in <= 4; in++, coef += 4)
+        for (unsigned side = 0; side < 2; side++) {
+            int32_t sum = 0;
+            for (unsigned k = 0; k < 4; k++)
+                sum += f->pan_gain[k][side] * coef[k] >> 12;
+            f->through[in][side] = (int16_t)(sum > 0x7FFF ? 0x7FFF : sum);
+        }
 }
 
 /* ---- blocks ------------------------------------------------------------------ */
@@ -1628,6 +1672,10 @@ static unsigned block(struct snd_fast *f, int16_t *out)
     uint32_t fresh = 0;
     bool attack = false;
 
+    if (s->dsp.panned) {
+        s->dsp.panned = false;
+        pan_inputs(f);
+    }
     if (!f->started) {
         f->started = true;
         samples = SND_TIMER_SEQ - 1;        /* the driver's first step comes one sample early */
@@ -1700,6 +1748,8 @@ bool snd_fast_start(struct snd_fast *f, const struct snd_banks *banks, const str
         find_echo(f);
         find_tone(f);
         find_through(f);
+        if (f->song.dsp.can_pan)
+            find_pan_gains(f);
     }
     return true;
 }

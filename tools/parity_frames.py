@@ -5,6 +5,9 @@ attract demos, and writes a page of the pairs.
     python3 tools/parity_frames.py OUT_DIR [--stages 0 2 ...] [--bios-dir DIR]
                                            [--reuse-saturn] [--reuse-dsi] [--notes FILE]
 
+PARITY_SERIES="807 4 6" in the environment takes other ticks: the first, the step
+between them and how many (24 at most). A tick that draws is an odd one.
+
 Saturn side: the real game runs in tools/sh2sys. After each chosen tick (ticks
 that draw: 299, 449, ..., 3449) the machine's memory is saved, and
 tools/satframe.c renders it: the frame's VDP1 command table, the VDP2 screens by
@@ -34,7 +37,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import tex2png  # noqa: E402
 
-TICKS = [299 + 150 * k for k in range(22)]          # port/dsi/main.c's SERIES_*
+SERIES = [int(v) for v in os.environ.get("PARITY_SERIES", "299 150 22").split()]    # port/dsi/main.c's SERIES_*
+TICKS = [SERIES[0] + SERIES[1] * k for k in range(SERIES[2])]
 STAGES = {0: ("Spring Valley", "ALPS", 1), 2: ("Frozen Bell", "SNOW", 5), 4: ("Mystic Forest", "FORES", 0),
           6: ("Splash Garden", "OCEAN", 3), 8: ("Soft Museum", "RUBBE", 4), 10: ("Stick Canyon", "MAGNE", 2)}
 CACHE = os.path.join(ROOT, "build", "parity_cache")
@@ -261,7 +265,8 @@ def main():
             main_o = os.path.join(series, "obj", "port", "dsi", "main.o")
             if os.path.exists(main_o):
                 os.remove(main_o)
-            subprocess.run(["make", "dsi", "CAPTURE_SERIES=%d" % land], cwd=ROOT, check=True, capture_output=True)
+            subprocess.run(["make", "dsi", "CAPTURE_SERIES=%d" % land, "SERIES_FIRST=%d" % SERIES[0],
+                            "SERIES_STEP=%d" % SERIES[1], "SERIES_FRAMES=%d" % SERIES[2]], cwd=ROOT, check=True, capture_output=True)
             cmd = [sys.executable, os.path.join(ROOT, "tools", "dsi_run.py"), os.path.join(series, "nights.nds"),
                    "--timeout", "900", "--shots", shots]
             if a.bios_dir:

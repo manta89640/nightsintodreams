@@ -357,16 +357,34 @@ Two more go straight to the driver: `sfx_transpose` (`func_0600E844`, a link's s
 higher each time) and `sfx_pan` (`func_0600E868`, 0x20 or 0x60 for the two channels links take
 turns on).
 
+Sounds that get louder nearby go through `sfx_near` (`port/common/sfx_near.c`, the game's
+`snd_play_positional`), which sends the starts, level offsets and places below.
+
 The other call sites are in game code the port doesn't have: the child's
 footsteps by surface (`func_06025A4C` and after), the stage's objects, menus.
 `tests/test_sfx_port.py` plays each normal stage's demo in the game (tools/sh2sys) and in the
 port and holds the calls from these sites to the port's, tick for tick, over the ticks the
 port is exact for (`tests/test_game_port.py`).
 
-Not ported: the driver's sequence volume and fade (command 5, `snd_seq_volume`), its level
-offset (command 0x18, `snd_seq_level`), detune, pause and continue
-(3, 4) and stop all (6). The game uses them for the music's fades, the pause menu and
-leaving a stage.
+Not ported: the driver's detune, pause and continue (3, 4) and stop all (6). The game uses
+them for the pause menu and leaving a stage.
+
+## Volumes, fades and places
+
+- **Volume** (command 5, `0x4FA6`): number, volume, rate. Every new note's velocity loses
+  127 − volume; notes that sound keep theirs. With a rate the change is made in that many
+  steps, one every 50 sequencer steps (a tenth of a second); a fade to volume 0 ends by stopping the
+  sequence, and one given to a number at rest makes its next sequence fade in.
+- **Level** (0x18, `0x5678`): a number and a signed offset, added to the loudness of its
+  notes in total level steps (0.375 dB), at once for those that sound.
+- **Places** (0x11, `0x20A0`): four bytes, 0x80 | place, for the effect program's inputs 1-4.
+  Each input has four of the program's coefficients (from its header's byte `0x24` on): left
+  and right as it is, and left and right through a filter that gives the sound of the far ear.
+  The driver takes them from a table of 31 places at `0x4B96`: 0 left, 15 the middle, 30 right.
+
+`tests/test_snd.py` holds all three to the driver (`snd_render.mix_script`): every note and
+register the same, and the effect program's output sample for sample. The fast renderer makes
+the far ear's filter, a low-pass 2 dB down up to 1 kHz, a plain gain.
 
 ## The fast renderer
 
@@ -406,7 +424,7 @@ What it does differently from the exact player, and so from the Saturn:
 | Pitch refresh | The driver's pitch pass is made at the start of the sequencer period it falls in, up to 2 ms early. An LFO moves pitch and level once a block. |
 | FM | The SCSP places the second of the two samples an FM slot reads by the *next* slot's fraction; that is left out. Between samples at the output rate it is a straight line, which at 32728 Hz takes up to 1.5 dB off an FM sound above 4 kHz. |
 | Releases | A released note fades out over one block once it adds less than -48 dB of full scale to the mix; the SCSP lets it ring to -90 dB. |
-| Effect | The delay memory holds 16-bit words, not the DSP's 16-bit floats. DSP inputs 1-4, which some sound effects send to, go through filter chains whose coefficients are all 0 in every stage's program: an impulse on each finds what reaches the outputs, and a voice sending there adds that to its direct level, a sample or two early (`find_through`). |
+| Effect | The delay memory holds 16-bit words, not the DSP's 16-bit floats. DSP inputs 1-4, which some sound effects send to, are placed left to right by coefficients of the program: an impulse on each finds what reaches the outputs, and a voice sending there adds that to its direct level, a sample or two early (`find_through`, `find_pan_gains`). |
 | Sound effects | Their pitch envelopes and bends move the pitch at every pitch pass, which this makes at the start of its period: the phase of a sweep drifts from the exact player's, which a sample-against-sample comparison shows and the level doesn't. A decay is an envelope step or two out on 0.1% of the slots' states (not found why). |
 | Time | Everything sounds one SCSP sample (23 us) late: FM needs the sample after to be brought to the output rate. |
 | Not done | As the exact player: reverse and alternating loops. Noise, slots whose loop registers are out of order (the pan bug above writes one) and FM reads that leave the file go through a slow loop that follows the SCSP's rules. |

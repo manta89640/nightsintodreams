@@ -40,6 +40,7 @@
 #include "platform/platform.h"
 #include "common/vdp2.h"
 #include "sky.h"
+#include "tint.h"
 
 #define SAT_W 352
 #define SAT_H 224
@@ -61,6 +62,9 @@ static bool front_adds, front_over_3d;
 static bool front_uses[256];         /* the colours its dots have */
 static volatile bool front_dark;     /* and all of those are black now: adding it changes nothing */
 static bool shown;
+static uint16_t blending;            /* BLDCNT as the stage's layers need it */
+static uint8_t dimmed;               /* the layers alone darkened, of 16 (sky_dim) */
+static volatile bool front_out;      /* the front one left out meanwhile */
 
 /* The colour RAM as the game has it (big-endian), from the stage as loaded;
  * the stage's overlay goes on writing it (sky_palette_update). */
@@ -94,6 +98,7 @@ void sky_init(void)
     BG_PALETTE[0] = 0;        /* the back screen: black in every stage */
     plat_set_capture_compose(compose_capture);
     sky_show(false);
+    tint_init();
     /* Above the game loop, below the music's thread. */
     threadPrepare(&vblank_thread, vblank_main, NULL, &vblank_stack[sizeof vblank_stack],
                   MAIN_THREAD_PRIO - 4);
@@ -213,6 +218,14 @@ void sky_clear_unlit(const uint8_t *prg, uint32_t prg_size, unsigned stage)
     }
 }
 
+static void show_front(void)
+{
+    if (shown && front.dots && !front_dark && !front_out)
+        bgShow(front.bg);
+    else
+        bgHide(front.bg);
+}
+
 void sky_show(bool on)
 {
     if (back.bg < 0)
@@ -223,21 +236,27 @@ void sky_show(bool on)
         bgShow(back.bg);
     else
         bgHide(back.bg);
-    if (on && front.dots)
-        bgShow(front.bg);
-    else
-        bgHide(front.bg);
+    show_front();
     /* The 3D layer in front of both, or between them. */
     bool over = on && front.dots && front_over_3d;
     bgSetPriority(back.bg, 3);
     bgSetPriority(front.bg, over ? 0 : 2);
     bgSetPriority(0, over ? 1 : 0);
-    REG_BLDCNT = on && front.dots && front_adds
-                 ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP | (over ? BLEND_DST_BG0 : 0)
-                 : BLEND_NONE;
-    /* See-through dots of the 3D layer blend with the layer right behind them. */
-    if (on) REG_BLDCNT |= BLEND_DST_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP;
+    blending = on && front.dots && front_adds ? BLEND_ALPHA | BLEND_SRC_BG2 : BLEND_NONE;
+    /* See-through dots of the 3D layer blend with the layer right behind them, a flash
+     * (tint.c) with whatever is in front. */
+    if (on) blending |= BLEND_DST_BG0 | BLEND_DST_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP;
+    REG_BLDCNT = blending;
     REG_BLDALPHA = 16 | 16 << 8;
+}
+
+void sky_dim(unsigned sixteenths, bool flash)
+{
+    dimmed = (uint8_t)sixteenths;
+    front_out = dimmed || flash;
+    REG_BLDY = dimmed;
+    REG_BLDCNT = dimmed ? (blending & 0xFF00) | BLEND_FADE_BLACK | BLEND_SRC_BG3 | BLEND_SRC_BACKDROP : blending;
+    show_front();
 }
 
 static uint8_t ring_dots[256 * 256];      /* the front ring's dots, as in its VRAM */
@@ -351,13 +370,11 @@ static int vblank_main(void *arg)
         if (moved)
             bgUpdate();
         moved = false;
+        tint_vblank();
         if (pal_pending) {
             for (unsigned i = 1; i < 256; i++)      /* 0 is the back screen's */
                 BG_PALETTE[i] = pal_next[i];
-            if (shown && !front_dark)
-                bgShow(front.bg);
-            else
-                bgHide(front.bg);
+            show_front();
             pal_pending = false;
         }
         if (!pending)
@@ -401,10 +418,18 @@ static uint16_t half_and_half(uint16_t a, uint16_t b)
     return out;
 }
 
+static uint16_t dim(uint16_t c)
+{
+    uint16_t out = c & 0x8000;
+    for (int sh = 0; sh < 15; sh += 5)
+        out |= (uint16_t)((c >> sh & 31) * (16 - dimmed) / 16 << sh);
+    return out;
+}
+
 /* The background layers with a 3D-only capture, as the DS's compositor
  * draws them (the capture can't include bank D's layer: it writes there).
  * Only the top two layers of a dot take part in its blending. */
-static void compose_capture(uint16_t *pixels, const uint16_t *solid)
+static void compose_layers(uint16_t *pixels, const uint16_t *solid)
 {
     if (!shown || (!back.layer && !front.dots))
         return;
@@ -415,7 +440,7 @@ static void compose_capture(uint16_t *pixels, const uint16_t *solid)
             bool see_through = drew && !(solid[y * SCREEN_WIDTH + x] & 0x8000);
             if (drew && !see_through && !front_over_3d)
                 continue;
-            uint16_t b = ring_at(&back, x, y), f = front_dark ? 0 : ring_at(&front, x, y);
+            uint16_t b = dim(ring_at(&back, x, y)), f = front_dark || front_out ? 0 : ring_at(&front, x, y);
             uint16_t under = b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
             if (see_through && !(front_over_3d && f & 0x8000)) {
                 *p = half_and_half(*p, f & 0x8000 ? f : under);
@@ -437,4 +462,10 @@ static void compose_capture(uint16_t *pixels, const uint16_t *solid)
             *p = out;
         }
     }
+}
+
+static void compose_capture(uint16_t *pixels, const uint16_t *solid)
+{
+    compose_layers(pixels, solid);
+    tint_capture(pixels);
 }

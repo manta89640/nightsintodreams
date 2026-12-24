@@ -1,6 +1,6 @@
 /* Host harness for port/common/snd.c: renders the music to a WAV file.
  *   snd_render SND SEQ SDDRVS.TSK out.wav seconds playlist offset... [--channel N] [--dry]
- *              [--fast RATE] [--trace FILE [--snap N]] [--passes FILE] [--cmd T:OP,CTL,BANK,SONG]...
+ *              [--fast RATE] [--trace FILE [--snap N]] [--passes FILE] [--cmd T:OP,P1,...]...
  *              [--effects-only] [--music-only]
  * --fast: with the fast renderer (port/common/snd_fast.c) at RATE frames a second
  * instead of the exact player.
@@ -10,8 +10,7 @@
  * offset is a sequence bank in SEQ, for part 0, 1, ... Built and driven by
  * tools/snd_render.py.
  * --cmd: a sound effect command at sample T (at the output rate), in time order,
- * as tools/snd_ref takes them: OP 1 starts sequence BANK:SONG on control number
- * CTL, OP 2 stops CTL. --effects-only, --music-only: leave the other out of the mix. */
+ * as tools/snd_ref takes them: the driver's own (snd_effect_command). --effects-only, --music-only: leave the other out of the mix. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,7 +87,7 @@ int main(int argc, char **argv)
     int solo = -1, i = 7;
     bool dry = false, fast = false;
     uint8_t mute_seq = 0;
-    static struct { unsigned long at; unsigned op, ctl, bank, song; } cmd[1024];
+    static struct { unsigned long at; struct snd_driver_command c; } cmd[1024];
     unsigned ncmd = 0, next_cmd = 0;
     for (; i < argc && argv[i][0] != '-'; i++) {
         unsigned long off = strtoul(argv[i], NULL, 0);
@@ -108,9 +107,9 @@ int main(int argc, char **argv)
             fast = true;
             rate = (unsigned)atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--cmd") && i + 1 < argc && ncmd < sizeof cmd / sizeof cmd[0]) {
-            cmd[ncmd].bank = cmd[ncmd].song = 0;
-            if (sscanf(argv[++i], "%lu:%u,%u,%u,%u", &cmd[ncmd].at, &cmd[ncmd].op, &cmd[ncmd].ctl, &cmd[ncmd].bank,
-                       &cmd[ncmd].song) < 3) {
+            uint8_t *p = cmd[ncmd].c.p;
+            if (sscanf(argv[++i], "%lu:%hhu,%hhu,%hhu,%hhu,%hhu", &cmd[ncmd].at, &cmd[ncmd].c.op, &p[0], &p[1], &p[2],
+                       &p[3]) < 3) {
                 fprintf(stderr, "snd_render: bad --cmd %s\n", argv[i]);
                 return 2;
             }
@@ -183,7 +182,7 @@ int main(int argc, char **argv)
             fprintf(trace, "\n");
         }
         for (; next_cmd < ncmd && cmd[next_cmd].at <= now; next_cmd++) {
-            snd_effect_command(s, cmd[next_cmd].op, cmd[next_cmd].ctl, cmd[next_cmd].bank, cmd[next_cmd].song);
+            snd_effect_command(s, &cmd[next_cmd].c);
         }
         if (fast)
             snd_fast_render(&f, buf, 1);

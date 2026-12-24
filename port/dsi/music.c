@@ -56,9 +56,7 @@ static volatile u32 render_total_us, events_total_us, events_total, skips_total,
 static u32 render_seen, frames_seen;    /* the totals at the main loop's last look */
 
 /* The game's effects, from the main loop to the thread: one writer, one reader. */
-static struct {
-    uint8_t op, ctl, a, b;      /* as snd_effect_command takes them */
-} command[COMMANDS];
+static struct snd_driver_command command[COMMANDS];
 static volatile u32 command_head, command_tail;
 
 static const uint8_t voice_channels[] = { 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
@@ -141,8 +139,7 @@ static void render_locked(u32 until)
     }
     for (; command_tail != command_head; command_tail++) {
         __sync_synchronize();
-        const typeof(command[0]) *c = &command[command_tail % COMMANDS];
-        snd_effect_command(&fast.song, c->op, c->ctl, c->a, c->b);
+        snd_effect_command(&fast.song, &command[command_tail % COMMANDS]);
     }
     render_total_us += us_since(t0);
     mutexUnlock(&render_lock);
@@ -191,15 +188,12 @@ static int player_main(void *arg)
     return 0;
 }
 
-static void queue_command(unsigned op, unsigned ctl, unsigned a, unsigned b)
+static void queue_command(struct snd_driver_command c)
 {
     u32 head = command_head;
     if (head - command_tail >= COMMANDS)
         return;                 /* the thread is that many behind: this one is lost */
-    command[head % COMMANDS].op = (uint8_t)op;
-    command[head % COMMANDS].ctl = (uint8_t)ctl;
-    command[head % COMMANDS].a = (uint8_t)a;
-    command[head % COMMANDS].b = (uint8_t)b;
+    command[head % COMMANDS] = c;
     __sync_synchronize();
     command_head = head + 1;
 }
@@ -207,28 +201,48 @@ static void queue_command(unsigned op, unsigned ctl, unsigned a, unsigned b)
 static void effect_play(void *user, unsigned ctl, unsigned bank, unsigned song)
 {
     (void)user;
-    queue_command(1, ctl, bank, song);
+    queue_command((struct snd_driver_command){ 1, { (uint8_t)ctl, (uint8_t)bank, (uint8_t)song } });
 }
 
 static void effect_stop(void *user, unsigned ctl)
 {
     (void)user;
-    queue_command(2, ctl, 0, 0);
+    queue_command((struct snd_driver_command){ 2, { (uint8_t)ctl } });
 }
 
 static void effect_transpose(void *user, unsigned ctl, unsigned semitones)
 {
     (void)user;
-    queue_command(0x17, ctl, semitones, 0);
+    queue_command((struct snd_driver_command){ 0x17, { (uint8_t)ctl, (uint8_t)semitones } });
 }
 
 static void effect_pan(void *user, unsigned ctl, unsigned pan)
 {
     (void)user;
-    queue_command(0x0E, ctl, pan, 0);
+    queue_command((struct snd_driver_command){ 0x0E, { (uint8_t)ctl, (uint8_t)pan } });
 }
 
-static const struct sfx_sink effects = { effect_play, effect_stop, effect_transpose, effect_pan, NULL };
+static void effect_volume(void *user, unsigned ctl, unsigned volume, unsigned rate)
+{
+    (void)user;
+    queue_command((struct snd_driver_command){ 5, { (uint8_t)ctl, (uint8_t)volume, (uint8_t)rate } });
+}
+
+static void effect_level(void *user, unsigned ctl, int offset)
+{
+    (void)user;
+    queue_command((struct snd_driver_command){ 0x18, { (uint8_t)ctl, (uint8_t)offset } });
+}
+
+static void effect_voice_pans(void *user, const unsigned char pans[4])
+{
+    (void)user;
+    queue_command((struct snd_driver_command){ 0x11, { pans[0], pans[1], pans[2], pans[3] } });
+}
+
+static const struct sfx_sink effects = {
+    effect_play, effect_stop, effect_transpose, effect_pan, effect_volume, effect_level, effect_voice_pans, NULL,
+};
 
 void music_stop(void)
 {

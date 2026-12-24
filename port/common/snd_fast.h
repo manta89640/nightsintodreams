@@ -83,6 +83,7 @@ struct snd_fast {
     struct snd_fast_echo echo;
     struct snd_fast_tone tone;
     int16_t through[16][2];     /* DSP inputs that the program only passes on: their level, left and right, 1.14 */
+    int16_t pan_gain[4][2];     /* inputs 1-4: what each of their four pan coefficients at 1 gives, likewise */
     /* frames rendered and not yet taken */
     unsigned out_at, out_left;
     int16_t out[SND_FAST_FRAMES * 2];

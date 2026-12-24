@@ -16,6 +16,7 @@
 #include "music.h"
 #include "platform/platform.h"
 #include "sky.h"
+#include "tint.h"
 #include "vdp1_gx.h"
 #include "view.h"
 
@@ -341,6 +342,7 @@ static void send_picture(void)
     vdp1_gx_send();
     uint64_t t0 = plat_time_us();
     sky_draw(&sky_pos);
+    tint_set(&play.colour);
     us_sky += plat_time_us() - t0;
     picture_held = false;
 }
@@ -479,6 +481,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     unsigned drawn = 0;
     if (st) {
         sky_draw(&sky_pos);
+        tint_set(&play.colour);
         drawn = vdp1_gx_end(&polys, &verts);
     } else {
         vdp1_gx_finish();

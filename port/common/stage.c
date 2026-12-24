@@ -1466,6 +1466,9 @@ static void geyser_handler(struct obj_sys *sys, struct obj_node *obj, void *user
             d->b.vy = rd_w0_i32(obj, 0) + jitter;
         }
     }
+    static const struct near_sound sound = { .range = 0x80, .ticks = 60, .loudest = 127, .voice = 3,
+                                             .ctl = 6, .bank = 3, .song = 10 };
+    sfx_near(sp, &obj->b, &sound);
 }
 
 static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -2012,6 +2015,10 @@ static void magnet_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     if (m != (uint8_t)sp->mare && !(m == 4u && (sp->mare == 1 || sp->mare == 3))) {
         return;
     }
+
+    static const struct near_sound sound = { .range = 0x80, .ticks = 30, .loudest = 127, .voice = 3,
+                                             .ctl = 6, .bank = 3, .song = 6 };
+    sfx_near(sp, &obj->b, &sound);
 
     int32_t r14 = obj->b.y - pl->b.y;
     int32_t r13 = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
@@ -3020,13 +3027,18 @@ static void alps_waterfall_stream_handler(struct obj_sys *sys, struct obj_node *
     sp->push_vy += push;
 }
 
+static const struct near_sound waterfall_sound = { .range = 0x80, .ticks = 20, .loudest = 127, .voice = 2,
+                                                   .ctl = 6, .bank = 3, .song = 8 };
+
 /* PRG1P 0x060BA9F0: the waterfall itself. */
 static void alps_waterfall_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     struct stage_play *sp = user;
     const struct obj_body *b = &obj->b;
-    if (!spawn_check_despawn(&sp->spawn, sys, obj))
-        prop_contact(sp, obj, 0x060BACA0u, 0x10000, b->rot_y, b->rot_z, b->rot_x != 0);
+    if (spawn_check_despawn(&sp->spawn, sys, obj))
+        return;
+    sfx_near(sp, b, &waterfall_sound);
+    prop_contact(sp, obj, 0x060BACA0u, 0x10000, b->rot_y, b->rot_z, b->rot_x != 0);
 }
 
 /* PRG1P 0x060BAC72 -> 0x060BAAD2: Spring Valley waterfall init. */
@@ -3407,6 +3419,14 @@ static void trail_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     }
 }
 
+/* 0x0600E8D0 */
+static void near_sounds_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)obj;
+    sfx_near_tick(user);
+}
+
 /* The dream's opening: func_060324F8, then func_06032874 for the even
  * stages: the child drops in while the camera pulls in, then input opens. */
 static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
@@ -3417,6 +3437,7 @@ static void opening_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     struct cam_state *cam = &sp->cam;
     switch (sp->opening_state) {
     case 0:
+        spawn_fade(sp, OBJ_LIST_CORE, sp->gs.demo_mode > 0 ? FADE_OPENING : FADE_START);
         sfx_stop(2);    /* 0x06032520: func_060324F8, as it sets the opening up */
         sp->pl_obj->b.rot_y = (int16_t)opening_view[(sp->gs.stage >> 1) & 7u][0];
         cam->yaw_offset = (int16_t)opening_view[(sp->gs.stage >> 1) & 7u][1];
@@ -3895,6 +3916,7 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
                 sp->ideya[3].x = cx + (int32_t)((uint32_t)c << 12);
                 sp->ideya[3].z = cz + (int32_t)((uint32_t)s << 12);
                 sp->ideya[3].phase = 5;
+                spawn_fade(sp, OBJ_LIST_EFFECT, FADE_CUT);
             } else {
                 sp->ideya[k].phase = 7;
             }
@@ -3952,6 +3974,7 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             } else {
                 sp->opening_signal = -2;
                 sp->ideya[3].phase = 7;
+                spawn_fade(sp, OBJ_LIST_EFFECT, FADE_CUT);
             }
             break;
         }
@@ -3959,6 +3982,13 @@ static void ideya_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             break;
         }
     }
+}
+
+/* .L0602FEFA */
+static void demo_ending(struct game_state *gs, void *user)
+{
+    (void)gs;
+    spawn_fade(user, OBJ_LIST_EFFECT, FADE_TO_BLACK);
 }
 
 static void stage_init(struct stage_play *sp, const struct stage_files *f,
@@ -3969,6 +3999,9 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     game_init(gs);
     gs->stage = stage;
     gs->user = sp;
+    gs->on_demo_ending = demo_ending;
+    for (int i = 0; i < 3; i++)
+        sp->colour.a[i] = live ? 0xFF : -0xFF;      /* .L0602B682, .L0602EC00 */
     if (live)
         sp->live.status = LIVE_FLYING;
     else
@@ -4139,6 +4172,9 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
 
     score_init(sp);
     struct obj_node *n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
+    n->handler = near_sounds_handler;
+    n->handler_id = 0x0600E8D0u;
+    n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
     n->handler = score_handler;
     n->handler_id = 0x06019EAEu;
     n = obj_alloc(&gs->objs, OBJ_LIST_MANAGER, &failed);
@@ -4215,6 +4251,8 @@ int stage_start_live(struct stage_play *sp, const struct stage_files *files, uin
     player_enter_flight(&sp->pl, pl, &sp->pw, (int16_t)be16(palace + 14) * 65536,
                         (int8_t)palace[1], y);
     path_place_obj(&sp->path, pl);
+    spawn_fade(sp, OBJ_LIST_CORE, FADE_START);
+    sfx_volume(0, 127, 16);     /* the music, after the last dream's end */
     sp->dualized = -1;
     sp->opening_done = 1;
     sp->nightmaren.state = 9;

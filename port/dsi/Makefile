@@ -14,9 +14,12 @@ ROOT   := $(abspath ../..)
 # take its place:
 #   BOOT_CHECK=1       build/dsi/check   the boot check tools/dsi_run.py reads
 #   PACE_SOAK=1        build/dsi/soak    the boot check with each stage's whole demo paced
+#   LIVE_SOAK=1        build/dsi/live    40 seconds of live flight paced in each dream, nothing else
 #   CAPTURE_SERIES=n   build/dsi/series  screenshots of landscape n's demo (tools/parity_frames.py)
 ifdef CAPTURE_SERIES
 OUT    := $(ROOT)/build/dsi/series
+else ifdef LIVE_SOAK
+OUT    := $(ROOT)/build/dsi/live
 else ifdef PACE_SOAK
 OUT    := $(ROOT)/build/dsi/soak
 else ifdef BOOT_CHECK
@@ -37,10 +40,13 @@ CFLAGS  += '-DSND_FAST_CODE=__attribute__((section(".itcm.snd")))' \
            '-DSND_FAST_WORK=__attribute__((section(".sbss.snd")))'
 # So do the terrain's, the models' and the 3D translator's per-polygon loops.
 CFLAGS  += '-DPORT_HOT=__attribute__((section(".itcm.port")))'
-ifdef PACE_SOAK
+ifdef LIVE_SOAK
+CFLAGS  += -DBOOT_CHECK -DLIVE_SOAK
+else ifdef PACE_SOAK
 CFLAGS  += -DBOOT_CHECK -DPACE_SOAK
 else ifdef CAPTURE_SERIES
-CFLAGS  += -DBOOT_CHECK -DCAPTURE_SERIES=$(CAPTURE_SERIES)
+CFLAGS  += -DBOOT_CHECK -DCAPTURE_SERIES=$(CAPTURE_SERIES) \
+           $(foreach v,SERIES_FIRST SERIES_STEP SERIES_FRAMES,$(if $($(v)),-D$(v)=$($(v))))
 else ifdef BOOT_CHECK
 CFLAGS  += -DBOOT_CHECK
 endif

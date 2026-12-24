@@ -75,6 +75,9 @@ void game_demo_step(struct game_state *gs)
 
     if (d->timer > 0u) {
         d->timer--;
+        if (d->timer == 0x81u && gs->on_demo_ending) {
+            gs->on_demo_ending(gs, gs->user);
+        }
         if (d->timer == 0u) {
             d->mode = 0;
             gs->demo_mode = 0;

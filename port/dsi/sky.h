@@ -16,6 +16,10 @@ void sky_show(bool on);
  * next vblank on: to be called as the 3D picture it goes with is sent. */
 void sky_draw(const struct sky_scroll *s);
 
+/* From the vblank thread (tint.c): the layers alone darker by sixteenths, with a flash over
+ * the picture or without. The front one is left out meanwhile: a dot blends with one only. */
+void sky_dim(unsigned sixteenths, bool flash);
+
 /* After sky_load: leaves out what the added layer never lights (prg: the stage's overlay). */
 void sky_clear_unlit(const uint8_t *prg, uint32_t prg_size, unsigned stage);
 

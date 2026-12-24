@@ -328,7 +328,7 @@ static void act(struct stage_play *sp, const char *what, const int *v)
 int main(int argc, char **argv)
 {
     static struct stage_play sp;
-    static const struct sfx_sink sink = { play, stop, transpose, pan, NULL };
+    static const struct sfx_sink sink = { .play = play, .stop = stop, .transpose = transpose, .pan = pan };
     static struct { int tick; char what[8]; int v[10]; } steps[256];
     int n_steps = 0;
     struct stage_files f;

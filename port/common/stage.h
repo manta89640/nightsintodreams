@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "camera.h"
+#include "fade.h"
 #include "game.h"
 #include "ground.h"
 #include "landscape.h"
@@ -19,6 +20,7 @@
 #include "obj.h"
 #include "player.h"
 #include "player_draw.h"
+#include "sfx_near.h"
 #include "spawn.h"
 #include "terrain.h"
 
@@ -92,6 +94,7 @@ struct stage_play {
     struct game_state gs;
     struct live_state live;
     struct score_state score;
+    struct sfx_near near;
     struct player_state pl;
     struct cam_state cam;
     struct path_table path;
@@ -169,7 +172,7 @@ struct stage_play {
     uint8_t sparkle;         /* the player's wish for a spawn_burst: its ticks */
     uint8_t box_shapes[28];
     uint8_t gate_digits[64]; /* D_06044730: a number gate's count, as a sprite */
-    int16_t colour_offset[3];   /* GBR+500: what a flash adds to the picture's red, green, blue, of 255 */
+    struct colour_offsets colour;   /* GBR+498: what fades and flashes add to the picture */
     uint8_t switches[8];     /* D_06043AB8: what each switch has done, 0 or 4; stage 10's magnets turn by [1] */
     uint32_t switch_tick;    /* D_06043AB4: when a switch last glowed */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */

@@ -53,6 +53,7 @@ static const uint8_t *ram(const struct snd_banks *b, uint32_t addr, uint32_t n)
 #define DRV_OCTAVES 0x3FE4      /* 256 bytes: OCT in the high nibble, note in the low */
 #define DRV_FNS     0x40A4      /* 12 x 128 bytes: low byte of FNS */
 #define DRV_PENV    0x4900      /* 128 words: pitch envelope levels, 8.8 semitones */
+#define DRV_INPUT_PANS 0x4B96   /* 32 places x 4 coefficients: left, right, by themselves and filtered */
 
 static const uint8_t *driver_image;    /* the driver as it lies in sound RAM from 0 */
 static size_t driver_size;
@@ -323,6 +324,8 @@ int snd_wave(const struct snd_song *s, const struct snd_slot *t, int32_t i)
 
 /* ---- effect DSP ------------------------------------------------------------ */
 
+#define EXB_KIND 0x23       /* 0x2n: inputs 1-4 can be panned, by coefficients from this offset on */
+#define EXB_PAN_COEF 0x24
 #define EXB_REGS 0x40       /* the .EXB's image of SCSP registers 0x700-0xBFF: COEF, MADRS, MPRO */
 
 static int32_t sext(int32_t v, unsigned bits)
@@ -392,6 +395,8 @@ static void dsp_load(struct snd_song *s)
      * same state behind: two of them stand for the rest. */
     d->steps = (uint8_t)(last ? (last + 2 > 128 ? 128 : last + 2) : 0);
     d->on = d->steps;
+    d->pan_coef = exb[EXB_PAN_COEF] / 2;
+    d->can_pan = (exb[EXB_KIND] & 0xF0) == 0x20 && d->pan_coef + 16u <= 64;
 }
 
 static uint16_t *dsp_cell(struct snd_dsp *d)
@@ -1345,7 +1350,12 @@ static void dispatch(struct snd_song *s, unsigned qi)
     if (!q->pending.on)
         return;
     q->pending.on = false;
-    queue_event(s, q->pending.status, qi, q->pending.ch, q->pending.a, q->pending.b);
+    unsigned b = q->pending.b;
+    if (q->pending.status == 0x90) {        /* a note, at the sequence's volume (0x55A8) */
+        unsigned cut = q->fading ? q->fade_cut >> 8 : q->cut;
+        b = b > cut ? b - cut : 0;
+    }
+    queue_event(s, q->pending.status, qi, q->pending.ch, q->pending.a, b);
     if (q->pending.status != 0x90)
         return;
     /* The note off waits out the gate from the note's own time, not this period's.
@@ -1398,12 +1408,17 @@ static bool tempo_step(struct snd_seq *q)
     return true;
 }
 
+static void seq_end(struct snd_seq *q)
+{
+    q->on = q->fading = false;
+}
+
 /* Sequence stop (0x4F66): its notes waiting for their note offs get them now. */
 static void seq_stop(struct snd_song *s, unsigned qi)
 {
     if (!s->seq[qi].on)
         return;
-    s->seq[qi].on = false;
+    seq_end(&s->seq[qi]);
     for (unsigned i = 0; i < 32; i++) {
         struct snd_note_off *o = &s->off[i];
         if (o->on && o->seq == qi) {
@@ -1446,6 +1461,7 @@ static bool seq_start(struct snd_song *s, unsigned qi, unsigned bank, unsigned s
         return true;
     q->wait = (int32_t)(fetch(s, qi) << 8);
     q->on = !q->ended;
+    q->fade_started = q->fading;
     return true;
 }
 
@@ -1479,13 +1495,88 @@ void snd_effect_unpan(struct snd_song *s, unsigned ctl)
             s->seq[ctl].chan[c].pan &= 0x3F;
 }
 
-void snd_effect_command(struct snd_song *s, unsigned op, unsigned ctl, unsigned a, unsigned b)
+/* 0x4FA6-0x50CA */
+void snd_volume(struct snd_song *s, unsigned ctl, unsigned volume, unsigned rate)
 {
-    switch (op) {
-    case 1:    snd_effect_start(s, ctl, a, b); break;
-    case 2:    snd_effect_stop(s, ctl); break;
-    case 0x0E: snd_effect_unpan(s, ctl); break;
-    case 0x17: snd_effect_transpose(s, ctl, a); break;
+    if (ctl >= SND_SEQS)
+        return;
+    struct snd_seq *q = &s->seq[ctl];
+    uint8_t cut = (uint8_t)(127 - (volume & 127));
+    if (!rate) {
+        q->fading = q->fade_started = false;
+        q->cut = cut;
+        return;
+    }
+    bool under_way = q->on && q->fade_started;
+    q->fade_started = q->on;
+    if (cut == q->cut)
+        return;
+    if (!under_way)
+        q->fade_cut = q->on ? (uint16_t)(q->cut << 8) : 127 << 8;   /* a sequence yet to start fades in from silence */
+    unsigned way = cut > q->cut ? cut - q->cut : q->cut - cut;
+    q->fade_step = (uint16_t)((way << 8) / (rate & 0xFF));
+    q->cut = cut;
+    q->fading = true;
+}
+
+/* A fade's step, every 50 of the sequencer's (0x5150). */
+static void fade_step(struct snd_song *s, unsigned qi)
+{
+    struct snd_seq *q = &s->seq[qi];
+    if (!q->fading || q->fade_wait--)
+        return;
+    q->fade_wait = 49;
+    int to = q->cut << 8, now = q->fade_cut;
+    bool quieter = to > now;
+    now += quieter ? q->fade_step : -q->fade_step;
+    q->fade_cut = (uint16_t)now;
+    if (quieter ? now < to : now > to)
+        return;
+    if (quieter && q->cut == 127)
+        seq_stop(s, qi);
+    else
+        q->fading = q->fade_started = false;
+}
+
+/* 0x5678: the notes already sounding too. */
+void snd_level(struct snd_song *s, unsigned ctl, int offset)
+{
+    if (ctl >= SND_SEQS)
+        return;
+    s->seq[ctl].level_offset = (int16_t)offset;
+    for (unsigned n = 0; n < SND_SLOTS; n++)
+        if (s->slot[n].seq == ctl && s->slot[n].layer)
+            set_level(s, n, s->slot[n].loud);
+}
+
+/* 0x20A0, 0x4B42: four coefficients an input, from the driver's table of 32 places. */
+void snd_input_pans(struct snd_song *s, const uint8_t pans[4])
+{
+    struct snd_dsp *d = &s->dsp;
+    if (!d->can_pan || !have_driver || driver_size < DRV_INPUT_PANS + 32 * 8)
+        return;
+    for (unsigned in = 0; in < 4; in++)
+        if (pans[in] & 0x80)
+            for (unsigned k = 0; k < 4; k++)
+                d->coef[d->pan_coef + in * 4 + k] =
+                    (int16_t)((int16_t)be16(driver_image + DRV_INPUT_PANS + (pans[in] & 31u) * 8 + k * 2) >> 3);
+    d->panned = true;
+    for (unsigned n = 0; n < SND_SLOTS; n++)
+        if (s->slot[n].imxl && s->slot[n].isel >= 1 && s->slot[n].isel <= 4)
+            s->slot[n].touched = true;
+}
+
+void snd_effect_command(struct snd_song *s, const struct snd_driver_command *c)
+{
+    const uint8_t *p = c->p;
+    switch (c->op) {
+    case 1:    snd_effect_start(s, p[0], p[1], p[2]); break;
+    case 2:    snd_effect_stop(s, p[0]); break;
+    case 5:    snd_volume(s, p[0], p[1], p[2]); break;
+    case 0x0E: snd_effect_unpan(s, p[0]); break;
+    case 0x11: snd_input_pans(s, p); break;
+    case 0x17: snd_effect_transpose(s, p[0], p[1]); break;
+    case 0x18: snd_level(s, p[0], (int8_t)p[1]); break;
     default:   break;
     }
 }
@@ -1507,7 +1598,7 @@ void snd_sequencer(struct snd_song *s)
         o->on = false;
         queue_event(s, 0x80, o->seq, o->ch, o->key, 0);
         if (--q->held == 0 && q->ended)         /* the last note of a finished sequence (0x5360) */
-            q->on = false;
+            seq_end(q);
     }
     for (unsigned qi = 0; qi < SND_SEQS; qi++) {
         struct snd_seq *q = &s->seq[qi];
@@ -1517,7 +1608,8 @@ void snd_sequencer(struct snd_song *s)
             seq_stop(s, qi);
             continue;
         }
-        if (q->ended)
+        fade_step(s, qi);
+        if (!q->on || q->ended)
             continue;
         q->wait -= (int32_t)q->rate;
         while (q->wait <= 0 && !q->ended) {
@@ -1525,7 +1617,7 @@ void snd_sequencer(struct snd_song *s)
             q->wait += (int32_t)(fetch(s, qi) << 8);
         }
         if (q->ended && !q->held)
-            q->on = false;
+            seq_end(q);
     }
     act(s);
 }

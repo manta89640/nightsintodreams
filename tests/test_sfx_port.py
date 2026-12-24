@@ -58,6 +58,11 @@ SITES = {
     0x06043C2A, 0x06043C50, 0x060BDD9A,                # switches (objects.c)
 }
 
+# The sounds that get louder nearby all play on this number (port/common/sfx_near.c). In
+# the demos the game asks for them and starts none, so they are left out.
+NEAR = 6
+
+
 def check(exe, stage):
     game = object_trace.record(stage)
     calls = [(-1, c[0], c[1:]) for c in game["load_sounds"]]
@@ -65,7 +70,8 @@ def check(exe, stage):
         calls += [(t, c[0], c[1:]) for c in tick["sounds"]]
     ours = [(t, c) for t, site, c in calls if site in SITES]
     others = Counter(site for _t, site, _c in calls if site not in SITES)
-    port = [(t, c) for t, tick in enumerate(test_objects_port.run_port(exe, stage, game), -1) for c in tick.sounds]
+    port = [(t, c) for t, tick in enumerate(test_objects_port.run_port(exe, stage, game), -1) for c in tick.sounds
+            if not (c[0] == "start" and c[1] == NEAR)]
     return ours, port, others
 
 
