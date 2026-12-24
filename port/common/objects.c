@@ -923,6 +923,8 @@ void object_textures(const struct stage_play *sp, void (*upload)(const struct te
         if (!stage_sprite_frame(sp, SPARK_FRAMES, frame, upload))
             break;
     stage_sprite_frame(sp, 0x06014CFAu, 0, upload);     /* the hoops' lights */
+    if (sp->gs.stage == 8)
+        stage_sprite_frame(sp, 0x060BB4BCu, 0, upload); /* Soft Museum's flowers */
 }
 
 int object_bind(struct obj_node *obj)

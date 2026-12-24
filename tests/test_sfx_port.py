@@ -40,7 +40,11 @@ SITES = {
     0x060B0716,                                        # Ocean geyser
     0x060B0E48, 0x060B0EA8,                            # Ocean launcher
     0x060BAB80,                                        # Alps waterfall stream
-    0x060BD35A,                                        # Rubber spring
+    0x060BD35A, 0x060BD9B2, 0x060BDA38, 0x060BDDA6,    # Rubber's spring, capsule, squeeze gate,
+    0x060BE292, 0x060BEA28, 0x060BEBFA,                # cannon, platform (museum.c)
+    0x060BEDEA, 0x060BEE20, 0x060BEE6C,    # and its tricks
+    0x060BEE98, 0x060BEEF0, 0x060BF168,
+    0x060260FE,                                        # a dash ended by a bounce
     0x060B903C, 0x060B92D2, 0x060B92F8,                # Magnet grabber: grab, throw, shaken off
     0x060BBFEC,                                        # Magnet's magnet pops
     0x060254A0,                                        # NiGHTS hurt

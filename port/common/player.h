@@ -75,6 +75,7 @@ void touch_add(struct touch_list *tl, struct obj_node *obj, int16_t radius,
 /* Player modes (r12+0), indexing the table at 0x0602274C. */
 #define PLAYER_MODE_FLIGHT 0
 #define PLAYER_MODE_CHILD  4
+#define PLAYER_MODE_BOUNCE 8   /* thrown up or down by Soft Museum's rubber */
 #define PLAYER_MODE_HOLD   16  /* holding on to a touched object */
 
 /* Bits of player_state.flags (r12+1). */
@@ -135,7 +136,7 @@ struct player_state {
     uint8_t face[4];       /* +48: face texture animation: wanted, playing,
                               step, ticks left (func_0602B226) */
     uint8_t trig_hold[2];  /* +52 */
-    uint32_t flight_flags; /* +56 */
+    uint32_t flight_flags; /* +56; bouncing: 0xFF, then +58 ticks without steering, +59 down */
 };
 
 /* What the player reads from the rest of the game. */
@@ -209,6 +210,10 @@ void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,
  * rot_z; the child is thrown along src's facing instead. */
 void player_dash_launch(struct player_state *ps, struct obj_node *obj,
                         const struct obj_node *src, int32_t boost);
+
+/* func_060260C0: NiGHTS bounces off something, up or down. 1, or 2 off a slanted edge, for
+ * the tricks' points; 0 if nothing came of it. */
+int player_bounce(struct player_state *ps, struct obj_node *obj, const struct player_world *w, int down);
 
 /* func_0602543A: NiGHTS is hurt and knocked back along vx, vy, for 120
  * ticks of lbl_0602552A (player_hurt_step). Returns 1 if the hurt costs

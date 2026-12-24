@@ -18,7 +18,7 @@ TICKS = 3600
 STAGES = (0, 2, 4, 6, 8, 10)
 
 PLAIN = 0x0601A27C      # func_0601A27C: points outside a link
-PORTED_POINTS = {0x06044C06}
+PORTED_POINTS = {0x06044C06, 0x060BEB04, 0x060BEF06, 0x060BF18A}
 
 # Handlers whose objects must match: every run's place, turn, scale and state.
 HANDLERS = {
@@ -41,6 +41,13 @@ HANDLERS = {
     0x0604053C: "booster", 0x060440EC: "sprite hoop", 0x0604423E: "sprite hoop gone", 0x06044354: "sprite hoop gone",
     0x0603D9B6: "palace", 0x0603D83E: "whitening",
     0x0603D108: "sprite", 0x0603D170: "sprite",
+    0x060BD200: "spring", 0x060BD428: "spring", 0x060BD498: "spring", 0x060BD63C: "stretch wall",
+    0x060BD960: "capsule", 0x060BDB5C: "capsule", 0x060BDBE4: "capsule", 0x060BDCE4: "squeeze gate",
+    0x060BDE46: "squeeze gate holding", 0x060BDE82: "squeeze gate", 0x060BDF0E: "gate's push",
+    0x060BDFE8: "cannon", 0x060BE1E8: "cannon busy", 0x060BE240: "cannon busy", 0x060BE27C: "cannon busy",
+    0x060BE2C2: "cannon", 0x060BE3D0: "flower", 0x060BE6A2: "wobbler",
+    0x060BE9A0: "platform", 0x060BEB72: "platform", 0x060BEBD4: "platform", 0x060BEC74: "platform",
+    0x060BF244: "rubber floor", 0x060BF584: "ripple", 0x060BED64: "tricks", 0x060BEE3C: "tricks",
     0x06041AA0: "burst", 0x06041B68: "burst spark",
 }
 
@@ -239,7 +246,7 @@ def run_port(exe, stage, game, ticks=TICKS):
 def game_state(s):
     s8 = lambda b: b - 256 if b > 127 else b
     return (int.from_bytes(s[32:36], "big"), int.from_bytes(s[14:16], "big", signed=True), s8(s[2]), s8(s[1]),
-            s[0], s[7], s[8], s[6], s[46] >> 7, int.from_bytes(s[40:44], "big", signed=True), s[3], int.from_bytes(s[47:51], "big"))
+            s[0], s[7], s[8], s[6], s[46] >> 7, int.from_bytes(s[40:44], "big", signed=True), s[4], int.from_bytes(s[47:51], "big"))
 
 
 NAMES = ("points", "links", "link time", "popup delay", "popup", "dash", "chips", "stars", "bonus time", "needed", "mare", "random")
@@ -251,7 +258,7 @@ def game_node(body, name):
     fields = game_fields(body)
     if name == "burst":             # its place is what was left in some registers
         return (0, 0, 0) + fields[3:]
-    if name.startswith("sprite hoop"):      # vx is a pointer to its next light
+    if name.startswith("sprite hoop") or name == "tricks":  # vx is a pointer: its next light, the player
         return fields[:3] + (0,) + fields[4:]
     if name in ("piece", "box"):    # half of the pointer to its model or shape is in its colour
         return fields[:-2] + (0,) + fields[-1:]
@@ -260,10 +267,13 @@ def game_node(body, name):
 
 # Bytes of work0 that hold pointers in the game, or what the port keeps elsewhere.
 UNLIKE = {"ball": (0, 14), "bonus hidden": (0, 8), "bonus springing": (0, 8), "bonus": (0, 8),
-          "gate panel": (0, 4), "burst": (0, 4), "piece": (12, 14), "post": (12, 14)}
+          "gate panel": (0, 4), "burst": (0, 4), "piece": (12, 14), "post": (12, 14),
+          "squeeze gate": (0, 2), "cannon": (0, 2)}
 
 
 def game_work0(body, name):
+    if name == "capsule":       # its frames, which the port draws without keeping them
+        return tuple(body[:1] + bytes(1) + body[2:4] + bytes(8) + body[12:14])
     if name in UNLIKE:
         a, b = UNLIKE[name]
         return tuple(body[:a] + bytes(b - a) + body[b:14])
@@ -277,11 +287,11 @@ def game_fields(body):
         struct.unpack_from(">h", body, 20) + struct.unpack_from(">HH", body, 18)[:1] + struct.unpack_from(">H", body, 28)
 
 
-def draws_of(draws, handlers):
+def draws_of(draws, handlers, names=HANDLERS):
     """{object name: its draws, sorted}; handlers is {pool index: handler}."""
     out = {}
     for index, *draw in draws:
-        name = HANDLERS.get(handlers.get(index))
+        name = names.get(handlers.get(index))
         if name:
             out.setdefault(name, []).append(tuple(draw))
     return {name: sorted(l) for name, l in out.items()}
@@ -306,7 +316,8 @@ def compare(exe, stage):
                 bad.append((t, name, *x))
         a = draws_of(((d[1], d[2], d[3], d[4], struct.unpack(">12i", d[5])) for d in g["draws"]),
                      {n[1]: n[3] for n in g["nodes"]})
-        b = draws_of(p.draws, {n[0]: n[1] for n in p.nodes})
+        # a model's mirror image has frame 1, and object_trace.py doesn't see those: test_museum_port.py does
+        b = draws_of((d for d in p.draws if not (d[3] and d[2])), {n[0]: n[1] for n in p.nodes})
         for name in a.keys() | b.keys():
             checked["draws"] = checked.get("draws", 0) + len(a.get(name, ()))
             if a.get(name) != b.get(name):

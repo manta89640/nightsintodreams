@@ -197,9 +197,6 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
                 if (!stage_sprite_frame(sp, be32(pair), f, upload)) break;
         }
         break;
-    case 8:
-        stage_sprite_frame(sp, 0x060BB4BC, 0, upload);
-        break;
     }
     /* NiGHTS' normal and morph forms. */
     for (unsigned id = 1; id <= 75; ++id)

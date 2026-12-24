@@ -125,6 +125,9 @@ void stage_draw_model_points(struct stage_play *sp, uint32_t addr, uint16_t shad
 /* poly_draw_model_color with other points, their radius first. */
 void stage_draw_model_posed(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading,
                             const uint8_t *points);
+/* The same for the mirror image, under a mirroring matrix; points may be NULL. */
+void stage_draw_model_mirrored(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading,
+                               const uint8_t *points);
 /* func_06041D08: the points of a model at a place in a row of poses, 16.16. A row is the
  * number of poses, then for each its models' points and how fast to go on from it. part is
  * which of the models, count its points (and radius); buf must hold them. */
@@ -137,8 +140,8 @@ void stage_draw_billboard(struct stage_play *sp, struct obj_body *b);
 /* spr_draw_billboard_unscaled: the object's sprite at the top matrix, not turned or scaled by it. */
 void stage_draw_billboard_unscaled(struct stage_play *sp, struct obj_body *b);
 
-/* The tests can watch what is drawn, with the top matrix: a model and its points, or a
- * billboard's frames and frame. */
+/* The tests can watch what is drawn, with the top matrix: a model and its points (frame 1
+ * for a mirror image), or a billboard's frames and frame. */
 extern void (*stage_draw_trace)(const struct stage_play *sp, uint32_t addr, unsigned frame,
                                 const uint8_t *points, unsigned size);
 
@@ -194,6 +197,12 @@ int palace_bind(struct obj_node *obj);
 void spawn_whitening(struct stage_play *sp);
 /* func_0603E4D0: the camera goes back out to its usual distance. */
 void spawn_camera_out(struct stage_play *sp);
+
+/* ---- museum.c (stage 8) ---- */
+
+int museum_bind(const struct stage_play *sp, struct obj_node *obj);
+void museum_floor_init(struct stage_play *sp);
+void museum_init(struct stage_play *sp);
 
 /* ---- solids.c ---- */
 

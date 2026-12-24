@@ -869,14 +869,14 @@ static void test_stage_props(struct stage_play *sp, int stage)
 {
     static const struct { uint16_t init, first, last; } cases[] = {
         {0xA954, 388, 407}, {0xDCDC, 420, 450}, {0xD234, 450, 450},
-        {0xD880, 385, 386}, {0xDFE8, 387, 393}, {0xAA44, 385, 385},
+        {0xD880, 385, 386}, {0xDFA0, 387, 393}, {0xAA44, 385, 385},
     };
     int k = stage / 2;
     struct obj_node *prop = spawn_prop(sp, PRG_OVERLAY_BASE + cases[k].init);
     prop->b.rot_y = 0x2100;
     struct mtx_stack saved = sp->ms;
     mtx_init(&sp->ms);
-    if (stage == 4 || stage == 8) {     /* drawn by live_scenery */
+    if (stage == 4) {                   /* drawn by live_scenery */
         draw_begin();
         live_scenery(sp, prop);
     } else {
@@ -904,6 +904,22 @@ static void test_stage_props(struct stage_play *sp, int stage)
     }
     sp->ms = saved;
     stage_render_ctx(sp, &draw_ctx);
+}
+
+/* What a handler that draws for itself draws now, leaving all as it was. */
+static uint32_t handler_pose(struct stage_play *sp, struct obj_node *o)
+{
+    struct obj_node was = *o;
+    struct obj_body body = sp->pl_obj->b;
+    struct player_state pl = sp->pl;
+    unsigned pass = sp->gs.draw_pass;
+    if (!draw_object(sp, o)) abort();
+    uint32_t crc = crc32((const uint8_t *)draw_cmds, draw_zl.count * sizeof(*draw_cmds));
+    *o = was;
+    sp->pl_obj->b = body;
+    sp->pl = pl;
+    sp->gs.draw_pass = (uint8_t)pass;
+    return crc;
 }
 
 static uint32_t scenery_pose(struct stage_play *sp, const struct obj_node *o)
@@ -1058,44 +1074,38 @@ static void check_scenery_events(struct stage_play *sp, int stage)
             pl->course_pos != o->b.course_pos) abort();
         for (int i = 0; i < 16; ++i) o->handler(sys, o, sp);
         if (o->handler_id != CANNON_WAIT || o->b.frame || be16(o->b.work0+2)) abort();
-        uint32_t closed = scenery_pose(sp, o);
+        uint32_t closed = handler_pose(sp, o);
         for (int i = 0; i < 19; ++i) o->handler(sys, o, sp);
         if (!(sp->pl.flags & PLAYER_MOVE_LOCK)) abort();
         o->handler(sys, o, sp);
         if (o->handler_id != CANNON_FIRE || sp->pl.flags & PLAYER_MOVE_LOCK ||
             sp->pl.dash_timer != 30 || pl->rot_z != -0x3000) abort();
-        for (int i = 0; i < 8; ++i) o->handler(sys, o, sp);
-        if (scenery_pose(sp, o) == closed) abort();
+        for (int i = 0; i < 4; ++i) o->handler(sys, o, sp);
+        if (handler_pose(sp, o) == closed) abort();
         for (int i = 0; i < 32 && o->handler_id == CANNON_FIRE; ++i) o->handler(sys, o, sp);
         if (o->handler_id != CANNON_IDLE) abort();
 
-        o = spawn_prop(sp, GATE_IDLE);
+        o = spawn_prop(sp, GATE_INIT);
+        o->handler(sys, o, sp);
         o->b.course_pos = pl->course_pos + (4 << 16);
-        uint32_t open = scenery_pose(sp, o);
+        uint32_t open = handler_pose(sp, o);
         o->handler(sys, o, sp);
         if (o->handler_id != GATE_HOLD || !(sp->pl.flags & PLAYER_MOVE_LOCK)) abort();
         for (int i = 0; i < 11; ++i) {
             sp->gs.draw_pass = i & 1;
             o->handler(sys, o, sp);
         }
-        if (!(sp->pl.flags & PLAYER_MOVE_LOCK) || scenery_pose(sp, o) == open) abort();
+        if (!(sp->pl.flags & PLAYER_MOVE_LOCK) || handler_pose(sp, o) == open) abort();
         o->handler(sys, o, sp);
         if (sp->pl.flags & PLAYER_MOVE_LOCK || o->handler_id != GATE_RELEASE) abort();
         struct obj_node *push = &sys->pool[sys->lists[OBJ_LIST_EFFECT].tail_idx];
-        if (push->handler_id != 0x060BDF0E) abort();
+        if (push->handler_id != 0x060BDF04) abort();
         int32_t start = pl->course_pos;
         for (int i = 0; i < 16; ++i) push->handler(sys, push, sp);
         if (pl->course_pos - start != 272 << 16) abort();
         o = spawn_prop(sp, 0x060BD1E4);
         o->handler(sys, o, sp);
         if (o->handler_id != 0x060BD200) abort();
-        o->b.rot_y = 0x2100;
-        uint32_t rest = scenery_pose(sp, o);
-        o->handler_id = 0x060BD498;
-        o->b.gfx = 0x18000;
-        uint32_t compressed = scenery_pose(sp, o);
-        o->b.work0[8] = 1;
-        if (rest == compressed || scenery_pose(sp, o) == compressed) abort();
     }
     if (stage == 10) {
         o = spawn_prop(sp, 0x060BB4C6);
@@ -1216,13 +1226,26 @@ static void print_scenery(struct stage_play *sp)
             .rot_y = i * 0x2100, .anim_timer = i & 1,
         };
         if (sp->gs.stage == 8) {
-            struct obj_node prop = { .b = b, .handler_id = i < 3 ? CANNON_FIRE : GATE_RELEASE };
+            struct obj_node prop = { .handler_id = i < 3 ? 0x060BDFA0 : GATE_INIT };
+            sp->spawn.bind(&prop, 0, sp->spawn.bind_user);
+            if (!prop.handler) abort();
+            prop.handler(&sp->gs.objs, &prop, sp);
+            prop.b.x = 0;
             prop.b.y = 64 << 16;
+            prop.b.z = b.z;
+            prop.b.rot_y = b.rot_y;
             prop.b.rot_x = -0x1000;
-            prop.b.frame = (i-2)*0x1800;
+            prop.b.frame = (int16_t)((i-2)*0x1800);
             prop.b.gfx = (i+1)*0xC000;
+            memset(prop.b.work0, 0, 8);
             prop.b.work0[4] = 1;
-            live_scenery(sp, &prop);
+            uint32_t bent = i < 3 ? 0x06098868 : 0x060AE9EC;
+            prop.b.work16 = (int16_t)(bent >> 16);
+            prop.b.color = (uint16_t)bent;
+            prop.handler_id = i < 3 ? CANNON_FIRE : GATE_RELEASE;
+            sp->gs.draw_pass = 1;
+            sp->pl_obj->b.work0[6] = 0;     /* the child would end the shot */
+            prop.handler(&sp->gs.objs, &prop, sp);
         } else if (i < 2) {
             struct obj_node palace = { .b = b };
             sp->gs.draw_pass = 1;
@@ -1431,7 +1454,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "live", "scenery", "player_draw", "light", "tex", "sfx")]
+    "spawn", "stage", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx")]
 
 
 def build_harness(tmpdir):

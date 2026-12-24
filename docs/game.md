@@ -206,8 +206,16 @@ to the port as the game gives them, as are the random numbers at the start of ea
 `tests/test_sfx_port.py` runs on the same harness and compares the sounds: which, when, from which
 call, and the pitch and pan set on their channel.
 
-Two things the game does that are easy to miss: a ring's last frame draws with radius scale 0, and
-petals of a broken Capture share the pose the Capture was last drawn in.
+Soft Museum's demo hardly touches what makes it special, so `tests/test_museum_port.py` drives
+the rest: 35 times over, it plays the demo in the game and in the port, turns one of the flowers
+standing about into the object to test at the same tick in both, and moves the player into it, as
+the child or as NiGHTS. Each tick after that the player, the floor, every object of the overlay,
+what they draw (mirrored halves too) and the sounds must be the same.
+
+Things the game does that are easy to miss: a ring's last frame draws with radius scale 0, and
+petals of a broken Capture share the pose the Capture was last drawn in. Soft Museum bends one
+model at a time: while a spring, gate, wall or platform moves, the wobbling props hold still, and one
+whose turn has just come shows the points of the sort before it.
 
 Where the handlers are:
 
@@ -218,6 +226,7 @@ Where the handlers are:
 | `boosters.c` | boosters and the hoops of lights |
 | `capture.c`, `palace.c` | the Ideya Capture; the Ideya Palace, the end of a mare and of the dream |
 | `solids.c` | placed models, the overlays' props, posts and boxes nothing is drawn for |
+| `museum.c` | Soft Museum's: the floor and its ripples, springs, stretch walls, capsules, squeeze gates, the cannon, platforms, wobbling props, flowers, the trick scorer |
 | `objects.c` | flurries, sparks, flashes, hidden bonuses, breakable balls, number gates |
 | `score.c` | points, links and popups |
 
@@ -242,12 +251,18 @@ The check build still uses recorded input for the original differential comparis
 - Mystic Forest's poles bend at the grip. Splash Garden draws the launchers, geysers
   and pulsing props, and cycles two sets of animated materials. Soft Museum's spring
   cushion reflects one mesh to form the other half and interpolates both halves
-  along the selected bounce track.
+  along the selected bounce track: one for the top, where it holds the player for 10 ticks
+  and throws them the way it faces, and from below, another for its sides.
 - Soft Museum's cannon checks the approach angle using course distance and height.
   It pulls NiGHTS into the mouth, swivels, closes the jaw and holds for 20 ticks
   before firing. The two halves of each squeeze gate share a deformation track.
   The gate releases after 12 ticks with a forward push that decays over 16 ticks.
-  The overlay's multi-hit platforms and some trap scripts still need work.
+- A capsule, a platform or the floor puts NiGHTS into a bounce (player mode 8,
+  `func_060260C0`): up or down at 8 units a tick (6 from one bounce into the next at a slant), slowing, no
+  steering until down to 3.5; the ground, the ceiling or a dash ends it. Platforms take a few hits, then fall.
+  In the second and fourth mares the trick scorer (`PRG5P 0x060BED64`) counts while NiGHTS bounces:
+  100 points for each trick motion not yet seen, and 10, 20, 30... for each bounce and each
+  whole turn.
 - The port loads the stage's Gouraud colours and animates the palace, star ring
   and pickup highlights. The DSi uses [brighter palettes](textures.md) to approximate
   additive shading on textured scenery.

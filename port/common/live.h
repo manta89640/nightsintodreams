@@ -45,9 +45,10 @@ struct live_prop {
 };
 struct live_prop live_prop_for(unsigned stage, uint32_t handler);
 
-/* Soft Museum overlay states shared by simulation and rendering. */
+/* Soft Museum's gates and cannons (museum.c): the handlers they go through, and the rows of
+ * poses they bend along. */
 enum museum_state {
-    GATE_IDLE = 0x060BDCCC, GATE_HOLD = 0x060BDE46, GATE_RELEASE = 0x060BDE82,
+    GATE_INIT = 0x060BDCCC, GATE_IDLE = 0x060BDCE4, GATE_HOLD = 0x060BDE46, GATE_RELEASE = 0x060BDE82,
     GATE_TRACK = 0x060BDF48,
     CANNON_IDLE = 0x060BDFE8, CANNON_PULL = 0x060BE1E8, CANNON_TURN = 0x060BE240,
     CANNON_WAIT = 0x060BE27C, CANNON_FIRE = 0x060BE2C2, CANNON_TRACK = 0x060BE350,

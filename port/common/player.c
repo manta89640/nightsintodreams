@@ -1341,7 +1341,7 @@ static void flight_steer(struct player_state *ps, struct obj_node *obj)
             rate >>= 3;
         }
     }
-    if (ps->mode == 8) {
+    if (ps->mode == PLAYER_MODE_BOUNCE) {
         rate <<= 1;
     }
     uint32_t cur = body_word4_u(obj);
@@ -1646,6 +1646,16 @@ static void flight_skim_pose(struct player_state *ps, const struct obj_node *obj
     ps->anim.motion_req = (a >= 0) ? 56 : 55;
 }
 
+/* func_060260A8: the floor or the ceiling ends a bounce. */
+static int bounce_grounded(struct player_state *ps)
+{
+    if (!(ps->flight_flags >> 24))
+        return 0;
+    ps->flight_flags = 0;
+    ps->mode = PLAYER_MODE_FLIGHT;
+    return 1;
+}
+
 /* func_06025E7E / func_0602641C: flight floor & ceiling collision. */
 static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
                                   const struct player_world *w)
@@ -1682,7 +1692,9 @@ static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
     int32_t pen_lo = lo - (obj->b.y - math_fxmul(sc, 32 << 16));
     if (pen_lo > 0) {
         obj->b.y += pen_lo;
-        if (ps->dash == 0) {
+        if (bounce_grounded(ps)) {
+            ;
+        } else if (ps->dash == 0) {
             int16_t diff = (int16_t)(obj->b.rot_z + (int16_t)0x8000 - ceil_ang);
             int16_t ofs = (diff >= 0) ? 0x4000 : -0x4000;
             int16_t ang = (int16_t)(ceil_ang - ofs);
@@ -1712,6 +1724,9 @@ static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
         ps->vel_extra = 0;
     } else if (pen_hi < 0) {
         obj->b.y += pen_hi;
+        if (bounce_grounded(ps)) {
+            return;
+        }
         if (ps->motion_wait < 0) {
             if (ps->dash == 0) {
                 int16_t diff = (int16_t)(obj->b.rot_z + (int16_t)0x8000 - floor_ang);
@@ -1848,6 +1863,80 @@ static void flight_move(struct player_state *ps, struct obj_node *obj,
 }
 
 /* func_0602448C: a burst of speed. */
+int player_bounce(struct player_state *ps, struct obj_node *obj, const struct player_world *w, int down)
+{
+    static const int16_t motions[4] = { 0x21, 0x24, 0x23, 0x22 };  /* D_060261E0 */
+    if (ps->dash != 0) {
+        player_dash_end(ps);
+        dash_textures_restore(obj, w);
+        sfx_stop(1);                /* 0x060260FE */
+    }
+    int bouncing = ps->mode == PLAYER_MODE_BOUNCE;
+    if (bouncing && (ps->flight_flags >> 8 & 0xFFu) != 0u) {
+        return 0;
+    }
+    ps->flight_flags = 0xFF000200u | (ps->flight_flags & 0x00FF0000u) | (down ? 1u : 0u);
+
+    /* From one bounce into the next, how NiGHTS is turned counts. */
+    uint16_t angle = bouncing ? (uint16_t)(obj->b.rot_z + (down ? 0x8000 : 0) + 0x2000) : 0u;
+    int32_t speed = (angle >= 0x4000u ? 6 : 8) << 16;
+    if ((down ? -obj->b.vy : obj->b.vy) < 0) {
+        return 0;                   /* on the way already */
+    }
+    obj->b.vy = down ? speed : -speed;
+    unsigned edge = angle >> 14;
+    if (edge) {
+        ps->anim.morph_id = 13;
+    }
+    ps->anim.motion_req = motions[edge];
+    obj->b.vx >>= 3;
+    ps->mode = PLAYER_MODE_BOUNCE;
+    obj->b.work0[0] = 0;
+    obj->b.work0[1] = 1;
+    obj->b.work0[2] = 0;
+    obj->b.work0[3] = 0;
+    ps->grav_y = 0;
+    ps->vel_extra = 0;
+    ps->thrust = 0;
+    ps->inertia = 0;
+    return edge ? 2 : 1;
+}
+
+/* func_060239DC: up, or down, slower and slower, steering from the top of it on. */
+static void bounce_move(struct player_state *ps, struct obj_node *obj, const struct player_world *w)
+{
+    const int32_t slows = 0x1800, slow = 0x38000;
+    flight_dash_step(ps, obj, w);
+    if ((ps->flight_flags >> 8 & 0xFFu) != 0u) {
+        ps->flight_flags -= 0x100u;
+        if ((ps->flight_flags >> 8 & 0xFFu) != 0u) {
+            return;
+        }
+    }
+    int down = (ps->flight_flags & 0xFFu) != 0u;
+    obj->b.vy += down ? -slows : slows;
+    if (down ? obj->b.vy <= slow : obj->b.vy >= -slow) {
+        if ((ps->anim.morph_id & 127) != 0) {
+            anim_morph_to(w->morph, &ps->anim, 0, 8, body_word6(obj), w->mem);
+        }
+        flight_steer(ps, obj);
+    }
+    if (ps->held & 4u) {
+        obj->b.vx -= 0x1000;
+    }
+    if (ps->held & 8u) {
+        obj->b.vx += 0x1000;
+    }
+    flight_flip_and_roll_pose(ps, obj);
+    flight_bank(ps, obj);
+    flight_motion_and_triggers(ps, obj);
+    if (ps->dash != 0) {
+        ps->flight_flags = 0;
+        ps->mode = PLAYER_MODE_FLIGHT;
+    }
+    flight_integrate(ps, obj);
+}
+
 static void player_boost(struct player_state *ps, int32_t boost)
 {
     int32_t t = ps->thrust + boost;
@@ -2381,8 +2470,12 @@ void player_update(struct player_state *ps, struct obj_node *obj,
     if (!(ps->flags & PLAYER_INPUT_LOCK)) {
         read_pad(ps, &w->gs->pad1);
     }
-    if (ps->mode == PLAYER_MODE_FLIGHT) {
-        flight_move(ps, obj, w);
+    if (ps->mode == PLAYER_MODE_FLIGHT || ps->mode == PLAYER_MODE_BOUNCE) {
+        if (ps->mode == PLAYER_MODE_FLIGHT) {
+            flight_move(ps, obj, w);
+        } else {
+            bounce_move(ps, obj, w);
+        }
         player_common(ps, obj, w);
         if (ps->hit_cooldown != 0u) {
             ps->hit_cooldown--;

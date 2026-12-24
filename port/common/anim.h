@@ -85,6 +85,10 @@ void anim_step(struct anim_state *st,
 void anim_morph_start(struct anim_morph *m, const struct gmem *mem,
                       uint32_t parts, uint8_t dur, uint16_t obj_word6);
 
+/* func_0602B090: straight into the morph to form id, over ticks. */
+void anim_morph_to(struct anim_morph *m, struct anim_state *st, int8_t id, uint8_t ticks,
+                   uint16_t obj_word6, const struct gmem *mem);
+
 /* func_0602AFD4: one tick of NiGHTS' form morph. Starts, steps or ends a
  * morph by morph_id and morph_timer; the morph table and the target parts are
  * read through mem (0NIGHTS, PCOMH, RD*PH). */

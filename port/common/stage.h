@@ -82,6 +82,12 @@ struct score_state {
     uint8_t popup_text[POPUP_TEXT_SIZE];
 };
 
+/* Soft Museum's floor (PRG5P 0x060BF224): under the child, still, just left, rising, flat
+ * and sinking again; struck when NiGHTS has bounced off something. */
+enum museum_floor { FLOOR_STILL, FLOOR_LEFT, FLOOR_RISING, FLOOR_FLAT, FLOOR_SINKING, FLOOR_STRUCK };
+#define WOBBLERS 5           /* sorts of wobbling props */
+#define WOBBLER_POINTS 49
+
 struct stage_play {
     struct game_state gs;
     struct live_state live;
@@ -139,21 +145,21 @@ struct stage_play {
     int16_t paraloop_bigger; /* play_state+12: paraloops count 1.5 times as big */
     const uint8_t *prg;      /* PRG*P.BIN, at 0x060B0000 */
     uint32_t prg_size;
-    struct {                 /* Rubber (stage 8) floor controller (PRG5P 0x060BF22A) */
-        uint8_t state;
-        int16_t timer;
-        int32_t val;
-        int32_t cap;
-        int16_t x, amp, z;
-        uint16_t grid;
-        struct {
-            uint8_t active;
-            int16_t amp;
-            uint16_t phase;
-            uint16_t step;
-            int16_t decay;
-        } ripple[2];
+    struct {                 /* Soft Museum: what its floor does (museum.c) */
+        uint8_t state;       /* FLOOR_* */
+        uint8_t ripples;     /* how many are going (PRG5P 0x060BF228) */
+        uint8_t trick;       /* NiGHTS has bounced: 1, off a slanted edge 2 (0x060BED40) */
+        uint32_t tricks_done; /* a bit for each trick motion of these bounces (0x060BF1A8) */
+        int16_t x, amp, z;   /* where it bends and how far, for terrain_rubber_step */
+        uint16_t grid;       /* 1: the ceiling, not the floor */
     } rubber;
+    struct {                 /* its wobbling props (0x060BE450) */
+        uint8_t busy;        /* something else has bent this tick */
+        uint8_t sort;        /* whose turn it is, or was last */
+        uint8_t points[WOBBLER_POINTS * 12];    /* 0x060F54F8: the model as last bent, by whichever sort */
+        uint8_t about[WOBBLERS]; /* props of this sort are about */
+        uint8_t wait[WOBBLERS];  /* ticks until its turn */
+    } wobble;
     uint8_t opening_state;   /* the dream's opening (func_060324F8 on) */
     int16_t opening_timer;
     int16_t opening_signal;  /* D_060329D2: -1 Ideya gone, -2 cutscene done */

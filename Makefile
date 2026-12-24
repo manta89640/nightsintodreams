@@ -133,6 +133,7 @@ test: | $(AS)
 	$(PYTHON) tests/test_model_port.py
 	$(PYTHON) tests/test_game_port.py
 	$(PYTHON) tests/test_objects_port.py
+	$(PYTHON) tests/test_museum_port.py
 	$(PYTHON) tests/test_sfx_port.py
 	$(PYTHON) tests/test_sky_port.py
 

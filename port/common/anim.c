@@ -379,6 +379,16 @@ static void morph_advance(struct anim_morph *m)
     }
 }
 
+void anim_morph_to(struct anim_morph *m, struct anim_state *st, int8_t id, uint8_t ticks,
+                   uint16_t obj_word6, const struct gmem *mem)
+{
+    const uint8_t *e = mem ? gmem_at(mem, MORPH_TABLE + (uint32_t)id * 8u, 8) : NULL;
+    st->morph_id = (int8_t)((uint8_t)id | 0x80u);
+    st->morph_timer = (uint8_t)(ticks - 2u);
+    if (e && ((obj_word6 >> 4) & 7u) == 0u)
+        anim_morph_start(m, mem, rd_be32u(e), ticks, obj_word6);
+}
+
 void anim_morph_step(struct anim_morph *m, struct anim_state *st,
                      uint16_t obj_word6, const struct gmem *mem)
 {

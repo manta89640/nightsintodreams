@@ -174,6 +174,9 @@ What the pairs show still differs, largest first:
 - [x] Rings, star rings, acrobat rings, sparks, the Ideya Capture, points and their popups, and
       their sounds with pitch and pan: exact in all six demos, drawing included
       (`tests/test_objects_port.py`, `tests/test_sfx_port.py`).
+- [x] Soft Museum's own objects: the floor, springs, stretch walls, capsules, squeeze gates, cannon,
+      platforms, wobbling props, NiGHTS' bounce and the points for tricks between bounces: exact in
+      the demo and in 35 driven scenes (`tests/test_museum_port.py`).
 - [ ] Finish the remaining scenery handlers, object lighting, enemy behaviours and
       animations, and the remaining stage-specific effects. Compare live scoring, the HUD and
       particle timing against the Saturn and restore the NBG2 and NBG3 text layers.

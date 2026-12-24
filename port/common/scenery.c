@@ -27,7 +27,7 @@ static void draw_part(struct stage_play *sp, uint32_t addr, int radius_scale,
         .attrs = gmem_at(&sp->mem, be32(h+16), np*16),
     };
     if (!m.points || !m.polygons || !m.attrs) return;
-    if (stage_draw_trace) stage_draw_trace(sp, addr, 0, m.points, (nv + !!radius_scale)*12);
+    if (stage_draw_trace) stage_draw_trace(sp, addr, (unsigned)reverse, m.points, (nv + !!radius_scale)*12);
     struct model_obj_params params = { .radius_scale = radius_scale, .sprite_scale = 0x100,
                                        .gouraud_base = shading };
     struct vdp1_zsort_list *zl = sp->draw->zl;
@@ -53,6 +53,12 @@ void stage_draw_model_posed(struct stage_play *sp, uint32_t addr, int radius_sca
 {
     if (points)
         part(sp, addr, radius_scale ? radius_scale : 1, shading, points);
+}
+
+void stage_draw_model_mirrored(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading,
+                               const uint8_t *points)
+{
+    draw_part(sp, addr, radius_scale ? radius_scale : 1, shading, points, 1);
 }
 
 void stage_draw_model_points(struct stage_play *sp, uint32_t addr, uint16_t shading, const uint8_t *points)
@@ -125,9 +131,7 @@ static const struct live_prop garden[] = {
 static const struct live_prop museum[] = {
     {0xE86C,0xE8DC,0x06099C90,PROP_SCALED}, {0xE888,0xE8DC,0x0609A1A8,PROP_SCALED},
     {0xE8A4,0xE8DC,0x0609A3CC,PROP_SCALED}, {0xE8C0,0xE8DC,0x0609A5F0,PROP_SCALED}, {0xE8F6,0xE914,0x0609815C,PROP_SCALED},
-    {0xE7C8,0,0x0609BF30,0}, {0xE7E4,0,0x0609BF44,0}, {0xE800,0,0x0609BF58,0},
-    {0xE81C,0,0x060AC3A8,0}, {0xE838,0,0x060ACE2C,0},
-    {0xD618,0,0x0609F04C,0}, END_PROPS
+    END_PROPS
 };
 static const struct live_prop canyon[] = {
     {0xAA44,0xAA60,0x06098618,0}, {0xAC10,0,0x06098D38,0}, {0xAF80,0,0x060995C0,0},
@@ -209,57 +213,6 @@ static void pole(struct stage_play *sp, const struct obj_body *b)
     mtx_pop(&sp->ms);
 }
 
-/* DDBA. This mesh has a second, reflected half along X. */
-static void museum_gate(struct stage_play *sp, const struct obj_body *b, int moving)
-{
-    uint8_t buf[104*12];
-    const uint8_t *points = moving ? stage_morph_points(sp, GATE_TRACK, b->gfx, 0, 104, buf) : NULL;
-    uint32_t addr = moving ? 0x060AE9EC : 0x060AE9D8;
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    part(sp, addr, 256, b->gouraud, points);
-    mtx_scale(&sp->ms, -UNIT, UNIT, UNIT);
-    draw_part(sp, addr, 256, b->gouraud, points, 1);
-    mtx_pop(&sp->ms);
-}
-
-/* PRG5P D27A. The spring mesh is one half of a cushion. Reflect it
- * through Z and invert culling for the other half. The radius record
- * also interpolates, as in 06041CC4. */
-static void spring(struct stage_play *sp, const struct obj_body *b, int moving)
-{
-    const uint8_t *points = NULL;
-    uint8_t buf[143*12];
-    if (moving && b->gfx < 4*UNIT) {
-        uint32_t track = b->work0[8] ? 0x060BD550 : 0x060BD57C;
-        points = stage_morph_points(sp, track, b->gfx, 0, 143, buf);
-        if (!points) return;
-    }
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y + be16(b->work0+2));
-    part(sp, 0x060A07F4, 256, b->gouraud, points);
-    mtx_scale(&sp->ms, UNIT, UNIT, -UNIT);
-    draw_part(sp, 0x060A07F4, 256, b->gouraud, points, 1);
-    mtx_pop(&sp->ms);
-}
-
-/* PRG5P E0EE. The jaw pivots relative to the body after scaling. */
-static void cannon(struct stage_play *sp, const struct obj_body *b, int moving)
-{
-    uint8_t buf[57*12];
-    const uint8_t *points = moving ? stage_morph_points(sp, CANNON_TRACK, b->gfx, 0, 57, buf) : NULL;
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y + be16(b->work0+2));
-    mtx_rot_x(&sp->ms, b->rot_x);
-    mtx_scale(&sp->ms, 0x1A000, 0x1A000, 0x1A000);
-    part(sp, moving ? 0x06098868 : 0x06098854, 256, b->gouraud, points);
-    mtx_translate(&sp->ms, 0, -62*UNIT, 32*UNIT);
-    mtx_rot_x(&sp->ms, b->frame);
-    points = moving ? stage_morph_points(sp, CANNON_TRACK, b->gfx, 1, 12, buf) : NULL;
-    part(sp, moving ? 0x06098980 : 0x0609896C, 0, b->gouraud, points);
-    mtx_pop(&sp->ms);
-}
-
 /* PRG4P. The launcher's scale is converted to 16.16 by its init handler. */
 static void launcher(struct stage_play *sp, const struct obj_body *b)
 {
@@ -321,19 +274,6 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
         launcher(sp, b);
         return;
     }
-    if (stage == 8) {
-        switch (id) {
-        case GATE_IDLE: case GATE_HOLD: case GATE_RELEASE:
-            museum_gate(sp, b, id != GATE_IDLE);
-            return;
-        case CANNON_IDLE: case CANNON_PULL: case CANNON_TURN: case CANNON_WAIT: case CANNON_FIRE:
-            cannon(sp, b, id != CANNON_IDLE);
-            return;
-        case 0x060BD200: case 0x060BD428: case 0x060BD498:
-            spring(sp, b, id != 0x060BD200);
-            return;
-        }
-    }
     switch (id) {
     case 0x06041A3C:
         placed_model(sp, b, b->gfx);
@@ -374,17 +314,10 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
             mtx_pop(&sp->ms);
             return;
         }
-        if ((stage == 6 && init == 0xDC94) || (stage == 8 && init == 0xE974)) {
+        if (stage == 6 && init == 0xDC94) {
             unsigned variant = (uint16_t)b->rot_x >> 12;
-            const uint8_t *model;
-            if (stage == 6) {
-                if (variant >= 12) return;
-                model = gmem_at(&sp->mem, 0x060BDC64 + variant*4, 4);
-            } else {
-                if (variant >= 6) return;
-                model = gmem_at(&sp->mem, 0x060BE92C + variant*12, 4);
-                scale = be16(b->work0+4);
-            }
+            if (variant >= 12) return;
+            const uint8_t *model = gmem_at(&sp->mem, 0x060BDC64 + variant*4, 4);
             if (!model) return;
             addr = be32(model);
             roll = 0;
