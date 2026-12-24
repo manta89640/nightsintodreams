@@ -64,9 +64,9 @@ those in `enemy_type.plain` (in dream 8 that includes the
 striker's swing, the chaser's spin and being thrown or stunned); frames for hunting and eating (`enemy_kind.with_prey`) aren't loaded
 at all. The states and hits aren't affected. On 2026-12-24
 `dsi-check` passed with nothing left out in any dream, 29 pictures a second in the recordings and 27
-to 29 in live flight (Mystic Forest, two runs). **There is almost no texture memory left, so anything
-else that adds textures will fail with "Can't start" in `dsi-check`, most likely in dream 8
-(Soft Museum) first.** The Nightopians' sprites won't fit without a different scheme, such as
+to 29 in live flight (Mystic Forest, two runs). **There is almost no texture memory left: since the alarm clock came
+in, the six dreams take 150 to 169 of 176 KB. They fit thanks to a tighter packing (`port/common/pack.c`), and
+`test_game_port.py` fails if a dream no longer does.** The Nightopians' sprites won't fit without a different scheme, such as
 loading by mare or packing at lower resolution.
 
 ## What was found out about the original

@@ -5,6 +5,7 @@
 #include "common/be.h"
 #include "common/hot.h"
 #include "common/landscape.h"
+#include "common/pack.h"
 #include "common/terrain.h"
 #include "common/tex.h"
 #include "flight_view.h"
@@ -284,99 +285,46 @@ static unsigned drop_repeats(struct tex_slot **list, unsigned count)
     return kept;
 }
 
-/* Leave the land pages in bank A. Fit the tallest remaining sprites and
- * model textures in bank C first, then use the rest of A. The skyline
- * records the first available pixel in each column of the current page;
- * what it covers up goes to the smaller rectangles after it. */
-struct hole { uint16_t u, v, w, h; };
-static struct hole holes[64];
-static unsigned n_holes;
-
-static void add_hole(unsigned u, unsigned v, unsigned w, unsigned h)
-{
-    if (w > 8 && h > 8 && n_holes < sizeof holes / sizeof holes[0])
-        holes[n_holes++] = (struct hole){ (uint16_t)u, (uint16_t)v, (uint16_t)w, (uint16_t)h };
-}
-
-/* Takes w by h from the smallest hole it fits in. */
-static bool use_hole(unsigned w, unsigned h, unsigned *u, unsigned *v)
-{
-    struct hole *best = NULL;
-    for (struct hole *o = holes; o < holes + n_holes; o++)
-        if (o->w >= w && o->h >= h && (!best || o->w * o->h < best->w * best->h))
-            best = o;
-    if (!best)
-        return false;
-    struct hole o = *best;
-    *best = holes[--n_holes];
-    *u = o.u;
-    *v = o.v;
-    add_hole(o.u + w, o.v, o.w - w, o.h);
-    add_hole(o.u, o.v + h, w, o.h - h);
-    return true;
-}
-
+/* Leave the land pages in bank A. The objects' textures fill bank C, then the rest of A. */
 static void pack_objects(void)
 {
     static struct tex_slot *pending[TEX_SLOTS];
+    static struct pack_rect rects[TEX_SLOTS];
     unsigned count = 0;
     for (unsigned k = 0; k < TEX_SLOTS; ++k)
         if (tex[k].key && !tex[k].param) pending[count++] = &tex[k];
     qsort(pending, count, sizeof(*pending), tallest_first);
     count = drop_repeats(pending, count);
-    unsigned offset = tex_used;
-    for (unsigned i = 0; count && i < 3; ++i) {
-        unsigned width = 512 >> i, height = i ? 256 : 512;
-        unsigned bytes = width * height / 2;
+    for (unsigned i = 0; i < count; i++)
+        rects[i] = (struct pack_rect){ .w = (uint16_t)((pending[i]->key >> 8 & 63) * 8 + 1),
+                                       .h = (uint16_t)((pending[i]->key & 255) + 1), .id = (uint16_t)(pending[i] - tex) };
+
+    struct pack_page pages[3];
+    unsigned base[3], n_pages = 0;
+    for (unsigned i = 0, offset = tex_used; i < 3; ++i) {
+        unsigned width = 512 >> i, height = i ? 256 : 512, bytes = width * height / 2;
         if (i && offset + bytes > BANK) continue;
-        unsigned base = i ? offset : BANK;
-        uint32_t param = (base >> 3) | size_code(width) << 20 | size_code(height) << 23 | 3u << 26;
-        uint16_t skyline[512] = {0};
-        unsigned left = 0;
-        n_holes = 0;
-        memset(page, 0, bytes);
-        for (unsigned j = 0; j < count; ++j) {
-            struct tex_slot *s = pending[j];
-            unsigned w = ((s->key >> 8) & 63)*8 + 1, h = (s->key & 255) + 1;
-            unsigned u = 0, v = height;
-            if (use_hole(w, h, &u, &v)) {
-                s->param = param;
-                put_rect(s, width, u, v);
-                continue;
-            }
-            for (unsigned x = 0; x+w <= width;) {
-                /* No span starting before or at the tallest column can
-                 * improve on this one. Skip directly past that column. */
-                unsigned peak = x;
-                for (unsigned k = x+1; k < x+w; ++k)
-                    if (skyline[k] >= skyline[peak]) peak = k;
-                if (skyline[peak] < v) {
-                    u = x;
-                    v = skyline[peak];
-                    if (!v) break;
-                }
-                x = peak + 1;
-            }
-            if (v+h > height) {
-                pending[left++] = s;
-                continue;
-            }
-            s->param = param;
-            put_rect(s, width, u, v);
-            for (unsigned k = u, end; k < u+w; k = end) {
-                for (end = k+1; end < u+w && skyline[end] == skyline[k]; ) ++end;
-                add_hole(k, skyline[k], end-k, v-skyline[k]);
-            }
-            for (unsigned k = u; k < u+w; ++k) skyline[k] = v+h;
-        }
-        if (left < count) {
-            memcpy(i ? (uint8_t *)VRAM_A + offset : (uint8_t *)VRAM_C, page, bytes);
-            if (i) offset += bytes;
-            tex_used += bytes;
-        }
-        count = left;
+        pages[n_pages] = (struct pack_page){ (uint16_t)width, (uint16_t)height };
+        base[n_pages++] = i ? offset : BANK;
+        if (i) offset += bytes;
     }
-    dropped += count;
+    dropped += pack_rects(rects, count, pages, n_pages);
+
+    for (unsigned p = 0; p < n_pages; ++p) {
+        unsigned bytes = pages[p].w * pages[p].h / 2, used = 0;
+        uint32_t param = (base[p] >> 3) | size_code(pages[p].w) << 20 | size_code(pages[p].h) << 23 | 3u << 26;
+        memset(page, 0, bytes);
+        for (unsigned i = 0; i < count; ++i)
+            if (rects[i].page == (int)p) {
+                struct tex_slot *s = &tex[rects[i].id];
+                s->param = param;
+                put_rect(s, pages[p].w, rects[i].x, rects[i].y);
+                ++used;
+            }
+        if (!used) continue;
+        memcpy(base[p] < BANK ? (uint8_t *)VRAM_A + base[p] : (uint8_t *)VRAM_C, page, bytes);
+        tex_used += bytes;
+    }
     for (unsigned k = 0; k < TEX_SLOTS; ++k)
         if (repeats[k]) {
             tex[k].param = repeats[k]->param;

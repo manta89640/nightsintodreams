@@ -131,6 +131,7 @@ HARNESS_C = r"""
 #include "camera.h"
 #include "mtx.h"
 #include "stage.h"
+#include "pack.h"
 #include "panel.h"
 #include "enemies.h"
 #include "../platform/platform.h"
@@ -687,6 +688,52 @@ static void remember_texture(const struct tex_entry *e)
     abort();
 }
 
+/* The DSi's room for a dream's textures beside its landscape's (vdp1_gx.c pack_objects). */
+static const struct pack_page ds_pages[3] = { { 512, 512 }, { 256, 256 }, { 128, 256 } };
+static struct pack_rect to_pack[1024];
+static const uint8_t *to_pack_dots[1024];
+static unsigned n_to_pack;
+static const uint8_t *fit_vram;
+
+static void fit_texture(const struct tex_entry *e)
+{
+    unsigned w = (e->size >> 8 & 63) * 8, h = e->size & 255;
+    const uint8_t *dots = fit_vram + e->srca * 8;
+    if (!w || !h) return;
+    for (unsigned i = 0; i < n_to_pack; i++)
+        if (to_pack[i].w == w + 1 && to_pack[i].h == h + 1 && !memcmp(to_pack_dots[i], dots, w * h / 2)) return;
+    if (n_to_pack == 1024) abort();
+    to_pack_dots[n_to_pack] = dots;
+    to_pack[n_to_pack] = (struct pack_rect){ .w = (uint16_t)(w + 1), .h = (uint16_t)(h + 1), .id = (uint16_t)n_to_pack };
+    n_to_pack++;
+}
+
+static void test_textures_fit(struct stage_play *sp, int stage)
+{
+    static uint8_t taken[3][512 * 512];
+    n_to_pack = 0;
+    fit_vram = sp->tex.vram;
+    sp->plain_enemies = 1;
+    live_textures(sp, fit_texture);
+    sp->plain_enemies = 0;
+    if (stage == 0) for (int i = 0x181; i <= 0x18A; ++i) fit_texture(&sp->tex.sprite[i-1]);
+    if (stage == 6) for (int i = 0x218; i <= 0x220; ++i) fit_texture(&sp->tex.sprite[i-1]);
+    unsigned left = pack_rects(to_pack, n_to_pack, ds_pages, 3);
+    if (left) {
+        fprintf(stderr, "stage %d: %u of %u textures don't fit on the DSi\n", stage, left, n_to_pack);
+        abort();
+    }
+    memset(taken, 0, sizeof taken);
+    for (unsigned i = 0; i < n_to_pack; i++) {
+        const struct pack_rect *r = &to_pack[i];
+        const struct pack_page *p = &ds_pages[r->page];
+        if (r->x + r->w > p->w || r->y + r->h > p->h) abort();
+        for (unsigned y = r->y; y < r->y + r->h; y++)
+            for (unsigned x = r->x; x < r->x + r->w; x++)
+                if (taken[r->page][y * p->w + x]++) abort();
+    }
+}
+
 static void require_uploaded(const struct tex_entry *e)
 {
     if (!texture_uploaded(e->srca, e->size)) abort();
@@ -1229,6 +1276,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         sp->pl.mode != PLAYER_MODE_FLIGHT || sp->gs.time_left != 7200) abort();
     stage_render_ctx(sp, &draw_ctx);
     sp->draw = &draw_target;
+    if (pattern == 0) test_textures_fit(sp, stage);
     live_textures(sp, remember_texture);
     for (unsigned i = ITEM_TEX_FIRST; i <= ITEM_TEX_LAST; ++i) remember_texture(&sp->tex.sprite[i-1]);
     if (stage == 0) for (int i = 0x181; i <= 0x18A; ++i) remember_texture(&sp->tex.sprite[i-1]);
@@ -1559,7 +1607,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "night", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "night", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "pack", "front_shrink",
     "boss", "boss_valley")]
 
 
