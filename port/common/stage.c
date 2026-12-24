@@ -2024,7 +2024,7 @@ static void magnet_handler(struct obj_sys *sys, struct obj_node *obj, void *user
         sp->pl.vel_extra = 0;
         sp->pl.grav_y = 0;
         int far;
-        if (obj->b.work0[1] != sp->mag.polarity) {
+        if (obj->b.work0[1] != sp->switches[1]) {
             /* Repel (0x060BBD1A). */
             far = (r14 > 0x00140000);
             int push_away = 0;
@@ -2923,10 +2923,8 @@ static void scripted_enemy_init(struct obj_sys *sys, struct obj_node *o, void *u
 }
 
 /* func_0601762C: point-in-shape test (returns 0 if inside, -1 if outside). */
-static int shape_contains_point(const uint8_t *shape, int32_t scale,
-                                int32_t ox, int32_t oy, int32_t oz,
-                                int16_t rot_y, int16_t rot_z,
-                                int32_t px, int32_t py, int32_t pz)
+int shape_contains_point(const uint8_t *shape, int32_t scale, int32_t ox, int32_t oy, int32_t oz,
+                         int16_t rot_y, int16_t rot_z, int32_t px, int32_t py, int32_t pz)
 {
     int32_t x = px - ox, y = py - oy, z = pz - oz;
     int32_t s, c;
@@ -2971,52 +2969,6 @@ static int shape_contains_point(const uint8_t *shape, int32_t scale,
     int32_t x1 = (int32_t)(int16_t)be16(shape + 10) * scale + (8 << 16);
     int32_t z1 = (int32_t)(int16_t)be16(shape + 12) * scale + (8 << 16);
     return (x < x0 || z < z0 || x > x1 || z > z1) ? -1 : 0;
-}
-
-/* 0x0603EDB4 / func_0603EDCC: wind current (pushes NiGHTS along rot_z). */
-static void wind_current_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    if (spawn_check_despawn(&sp->spawn, sys, obj)) {
-        return;
-    }
-    const struct obj_node *pl = sp->pl_obj;
-    if (pl->b.work0[6] != 0u || sp->gs.freeze != 0) {
-        return;
-    }
-    const uint8_t *shape = stage_mem(sp, 0x0603D9AAu, 14u);
-    int32_t strength = rd_w0_i32(obj, 0);
-    if (shape && shape_contains_point(shape, 0x00010000,
-                                      obj->b.x, obj->b.y, obj->b.z,
-                                      obj->b.rot_y, obj->b.rot_z,
-                                      pl->b.x, pl->b.y, pl->b.z) == 0) {
-        strength += 0x00008000;
-        if (strength > 0x00060000) {
-            strength = 0x00060000;
-        }
-    } else {
-        strength -= 0x00002000;
-        if (strength < 0) {
-            strength = 0;
-        }
-    }
-    wr_w0_i32(obj, 0, strength);
-    int32_t s, c;
-    math_sincos(obj->b.rot_z, &s, &c);
-    int32_t r4 = fxmul(s << 2, strength);
-    int32_t r5 = fxmul(c << 2, strength);
-    sp->push_vx -= r4;
-    sp->push_vy += r5;
-}
-
-/* 0x0603EDA0: wind current init. */
-static void wind_current_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    (void)user;
-    wr_w0_i32(obj, 0, 0);
-    obj->handler = wind_current_handler;
-    obj->handler_id = 0x0603EDB4u;
 }
 
 /* ---- Alps (stage 0): Spring Valley waterfall (PRG1P 0x060BAC72) ---- */
@@ -3347,10 +3299,6 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = pole_init_handler;
         return;
     }
-    if (obj->handler_id == 0x0603EDA0u) {
-        obj->handler = wind_current_init_handler;
-        return;
-    }
     if (sp->gs.stage == 6 && obj->handler_id == 0x060B0C58u) {
         obj->handler = launcher_init_handler;
         return;
@@ -3364,8 +3312,8 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = magnet_init_handler;
         return;
     }
-    if (museum_bind(sp, obj) || palace_bind(obj) || item_bind(obj) || booster_bind(obj) || ring_bind(obj) ||
-        object_bind(obj) || solid_bind(sp, obj)) {
+    if (museum_bind(sp, obj) || palace_bind(obj) || wind_bind(obj) || item_bind(obj) || booster_bind(obj) || ring_bind(obj) ||
+        object_bind(sp, obj) || solid_bind(sp, obj)) {
         return;
     }
     const struct enemy_type *e = enemy_type_for(sp->gs.stage, obj->handler_id);

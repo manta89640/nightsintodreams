@@ -54,6 +54,8 @@ SITES = {
     0x060406BE, 0x0604414A,                            # course booster, hoop (boosters.c)
     0x06042EF4, 0x0604493A, 0x06044BF2,                # hidden bonus, number gate and its burst (objects.c)
     0x06042AD0, 0x06042D0E,                            # chips and stars a paraloop pulled in
+    0x060416F8, 0x06041748,                            # chips a tree dropped (items.c)
+    0x06043C2A, 0x06043C50, 0x060BDD9A,                # switches (objects.c)
 }
 
 def check(exe, stage):

@@ -166,6 +166,8 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
         for (unsigned i = 0; i < 4; ++i)
             stage_sprite_frame(sp, 0x060B88C0, i, upload);
         stage_sprite_frame(sp, 0x060B883E, 0, upload);
+        for (unsigned i = 0; i < 32; ++i)       /* leaves */
+            if (!stage_sprite_frame(sp, 0x060B84BC, i, upload)) break;
         break;
     case 2:
         stage_sprite_frame(sp, 0x060BBD70, 0, upload);
@@ -387,15 +389,6 @@ static void objects(struct stage_play *sp, int draw)
         struct obj_node *o = &sys->pool[idx];
         idx = o->next_idx; /* a collected object can free itself */
         switch (o->handler_id) {
-        case 0x06040DE0:
-            if (draw && sp->gs.stage == 0) {
-                struct obj_body flower = o->b;
-                flower.gfx = 0x060B883E;
-                flower.rot_x = 256;
-                draw_stage_sprite(sp, &flower, 0);
-                live_scenery(sp, o);
-            }
-            break;
         case 0x0603D9B6:
             if (draw) objective(sp, &o->b, 1, 0);
             break;

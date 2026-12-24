@@ -315,6 +315,7 @@ int solid_bind(struct stage_play *sp, struct obj_node *obj)
     case 0x0603CF3Cu:
     case 0x0603CF50u:
     case 0x0603D000u: obj->handler = placed_init_handler; return 1;
+    case 0x06041A3Cu: obj->handler = placed_solid_handler; return 1;    /* one that hums nearby, not played yet */
     case 0x060444B0u: obj->handler = post_init_handler; return 1;
     case 0x060445A0u: obj->handler = box_init_handler; return 1;
     }

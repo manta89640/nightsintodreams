@@ -106,6 +106,9 @@ void reflect_flight(struct stage_play *sp);
  * whole plane. */
 int stage_crossed_plane(const struct stage_play *sp, const struct obj_body *b, int32_t scale,
                         int16_t yaw, int16_t roll, const int16_t lim[4]);
+/* func_0601762C: is the point p in a shape of something at o? 0 if so, or -1. */
+int shape_contains_point(const uint8_t *shape, int32_t scale, int32_t ox, int32_t oy, int32_t oz,
+                         int16_t rot_y, int16_t rot_z, int32_t px, int32_t py, int32_t pz);
 /* func_060167E8: the object's boxes are part of the ground. */
 void stage_add_solid(struct stage_play *sp, const struct obj_node *obj, const uint8_t *boxes);
 /* func_0602543A: NiGHTS is hurt, unless hurt already or safe for a moment after it. */
@@ -184,6 +187,12 @@ void item_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
 void item_draw(struct stage_play *sp, struct obj_node *obj);
 /* func_060429E0: a chip or star like src, flying to the player. */
 void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj_body *src);
+/* func_0604131C: a chip springs out of something, any way round. */
+void item_spill(struct stage_play *sp, const struct obj_body *from);
+
+/* ---- wind.c ---- */
+
+int wind_bind(struct obj_node *obj);
 
 /* ---- boosters.c ---- */
 
@@ -214,7 +223,7 @@ void prop_contact(struct stage_play *sp, struct obj_node *obj, uint32_t shapes, 
 /* ---- objects.c ---- */
 
 /* The same for the standard objects. */
-int object_bind(struct obj_node *obj);
+int object_bind(const struct stage_play *sp, struct obj_node *obj);
 
 /* 0x060330F4: the picture lights up for a moment. */
 void spawn_flash(struct stage_play *sp);

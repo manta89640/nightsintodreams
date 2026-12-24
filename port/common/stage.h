@@ -170,6 +170,8 @@ struct stage_play {
     uint8_t box_shapes[28];
     uint8_t gate_digits[64]; /* D_06044730: a number gate's count, as a sprite */
     int16_t colour_offset[3];   /* GBR+500: what a flash adds to the picture's red, green, blue, of 255 */
+    uint8_t switches[8];     /* D_06043AB8: what each switch has done, 0 or 4; stage 10's magnets turn by [1] */
+    uint32_t switch_tick;    /* D_06043AB4: when a switch last glowed */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
     uint8_t chips_held;      /* play_state[8]: blue chips held */
     int32_t chips_needed;    /* chips_needed: blue chips left for this mare */
@@ -218,7 +220,6 @@ struct stage_play {
         uint8_t state;       /* 0=idle 0x060BC50C, 1=turn 0x060BC51C, 2=hold 0x060BC580, 3=return 0x060BC5B4 */
         int16_t target;      /* 0x060BC4B8 */
         int16_t timer;       /* 0x060BC4BA */
-        uint8_t polarity;    /* D_06043AB9 (0 or 4) */
     } mag;
     uint8_t grab_busy;       /* D_060FF12C: a Magnet grabber holds NiGHTS */
 };

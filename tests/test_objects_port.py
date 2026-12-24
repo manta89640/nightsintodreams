@@ -49,6 +49,11 @@ HANDLERS = {
     0x060BE9A0: "platform", 0x060BEB72: "platform", 0x060BEBD4: "platform", 0x060BEC74: "platform",
     0x060BF244: "rubber floor", 0x060BF584: "ripple", 0x060BED64: "tricks", 0x060BEE3C: "tricks",
     0x06041AA0: "burst", 0x06041B68: "burst spark",
+    0x0603EDB4: "wind current", 0x060418F8: "leaves", 0x0604191C: "leaves",
+    0x0604104C: "tree", 0x06041194: "bush", 0x060417E6: "tree's leaves", 0x06041808: "tree's leaves",
+    0x060414B4: "spilled chip", 0x060414E0: "spilled chip", 0x06041774: "spilled chip",
+    0x06040DE0: "pinwheel", 0x06041A3C: "humming model", 0x06041D52: "swinging point",
+    0x06043AF0: "switch", 0x06043C9C: "switch", 0x060BDD48: "switch", 0x060BDDD8: "switch", 0x060BDE1C: "switch",
 }
 
 HARNESS = r"""
@@ -297,6 +302,12 @@ def draws_of(draws, handlers, names=HANDLERS):
     return {name: sorted(l) for name, l in out.items()}
 
 
+def drop_unseen(draws, tick):
+    """Takes out what the game also draws in the ticks whose picture isn't shown."""
+    if not tick & 1:
+        draws.pop("pinwheel", None)
+
+
 def compare(exe, stage):
     game = object_trace.record(stage, TICKS)
     port = run_port(exe, stage, game)[1:]
@@ -318,6 +329,7 @@ def compare(exe, stage):
                      {n[1]: n[3] for n in g["nodes"]})
         # a model's mirror image has frame 1, and object_trace.py doesn't see those: test_museum_port.py does
         b = draws_of((d for d in p.draws if not (d[3] and d[2])), {n[0]: n[1] for n in p.nodes})
+        drop_unseen(a, t)
         for name in a.keys() | b.keys():
             checked["draws"] = checked.get("draws", 0) + len(a.get(name, ()))
             if a.get(name) != b.get(name):

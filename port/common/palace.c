@@ -2,6 +2,8 @@
  * 0603E438.s): NiGHTS set free, a lap, the end of a mare and of the dream. */
 #include "stage_internal.h"
 
+#include <string.h>
+
 #include "be.h"
 #include "sfx.h"
 
@@ -154,11 +156,12 @@ void spawn_whitening(struct stage_play *sp)
 
 /* ---- The palace ---- */
 
-/* The collected things come back. */
+/* func_0603E6C4: the collected things come back, and what the switches did is undone. */
 static void lap(struct stage_play *sp)
 {
     const struct obj_body *pl = &sp->pl_obj->b;
     /* Also clears play_state[11] and D_060DB55E. */
+    memset(sp->switches, 0, sizeof sp->switches);
     spawn_lap_reset(&sp->spawn, (int16_t)((uint32_t)pl->x >> 16), (int16_t)((uint32_t)pl->z >> 16));
 }
 

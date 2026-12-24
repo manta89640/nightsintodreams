@@ -8,92 +8,6 @@
 #include "live.h"
 #include "sfx.h"
 
-/* ---- Flurries (0x06040E74): a slope that sheds flakes ---- */
-
-#define FLAKE_MODEL     0x060A2558u
-
-/* The flake's fields: work0+4 its size, 16.16; +8 its time left, which the game also
- * turns it by; +10 its roll. */
-#define FLAKE_SIZE  4
-#define FLAKE_TIME  8
-#define FLAKE_ROLL  10
-
-/* 0x06040F70 */
-static void flake_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    struct obj_body *b = &obj->b;
-    int time = w0_s16(obj, FLAKE_TIME) - 1;
-    if (time < 0) {
-        obj_free(sys, obj);
-        return;
-    }
-    b->vx -= 0x1000;
-    b->vy += 0x2000;
-    b->y += b->vy + b->vx;
-    int32_t size = w0_s32(obj, FLAKE_SIZE) + 0xC000;
-    w0_set32(obj, FLAKE_SIZE, size);
-    w0_set16(obj, FLAKE_TIME, (int16_t)(time + 0x200));
-    w0_set16(obj, FLAKE_ROLL, (int16_t)(w0_s16(obj, FLAKE_ROLL) - 0x400));
-    if (!stage_drawing(sp))
-        return;
-    mtx_push(&sp->ms);
-    mtx_translate(&sp->ms, b->x, b->y, b->z);
-    mtx_rot_y(&sp->ms, w0_s16(obj, FLAKE_TIME));
-    mtx_rot_z(&sp->ms, (int16_t)(w0_s16(obj, FLAKE_ROLL) + 0x4000));
-    mtx_scale(&sp->ms, size, size, size);
-    stage_draw_model(sp, FLAKE_MODEL, 256, b->gouraud);
-    mtx_pop(&sp->ms);
-}
-
-/* 0x06040F48 */
-static void flake_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    (void)user;
-    obj->b.gfx = 0x060BBD58u;
-    w0_set16(obj, FLAKE_TIME, 120);
-    w0_set32(obj, FLAKE_SIZE, 8 << 16);
-    obj->b.work16 = 0x80;
-    obj->handler = flake_handler;
-    obj->handler_id = 0x06040F70u;
-}
-
-/* 0x06040E84: a flake every 8 ticks, somewhere on a 255-unit square. */
-static void flurry_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    const struct obj_body *b = &obj->b;
-    if (spawn_check_despawn(&sp->spawn, sys, obj) || (sp->gs.tick_count & 7u))
-        return;
-    struct obj_node *flake = stage_spawn(sp, OBJ_LIST_EFFECT, flake_init_handler, 0x06040F48u);
-    if (!flake)
-        return;
-    int32_t x = ((int32_t)(stage_math_rand(sp) & 0xFFu) - 127) * 65536;
-    int32_t z = ((int32_t)(stage_math_rand(sp) & 0xFFu) - 127) * 65536;
-    int32_t s, c;
-    math_sincos_fx(b->rot_z, &s, &c);
-    int32_t y = -math_fxmul(x, s);
-    x = math_fxmul(x, c);
-    math_sincos_fx(b->rot_y, &s, &c);
-    flake->b.x = b->x + math_fxmul(x, c) - math_fxmul(z, s);
-    flake->b.y = b->y + y;
-    flake->b.z = b->z + math_fxmul(z, c) + math_fxmul(x, s);
-    flake->b.vx = 0x20000 + (int32_t)(stage_math_rand(sp) & 0x7FFFu);
-    flake->b.rot_y = b->rot_y;
-    flake->b.rot_z = b->rot_z;
-}
-
-/* 0x06040E74 */
-static void flurry_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    (void)user;
-    obj->b.gfx = 0x06040E74u;
-    obj->handler = flurry_handler;
-    obj->handler_id = 0x06040E84u;
-}
-
 /* ---- Flashes: the whole picture lighter for a moment ---- */
 
 #define FLASH_LEVEL 2
@@ -927,10 +841,198 @@ void object_textures(const struct stage_play *sp, void (*upload)(const struct te
         stage_sprite_frame(sp, 0x060BB4BCu, 0, upload); /* Soft Museum's flowers */
 }
 
-int object_bind(struct obj_node *obj)
+/* ---- Swinging points (0x06041D48): something to take hold of and spin on ----
+ * work0+0: ticks until it can be held again. */
+
+/* 0x06041D52 */
+static void swing_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (spawn_check_despawn(&sp->spawn, sys, obj))
+        return;
+    int wait = w0_s16(obj, 0);
+    if (obj->b.draw_flags & 2)      /* held */
+        w0_set16(obj, 0, 90);
+    else if (wait)
+        w0_set16(obj, 0, (int16_t)(wait - 1));
+    else
+        touch_add(&sp->touch, obj, 40, 1);
+}
+
+static void swing_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    w0_set16(obj, 0, 0);
+    obj->handler = swing_handler;
+    obj->handler_id = 0x06041D52u;
+    swing_handler(sys, obj, user);
+}
+
+/* ---- Switches (0x06043AC0): a flag that turns once when flown past, and changes something
+ * elsewhere in the dream ----
+ * What each has switched is in sp->switches, 0 or SWITCH_ON. Splash Garden's goes back by
+ * itself (PRG4P 0x060BDD18). */
+
+#define SWITCH_ON       4
+#define SWITCH_NEAR     0       /* the player hasn't left since turning it */
+#define SWITCH_INDEX    1
+#define SWITCH_GLOW     2       /* 0-15: its shading there and back */
+#define SWITCH_ANGLE    4
+#define SWITCH_TURN     6
+
+#define SWITCH_POST     0x0608C718u
+#define SWITCH_FLAG     0x0608CB94u
+/* Three shadings of 60 tables: off, and the two it glows between when on. */
+#define SHADING_OFF     0x0608CBA8u
+#define SHADING_ON      0x0608CD88u
+#define SHADING_GLOW    0x0608CF68u
+#define SHADING_WORDS   240
+
+static void switch_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+
+static uint8_t *switch_state(struct stage_play *sp, const struct obj_node *obj)
+{
+    return &sp->switches[obj->b.work0[SWITCH_INDEX] & 7u];
+}
+
+/* func_06043EF4: to VRAM, t eighths of the way to SHADING_ON. */
+static void switch_shade(struct stage_play *sp, uint32_t from, unsigned t)
+{
+    const uint8_t *a = gmem_at(&sp->mem, SHADING_ON, SHADING_WORDS * 2);
+    const uint8_t *b = gmem_at(&sp->mem, from, SHADING_WORDS * 2);
+    if (!a || !b || !sp->tex.vram)
+        return;
+    uint8_t *to = sp->tex.vram + 0x1F4A * 8;
+    for (int i = 0; i < SHADING_WORDS; i++, a += 2, b += 2, to += 2) {
+        unsigned x = be16(a), y = be16(b), out = 0;
+        for (unsigned mask = 0x1F; mask <= 0x7C00; mask <<= 5)
+            out |= ((x & mask) * t + (y & mask) * (8 - t)) >> 3 & mask;
+        to[0] = (uint8_t)(out >> 8);
+        to[1] = (uint8_t)out;
+    }
+}
+
+/* .L06043B94: every fourth tick, and only one switch in a tick. Returns the next step, or
+ * -1 when it isn't time. */
+static int switch_glow(struct stage_play *sp, struct obj_node *obj)
+{
+    if (!(sp->gs.tick_count & 2u) || sp->switch_tick == sp->gs.tick_count)
+        return -1;
+    sp->switch_tick = sp->gs.tick_count;
+    int step = (obj->b.work0[SWITCH_GLOW] + 1) & 15;
+    obj->b.work0[SWITCH_GLOW] = (uint8_t)step;
+    return step;
+}
+
+/* .L06043B1A */
+static void switch_show(struct stage_play *sp, struct obj_node *obj)
+{
+    struct obj_body *b = &obj->b;
+    int on = *switch_state(sp, obj) != 0;
+    if (!sp->gs.draw_pass) {
+        unsigned stage = sp->gs.stage;
+        int step = on && stage != 5 && stage != 12 && stage != 14 ? switch_glow(sp, obj) : -1;
+        if (step >= 0)
+            switch_shade(sp, SHADING_GLOW, (unsigned)(step > 8 ? 16 - step : step));
+        return;
+    }
+    b->gouraud = on ? 0x1F4A : 0x1F86;
+    if (!stage_drawing(sp))
+        return;
+    mtx_push(&sp->ms);
+    mtx_translate(&sp->ms, b->x, b->y, b->z);
+    mtx_rot_y(&sp->ms, b->rot_y);
+    mtx_translate(&sp->ms, -82 * 0x10000, 0, 0);
+    stage_draw_model(sp, SWITCH_POST, 256, b->gouraud);
+    mtx_rot_y(&sp->ms, w0_s16(obj, SWITCH_ANGLE));
+    stage_draw_model_points(sp, SWITCH_FLAG, b->gouraud, NULL);
+    mtx_pop(&sp->ms);
+}
+
+/* 0x060BDE1C: Splash Garden's, on until it has glowed once. */
+static void switch_on_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    if (sp->gs.draw_pass) {
+        switch_show(sp, obj);
+        return;
+    }
+    int step = switch_glow(sp, obj);
+    if (step < 0)
+        return;
+    if (!step) {
+        *switch_state(sp, obj) = 0;
+        obj->handler = switch_handler;
+        obj->handler_id = 0x060BDD48u;
+    }
+    switch_shade(sp, SHADING_OFF, (unsigned)(step > 8 ? 16 - step : step));
+}
+
+/* 0x06043C9C, 0x060BDDD8 */
+static void switch_turn_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    struct stage_play *sp = user;
+    int16_t angle = (int16_t)(w0_s16(obj, SWITCH_ANGLE) + w0_s16(obj, SWITCH_TURN));
+    w0_set16(obj, SWITCH_ANGLE, angle);
+    if (!angle && obj->handler_id == 0x060BDDD8u) {
+        *switch_state(sp, obj) = SWITCH_ON;
+        obj->b.work0[SWITCH_GLOW] = 8;
+        obj->handler = switch_on_handler;
+        obj->handler_id = 0x060BDE1Cu;
+    } else if (!angle) {
+        *switch_state(sp, obj) ^= SWITCH_ON;
+        obj->handler = switch_handler;
+        obj->handler_id = 0x06043AF0u;
+    }
+    switch_show(sp, obj);
+}
+
+/* 0x06043AF0, 0x060BDD48 */
+static void switch_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    struct obj_body *b = &obj->b;
+    if (spawn_check_despawn(&sp->spawn, sys, obj))
+        return;
+    int garden = obj->handler_id == 0x060BDD48u;
+    if (stage_obj_near_player(sp, b->x, b->y, b->z, 32 << 16) < 0) {
+        b->work0[SWITCH_NEAR] = 0;
+    } else if (b->work0[SWITCH_NEAR] != 1 && (garden || sp->gs.stage != 10 || !*switch_state(sp, obj))) {
+        sfx_play(3, 3, sp->gs.stage == 4 || sp->gs.stage == 10 ? 5 : 6);    /* 0x06043C2A, 0x06043C50, 0x060BDD9A */
+        b->work0[SWITCH_NEAR] = 1;
+        w0_set16(obj, SWITCH_TURN, sp->pl_obj->b.vx >= 0 ? -0x1000 : 0x1000);
+        obj->handler = switch_turn_handler;
+        obj->handler_id = garden ? 0x060BDDD8u : 0x06043C9Cu;
+    }
+    switch_show(sp, obj);
+}
+
+/* 0x06043AC0, 0x060BDD18 */
+static void switch_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    struct obj_body *b = &obj->b;
+    b->work16 = (int16_t)(SWITCH_POST >> 16);
+    b->color = (uint16_t)SWITCH_POST;
+    b->vz = (int32_t)SWITCH_FLAG;       /* where the game keeps it */
+    w0_set32(obj, 0, 0);
+    w0_set16(obj, SWITCH_ANGLE, 0);
+    b->work0[SWITCH_INDEX] = (uint8_t)((uint32_t)(int32_t)b->rot_x >> 12);
+    obj->handler = switch_handler;
+    obj->handler_id = obj->handler_id == 0x060BDD18u ? 0x060BDD48u : 0x06043AF0u;
+}
+
+int object_bind(const struct stage_play *sp, struct obj_node *obj)
 {
     switch (obj->handler_id) {
-    case 0x06040E74u: obj->handler = flurry_init_handler; return 1;
+    case 0x060BDD18u:
+        if (sp->gs.stage != 6)
+            return 0;               /* another overlay's */
+        /* fall through */
+    case 0x06043AC0u: obj->handler = switch_init_handler; return 1;
+    case 0x06041D48u: obj->handler = swing_init_handler; return 1;
     case 0x06042E48u:
     case 0x06042E5Cu:
     case 0x06042E70u: obj->handler = bonus_init_handler; return 1;

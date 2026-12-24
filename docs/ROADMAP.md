@@ -177,6 +177,13 @@ What the pairs show still differs, largest first:
 - [x] Soft Museum's own objects: the floor, springs, stretch walls, capsules, squeeze gates, cannon,
       platforms, wobbling props, NiGHTS' bounce and the points for tricks between bounces: exact in
       the demo and in 35 driven scenes (`tests/test_museum_port.py`).
+- [x] The other shared objects: wind currents and their leaves, trees and bushes with the chips
+      hidden in them, pinwheels, switches, swinging points: exact in the demos and in 16 driven scenes
+      (`tests/test_shared_port.py`).
+- [ ] What gets louder nearby (`snd_play_positional`, `func_0600E968`): wind currents, waterfalls and
+      Frozen Bell's humming models are silent. The effects player has no volume for each number yet.
+- [ ] The child being hurt, which spills up to 50 chips (`func_06041384`), and what Mystic Forest's and
+      Splash Garden's switches change (`PRG3P 0x060BDAAC`, `PRG4P 0x060BD574`).
 - [ ] Finish the remaining scenery handlers, object lighting, enemy behaviours and
       animations, and the remaining stage-specific effects. Compare live scoring, the HUD and
       particle timing against the Saturn and restore the NBG2 and NBG3 text layers.

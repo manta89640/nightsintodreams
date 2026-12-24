@@ -351,7 +351,7 @@ arguments, where the game calls the two; the platform routes them (`sfx_route`) 
 | `0x06032520` | the dream's opening stops number 2 | `opening_handler` |
 | `0x06033370` | the Ideya closing in (the first one's object) | `ideya_handler` |
 | `0x0603E486` | dualizing at the Ideya Palace | `palace_handler` |
-| (listed as `SITES` in `tests/test_sfx_port.py`) | rings, links, chips and stars, the Ideya Capture, Soft Museum's objects and tricks | `rings.c`, `score.c`, `stage.c`, `capture.c`, `museum.c` |
+| (listed as `SITES` in `tests/test_sfx_port.py`) | rings, links, chips and stars, the Ideya Capture, Soft Museum's objects and tricks, switches | `rings.c`, `score.c`, `stage.c`, `items.c`, `objects.c`, `capture.c`, `museum.c` |
 
 Two more go straight to the driver: `sfx_transpose` (`func_0600E844`, a link's sound a note
 higher each time) and `sfx_pan` (`func_0600E868`, 0x20 or 0x60 for the two channels links take

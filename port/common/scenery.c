@@ -158,23 +158,6 @@ struct live_prop live_prop_for(unsigned stage, uint32_t handler)
     return (struct live_prop){0};
 }
 
-/* 0603CF94 rotates only the axes named by the low pairs of bits, in order. */
-static void placed_model(struct stage_play *sp, const struct obj_body *b, uint32_t addr)
-{
-    int scale = be16(b->work0+4);
-    if (!scale) return;
-    place(sp, b, scale);
-    for (unsigned axes = b->work0[0]; axes; axes >>= 2) {
-        switch (axes & 3) {
-        case 1: mtx_rot_x(&sp->ms, b->rot_x); break;
-        case 2: mtx_rot_y(&sp->ms, b->rot_y); break;
-        case 3: mtx_rot_z(&sp->ms, b->rot_z); break;
-        }
-    }
-    part(sp, addr, scale, b->gouraud, NULL);
-    mtx_pop(&sp->ms);
-}
-
 /* PRG3P 0F88. The grip displaces the X coordinate at its height.
  * Taper to zero at the top and bottom of the 640-unit pole. */
 static void pole(struct stage_play *sp, const struct obj_body *b)
@@ -274,55 +257,27 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
         launcher(sp, b);
         return;
     }
-    switch (id) {
-    case 0x06041A3C:
-        placed_model(sp, b, b->gfx);
-        return;
-    case 0x0604104C: case 0x06041194:
-        addr = id == 0x0604104C ? 0x0609B9E8 : 0x0609BAC8;
-        yaw = sp->cam.gbr_yaw;
-        roll = 0;
-        break;
-    case 0x06040DE0:
-        place(sp, b, be16(b->work0+4));
-        mtx_rot_y(&sp->ms, sp->cam.gbr_yaw);
-        mtx_rot_z(&sp->ms, roll);
-        part(sp, 0x0609BB24, 0, b->gouraud, NULL);
-        mtx_pop(&sp->ms);
-        return;
-    case 0x06043AC0: case 0x060BDD18:
+    if (id < PRG_OVERLAY_BASE || stage > 10) return;
+    unsigned init = id - PRG_OVERLAY_BASE;
+    if (stage == 6 && init == 0xD574) {
+        int32_t sn, cs;
+        math_sincos(b->work64, &sn, &cs);
         place(sp, b, 256);
         mtx_rot_y(&sp->ms, yaw);
-        mtx_translate(&sp->ms, -82*UNIT, 0, 0);
-        uint16_t shade = b->rot_x ? 0x1F4A : 0x1F86;
-        part(sp, 0x0608C718, 256, shade, NULL);
-        mtx_rot_y(&sp->ms, sp->gs.tick_count*256);
-        part(sp, 0x0608CB94, 0, shade, NULL);
+        mtx_rot_z(&sp->ms, roll);
+        mtx_scale(&sp->ms, 3*UNIT+3*sn, 3*UNIT-3*sn, 3*UNIT+3*sn);
+        part(sp, 0x0609C9E0, 256, b->gouraud, NULL);
         mtx_pop(&sp->ms);
         return;
-    default:
-        if (id < PRG_OVERLAY_BASE || stage > 10) return;
-        unsigned init = id - PRG_OVERLAY_BASE;
-        if (stage == 6 && init == 0xD574) {
-            int32_t sn, cs;
-            math_sincos(b->work64, &sn, &cs);
-            place(sp, b, 256);
-            mtx_rot_y(&sp->ms, yaw);
-            mtx_rot_z(&sp->ms, roll);
-            mtx_scale(&sp->ms, 3*UNIT+3*sn, 3*UNIT-3*sn, 3*UNIT+3*sn);
-            part(sp, 0x0609C9E0, 256, b->gouraud, NULL);
-            mtx_pop(&sp->ms);
-            return;
-        }
-        if (stage == 6 && init == 0xDC94) {
-            unsigned variant = (uint16_t)b->rot_x >> 12;
-            if (variant >= 12) return;
-            const uint8_t *model = gmem_at(&sp->mem, 0x060BDC64 + variant*4, 4);
-            if (!model) return;
-            addr = be32(model);
-            roll = 0;
-            break;
-        }
+    }
+    if (stage == 6 && init == 0xDC94) {
+        unsigned variant = (uint16_t)b->rot_x >> 12;
+        if (variant >= 12) return;
+        const uint8_t *model = gmem_at(&sp->mem, 0x060BDC64 + variant*4, 4);
+        if (!model) return;
+        addr = be32(model);
+        roll = 0;
+    } else {
         struct live_prop p = live_prop_for(stage, id);
         if (!p.model || (p.shape && !(p.flags & PROP_RAIL))) return;    /* solids.c */
         addr = p.model;

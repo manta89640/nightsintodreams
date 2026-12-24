@@ -206,28 +206,34 @@ to the port as the game gives them, as are the random numbers at the start of ea
 `tests/test_sfx_port.py` runs on the same harness and compares the sounds: which, when, from which
 call, and the pitch and pan set on their channel.
 
-Soft Museum's demo hardly touches what makes it special, so `tests/test_museum_port.py` drives
-the rest: 35 times over, it plays the demo in the game and in the port, turns one of the flowers
-standing about into the object to test at the same tick in both, and moves the player into it, as
-the child or as NiGHTS. Each tick after that the player, the floor, every object of the overlay,
-what they draw (mirrored halves too) and the sounds must be the same.
+What the demos don't show is driven (`tests/driven.py`): the demo is played in the game and in the
+port, at the same tick in both an object standing about is made into the one to test, and the player
+is moved into it, as the child or as NiGHTS. Each tick after that the player, the objects, what they
+draw (mirrored halves too), the switches' shading and the sounds must be the same.
+`tests/test_museum_port.py` has 35 such scenes for Soft Museum, whose demo hardly touches what makes
+it special; `tests/test_shared_port.py` has 16 in four dreams for trees, spilled chips, switches and
+swinging points.
 
 Things the game does that are easy to miss: a ring's last frame draws with radius scale 0, and
 petals of a broken Capture share the pose the Capture was last drawn in. Soft Museum bends one
 model at a time: while a spring, gate, wall or platform moves, the wobbling props hold still, and one
-whose turn has just come shows the points of the sort before it.
+whose turn has just come shows the points of the sort before it. A chip that bounces on level ground
+has no slope to take a direction from: the divider overflows and `math_atan2` returns the word before
+its table, 0x3FFF, so the chip leaves half-way between that and where it was going. Leaves a tree
+sheds are turned by where the sine of their roll is in the table, not by the sine.
 
 Where the handlers are:
 
 | File | Objects |
 |---|---|
 | `rings.c` | rings, star rings, acrobat rings |
-| `items.c` | blue chips, yellow stars, their flight to the player, chips a paraloop has to find |
+| `items.c` | blue chips, yellow stars, their flight to the player, chips a paraloop has to find, chips that spill and bounce |
 | `boosters.c` | boosters and the hoops of lights |
 | `capture.c`, `palace.c` | the Ideya Capture; the Ideya Palace, the end of a mare and of the dream |
 | `solids.c` | placed models, the overlays' props, posts and boxes nothing is drawn for |
 | `museum.c` | Soft Museum's: the floor and its ripples, springs, stretch walls, capsules, squeeze gates, the cannon, platforms, wobbling props, flowers, the trick scorer |
-| `objects.c` | flurries, sparks, flashes, hidden bonuses, breakable balls, number gates |
+| `wind.c` | wind currents and their leaves, trees and bushes the child shakes, pinwheels, flurries |
+| `objects.c` | sparks, flashes, hidden bonuses, breakable balls, number gates, switches, swinging points |
 | `score.c` | points, links and popups |
 
 ## Live flight

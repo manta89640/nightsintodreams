@@ -26,16 +26,23 @@ static int is_star(const struct obj_body *b)
     return b->gfx == STAR_FRAMES;
 }
 
+/* func_060429B4 */
+static void chip_credit(struct stage_play *sp)
+{
+    score_link(sp, 10, 1);
+    if (sp->chips_held < 99u) sp->chips_held++;
+}
+
 /* func_060429B4, func_06042CA0 */
 static void item_credit(struct stage_play *sp, int star)
 {
-    score_link(sp, 10, 1);
     if (star) {
+        score_link(sp, 10, 1);
         if (sp->stars_held < 255u) sp->stars_held++;
         sfx_play(4, 1, 22);     /* 0x06042AD0, 0x06042BF0 */
     } else {
-        if (sp->chips_held < 99u) sp->chips_held++;
-        sfx_play(5, 1, 15);     /* 0x06042D0E, 0x06042974 */
+        chip_credit(sp);
+        sfx_play(5, 1, 15);     /* 0x06042D0E, 0x06042974, 0x060416E8 */
     }
 }
 
@@ -132,13 +139,10 @@ void item_draw(struct stage_play *sp, struct obj_node *obj)
     mtx_pop(&sp->ms);
 }
 
-/* 0x06042868 and 0x06042B70. A paraloop round it, or the chip magnet, makes it fly to
- * the player; touching it takes it at once. */
-void item_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+/* 0x06042898 and on: a paraloop round it, or the chip magnet, makes it fly to the player;
+ * touching it takes it at once. */
+static void item_lie(struct stage_play *sp, struct obj_sys *sys, struct obj_node *obj)
 {
-    struct stage_play *sp = user;
-    if (spawn_check_despawn(&sp->spawn, sys, obj))
-        return;
     const struct obj_body *b = &obj->b;
     int star = is_star(b);
     int magnet = sp->live.attract_ticks || sp->pl_obj->b.work0[7] != 0;
@@ -155,6 +159,176 @@ void item_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             stage_mark_collected(sp, obj);
         obj_free(sys, obj);
     }
+}
+
+/* 0x06042868 and 0x06042B70 */
+void item_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    if (!spawn_check_despawn(&sp->spawn, sys, obj))
+        item_lie(sp, sys, obj);
+}
+
+/* ---- Chips that spill (0x060414B4) ----
+ * Only the child can have them. ITEM_KIND is -1 while they rise, 0 as they fall and 1 where
+ * they lie; +2 is how many bounces are left. */
+
+#define ITEM_BOUNCES 2
+#define SPILL_LYING  900        /* ticks they lie there, blinking for the last second */
+
+/* 0x06041774 */
+static void spilled_lying_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    int left = w0_s16(obj, ITEM_TICKS) - 1;
+    if (left < 0) {
+        obj_free(sys, obj);
+        return;
+    }
+    w0_set16(obj, ITEM_TICKS, (int16_t)left);
+    if (left < 60)
+        obj->b.work0[ITEM_KIND] = SCATTERED;
+    item_lie(user, sys, obj);
+}
+
+/* How high the middle of a chip lies at (x, z). */
+static int32_t spill_floor(const struct stage_play *sp, const struct obj_body *b, int32_t x, int32_t z)
+{
+    int32_t floor, ceiling;
+    ground_height(&sp->ground, x, z, b->y, &ceiling, &floor);
+    return floor - (16 << 16);
+}
+
+/* The ground there swallows chips: 0x060259D4 has each stage's classes of ground. */
+static int spill_sinks(const struct stage_play *sp, const struct obj_body *b)
+{
+    uint32_t surface = ground_surface(&sp->ground, b->x, b->z, b->y) & 0xFFu;
+    const uint8_t *classes = gmem_at(&sp->mem, 0x060259D4u + (sp->gs.stage & 14u) * 2u, 4);
+    const uint8_t *class = classes ? stage_mem(sp, be32(classes) + surface, 1) : NULL;
+    return class && *class == 1;
+}
+
+/* math_atan2, all of 0..0xFFFF. For no direction at all the divider overflows, and the
+ * game reads the word before its table of angles. */
+static int32_t spill_angle(int32_t x, int32_t y)
+{
+    return x || y ? (uint16_t)math_atan2(x, y) : 0x3FFF;
+}
+
+static void turn_xz(struct vec3 *v, int16_t angle)
+{
+    int32_t s, c, x = v->x;
+    math_sincos_fx(angle, &s, &c);
+    v->x = math_fxmul(x, c) - math_fxmul(v->z, s);
+    v->z = math_fxmul(v->z, c) + math_fxmul(x, s);
+}
+
+static void turn_xy_back(struct vec3 *v, int16_t angle)
+{
+    int32_t s, c, x = v->x;
+    math_sincos_fx(angle, &s, &c);
+    v->x = math_fxmul(x, c) + math_fxmul(v->y, s);
+    v->y = math_fxmul(v->y, c) - math_fxmul(x, s);
+}
+
+/* 0x060415CC: off the slope of the ground 8 units along x and z, keeping three quarters of
+ * the speed. The chip leaves half-way between where it was going and where the slope faces. */
+static void spill_bounce(const struct stage_play *sp, struct obj_body *b)
+{
+    const int32_t step = 8 << 16;
+    int32_t up_x = spill_floor(sp, b, b->x + step, b->z) - b->y;
+    int32_t up_z = spill_floor(sp, b, b->x, b->z + step) - b->y;
+    struct vec3 normal = { math_fxmul(up_x, step), -math_fxmul(step, step), math_fxmul(step, up_z) };
+    struct vec3 v = { b->vx, b->vy, b->vz };
+    int32_t going = spill_angle(v.x, v.z), facing = spill_angle(normal.x, normal.z);
+    turn_xz(&normal, (int16_t)-facing);
+    int16_t slope = (int16_t)(0x4000 - spill_angle(normal.x, normal.y));
+    turn_xz(&v, (int16_t)-going);
+    turn_xy_back(&v, (int16_t)-slope);
+    v.y = -v.y;
+    turn_xy_back(&v, slope);
+    turn_xz(&v, (int16_t)((facing + going) >> 1));
+    b->vx = math_fxmul(v.x, 0xC000);
+    b->vy = math_fxmul(v.y, 0xC000);
+    b->vz = math_fxmul(v.z, 0xC000);
+}
+
+/* 0x060414E0 */
+static void spilled_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    struct stage_play *sp = user;
+    struct obj_body *b = &obj->b;
+    if (!sp->pl_obj->b.work0[6]) {
+        obj_free(sys, obj);
+        return;
+    }
+    if (sp->gs.freeze) {
+        item_draw(sp, obj);
+        return;
+    }
+    b->vy += 0x1C00;
+    if (b->vy >= 0)
+        b->work0[ITEM_KIND] = 0;
+    b->x += b->vx;
+    b->z += b->vz;
+    int32_t floor = spill_floor(sp, b, b->x, b->z);
+    if (b->y + b->vy < floor) {
+        b->y += b->vy;
+    } else {
+        b->y = floor;
+        int sinks = spill_sinks(sp, b), left = (int8_t)b->work0[ITEM_BOUNCES] - 1;
+        if (sinks || left < 0) {
+            if (!sinks)
+                w0_set16(obj, ITEM_TICKS, SPILL_LYING);
+            w0_set32(obj, 0, 0);
+            b->rot_y = b->rot_z = 0;
+            b->work0[ITEM_KIND] = 1;
+            obj->handler = spilled_lying_handler;
+            obj->handler_id = 0x06041774u;
+            spilled_lying_handler(sys, obj, user);
+            return;
+        }
+        b->work0[ITEM_BOUNCES] = (uint8_t)left;
+        spill_bounce(sp, b);
+    }
+    if (!b->work0[ITEM_KIND] && stage_obj_near_player(sp, b->x, b->y, b->z, 32 << 16) >= 0) {
+        item_credit(sp, 0);
+        obj_free(sys, obj);
+    } else if (stage_paraloop_hit(sp, obj, 16) >= 0) {
+        chip_credit(sp);
+        sfx_play(3, 1, 16);     /* 0x06041738 */
+        obj_free(sys, obj);
+    } else {
+        item_draw(sp, obj);
+    }
+}
+
+/* 0x060414B4 */
+static void spilled_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
+{
+    (void)sys;
+    (void)user;
+    obj->b.gfx = CHIP_FRAMES;
+    obj->b.gouraud = 0x1B04;
+    obj->b.rot_x = 0x100;
+    obj->b.work0[ITEM_KIND] = (uint8_t)-1;
+    obj->b.work0[ITEM_BOUNCES] = 4;
+    obj->handler = spilled_handler;
+    obj->handler_id = 0x060414E0u;
+}
+
+void item_spill(struct stage_play *sp, const struct obj_body *from)
+{
+    struct obj_node *n = stage_spawn(sp, OBJ_LIST_EFFECT, spilled_init_handler, 0x060414B4u);
+    if (!n)
+        return;
+    int32_t s, c;
+    math_sincos_fx((int16_t)stage_math_rand(sp), &s, &c);
+    n->b.x = from->x;
+    n->b.y = from->y;
+    n->b.z = from->z;
+    n->b.vx = math_fxmul(c, 0x8000);
+    n->b.vy = -0x48000;
+    n->b.vz = math_fxmul(s, 0x8000);
 }
 
 /* 0x06042850 and 0x06042B50 */
@@ -191,6 +365,7 @@ int item_bind(struct obj_node *obj)
     case 0x06042850u:
     case 0x06042B50u: obj->handler = item_init_handler; return 1;
     case 0x06042AECu: obj->handler = hidden_chip_handler; return 1;
+    case 0x060414B4u: obj->handler = spilled_init_handler; return 1;    /* only the tests place one */
     }
     return 0;
 }
