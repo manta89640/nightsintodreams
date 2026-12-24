@@ -58,6 +58,8 @@ enum museum_state {
 };
 
 /* Start a dream at its opening, or at its Ideya Palace, already in flight. 0 if there is no such dream. */
+/* Is the player the child, on foot? The game hides the time then (0x0601B3C4). */
+int player_is_child(const struct stage_play *sp);
 int stage_start_live(struct stage_play *sp, const struct stage_files *files, uint8_t stage);
 int stage_start_in_flight(struct stage_play *sp, const struct stage_files *files, uint8_t stage);
 void live_input(struct stage_play *sp, uint32_t held, uint32_t pressed);

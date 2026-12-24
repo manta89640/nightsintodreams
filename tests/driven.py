@@ -142,6 +142,19 @@ def snapshot(s, watch):
     return t
 
 
+def mirrored(watch):
+    """A hook that notes the drawing of a model's mirror image."""
+    from sh2sys import stage as S
+
+    def hook(s):
+        n = s.rd(s.r[2] + 4, 4) + 1
+        points = object_trace._hw(s, s.rd(s.r[2], 4), 12 * n)
+        watch.draws.append(("model_color", object_trace._node_index(s.r[1]), s.r[2], 1, zlib.crc32(points),
+                            object_trace._hw(s, s.rd(object_trace.GBR_MTX, 4), 48)))
+        return S.TAP
+    return hook
+
+
 def record_all(scenes, names, cache):
     """Keeps the start, up to the last scenario's, and the named scenarios' ticks."""
     from sh2sys import stage as S
@@ -151,14 +164,7 @@ def record_all(scenes, names, cache):
     watch.hook_sounds(s)
     watch.hook_draws(s)
     watch.hook_points(s)
-
-    def mirrored(s):
-        n = s.rd(s.r[2] + 4, 4) + 1
-        points = object_trace._hw(s, s.rd(s.r[2], 4), 12 * n)
-        watch.draws.append(("model_color", object_trace._node_index(s.r[1]), s.r[2], 1, zlib.crc32(points),
-                            object_trace._hw(s, s.rd(object_trace.GBR_MTX, 4), 48)))
-        return S.TAP
-    s.hooks[0x0601F498] = mirrored
+    s.hooks[0x0601F498] = mirrored(watch)
     out = {"loading_frames": s.loading_frames, "first": snapshot(s, watch), "ticks": []}
 
     def wait(all_of_them):

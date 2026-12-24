@@ -283,18 +283,21 @@ static const struct panel_rect places[PANEL_PARTS] = {
     [DASH] = { 138, 117, 106, 10 }, [GUIDE] = { 6, 148, 244, 41 },
 };
 
+#define NO_TIME 0xFFFFu
+
 static uint32_t value_of(const struct stage_play *sp, enum part part)
 {
     const struct live_state *l = &sp->live;
     switch (part) {
     case TITLE:  return (uint32_t)sp->gs.stage << 8 | (uint8_t)sp->mare;
     case CHIPS:  return sp->chips_held | (sp->chips_needed > 0 ? 0 : 0x100);
-    case TIME:   return (uint32_t)(sp->gs.time_left + 59) / 60;
+    case TIME:   return player_is_child(sp) ? NO_TIME : (uint32_t)(sp->gs.time_left + 59) / 60;
     case SCORE:  return l->status == LIVE_CLEAR ? score_total(sp) : (uint32_t)sp->score.points;
     case STARS:  return sp->stars_held;
     case IDEYAS: return (uint32_t)(uint8_t)sp->mare << 1 | (sp->dualized > 0);
     case DASH:   return sp->dash_stock;
     case GUIDE:  return (uint32_t)l->status << 16 | (l->acrobat_ticks ? 0x8000u : 0) |
+                        (player_is_child(sp) ? 0x4000u : 0) | (sp->night.fallen ? 0x2000u : 0) |
                         (sp->chips_needed > 0 ? (uint32_t)sp->chips_needed : 0);
     }
     return 0;
@@ -307,8 +310,8 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
     char line[40];
     switch (l->status) {
     case LIVE_PAUSED:
-        centred(p, TOP, "D-PAD steer | A B Y dash");
-        centred(p, TOP + LINE, "L R tricks | LOOP attack");
+        centred(p, TOP, player_is_child(sp) ? "D-PAD walk | A B Y jump" : "D-PAD steer | A B Y dash");
+        centred(p, TOP + LINE, player_is_child(sp) ? "the palace is near" : "L R tricks | LOOP attack");
         break;
     case LIVE_NIGHT_OVER:
     case LIVE_CLEAR:
@@ -317,7 +320,10 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
         centred(p, TOP + LINE, line);
         break;
     default:
-        if (l->acrobat_ticks) {
+        if (player_is_child(sp)) {
+            centred(p, TOP, sp->night.fallen ? "FLEE THE ALARM CLOCK!" : "WALK TO THE IDEYA PALACE");
+            centred(p, TOP + LINE, sp->night.fallen ? "back to the ideya palace" : "to become nights");
+        } else if (l->acrobat_ticks) {
             centred(p, TOP, "^ ACROBAT TIME ^");
             centred(p, TOP + LINE, "tap L or R for tricks");
         } else if (sp->chips_needed > 0) {
@@ -365,7 +371,8 @@ static void draw_part(struct panel *p, const struct stage_play *sp, enum part pa
         break;
     case TIME:
         text(p, x + 22, y - 3, "time");
-        number(p, sp, BIG_DIGIT, value, x + (value > 99 ? 62 : 54), y + 13, 16, 1);
+        if (value != NO_TIME)
+            number(p, sp, BIG_DIGIT, value, x + (value > 99 ? 62 : 54), y + 13, 16, 1);
         break;
     case SCORE:
         text(p, x + 52, y - 3, "score");

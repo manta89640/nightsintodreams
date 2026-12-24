@@ -121,8 +121,9 @@ static bool load_stage(unsigned stage, bool live)
            files.rd_hdr && files.rd && files.pcom && grd_loaded;
 }
 
-static bool restart_stage(bool live)
+static bool restart_stage(enum dream_from from)
 {
+    bool live = from != DREAM_DEMO;
     /* The land as loaded and the terrain's state from the start: the stages
      * whose land moves (Alps, Forest, Soft Museum) change both as they play. */
     if (grd_loaded && files.grd_mut) {
@@ -130,7 +131,7 @@ static bool restart_stage(bool live)
     }
     terrain_init(&state, state.stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
     if (live) {
-        if (!stage_start_in_flight(&play, &files, state.stage))
+        if (!(from == DREAM_IN_FLIGHT ? stage_start_in_flight : stage_start_live)(&play, &files, state.stage))
             return false;
         flight_view_init(&play, &state);
     } else {
@@ -169,8 +170,9 @@ bool landview_demo_over(void)
     return demo_over || tick == DEMO_TICKS;
 }
 
-bool landview_enter(bool live)
+bool landview_enter(enum dream_from from)
 {
+    bool live = from != DREAM_DEMO;
     demo_over = false;
     struct land *l = landtex_land();
     unsigned stage = landtex_vdp2_stage(landtex_stage());
@@ -182,7 +184,7 @@ bool landview_enter(bool live)
     }
     land_load_vram(l, vram);
     state.stage = (uint8_t)stage;
-    if (!restart_stage(live))
+    if (!restart_stage(from))
         return false;
 
     /* Every tile the stage's table names, in the mode terrain_init chose,
@@ -226,7 +228,7 @@ static bool step(void)
 {
     if (play.live.status > LIVE_PLAYING) return false;
     if (!play.live.status && tick == DEMO_TICKS) {
-        restart_stage(false);
+        restart_stage(DREAM_DEMO);
         demo_over = true;
     }
     bool draws = play.gs.draw_pass != 0;
@@ -430,7 +432,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     if (play.live.status) {
         if (play.live.status == LIVE_NIGHT_OVER || play.live.status == LIVE_CLEAR) {
             if (!(pressed & PAD_START)) return;
-            if (!restart_stage(true)) {
+            if (!restart_stage(DREAM_FROM_START)) {
                 plat_log("Cannot restart stage.\n");
                 return;
             }
@@ -445,7 +447,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
         if (play.live.status == LIVE_PAUSED) return;
         live_input(&play, held, pressed);
     } else if (pressed & PAD_A) {
-        restart_stage(false);
+        restart_stage(DREAM_DEMO);
     }
     bool drew = true;
     if (st) {

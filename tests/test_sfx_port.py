@@ -60,8 +60,9 @@ SITES = {
     0x06025B78, 0x06025BA8, 0x06025BD8,
 }
 
-# The sounds that get louder nearby all play on this number (port/common/sfx_near.c). In
-# the demos the game asks for them and starts none, so they are left out.
+# The sounds that get louder nearby all play on number 6 (port/common/sfx_near.c), but for the
+# alarm clock's. In the demos the game asks for them and starts none, so they are left out.
+CLOCK_RINGS = ("start", 7, 1, 56)
 NEAR = 6
 
 
@@ -74,7 +75,7 @@ def check(exe, stage):
     ours = [(t, c) for t, site, c in calls if ported(site)]
     others = Counter(site for _t, site, _c in calls if not ported(site))
     port = [(t, c) for t, tick in enumerate(test_objects_port.run_port(exe, stage, game), -1) for c in tick.sounds
-            if not (c[0] == "start" and c[1] == NEAR)]
+            if not (c[0] == "start" and c[1] == NEAR) and c != CLOCK_RINGS]
     return ours, port, others
 
 

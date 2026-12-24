@@ -44,11 +44,10 @@ One boot check with the fades had 10 of 68 pictures late in "Live@0" (0 of 64 be
 
   | Object | Range, loudest | Voice, ticks | Number, bank, song |
   |---|---|---|---|
-  | Frozen Bell, PRG2P `0x060B0D84` (sound at `0x060B0EE6`; only while its word +10 is not above 0) | 0x7F, 116 | 2, 60 | 2, 3, 10 |
+  | Frozen Bell's sleigh, PRG2P `0x060B0D84` (sound at `0x060B0EE6`; only while its word +10 is not above 0) | 0x7F, 116 | 2, 60 | 2, 3, 10 |
   | Ocean's waterfall, PRG4P `0x060B0A1C` (handler `0x060B0A2C`) | 0x180, 127 | 3, 60 | 6, 3, 10 |
   | Magnet's spinning model, handler PRG6P `0x060BB1BE` | 0x80, 127 | 3, 48 | 6, 3, 16 |
   | Magnet, PRG6P `0x060BC614` (handler `0x060BC6D0`) | 0x80, 127 | 3, 30 | 6, 3, 6 |
-  | A falling model, `func_06035108` | 0x80, 114 | 1, 30 | 7, 1, 56 |
   | `func_06010DE4`, which follows the player while `D_060DB560` is negative | 0x80, 127 | 3, 90 | 6, 3, 10 |
 
   Ocean's cave (PRG4P `0x060B02EA`) calls `snd_play_positional` with a loudness of its own:

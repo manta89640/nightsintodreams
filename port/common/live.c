@@ -236,6 +236,11 @@ static void live_counts(const struct stage_play *sp)
     if (sp->dash_stock) sprite(sp, 32, 126, 209, sp->dash_stock, 3, 0);
 }
 
+int player_is_child(const struct stage_play *sp)
+{
+    return (sp->pl_obj->b.work0[7] & 0x70) != 0;
+}
+
 static void live_hud(const struct stage_play *sp)
 {
     const struct live_state *l = &sp->live;
@@ -243,7 +248,7 @@ static void live_hud(const struct stage_play *sp)
     /* Dark backplates keep small white digits legible over snow and clouds. With the counts
      * on a second screen, only what needs an answer at once stays: the last seconds, the
      * links and the acrobat time. */
-    if (!l->panel || seconds <= 10) {
+    if (!player_is_child(sp) && (!l->panel || seconds <= 10)) {
         rect(sp, 152, 4, 48, 22, 0x3005);
         if (seconds <= 10 && (sp->gs.tick_count & 16))
             rect(sp, 150, 3, 52, 24, 0x181B);
@@ -300,7 +305,7 @@ static void effects(struct stage_play *sp)
     unsigned tick = sp->gs.tick_count;
     int dash = sp->pl.dash_timer != 0 || sp->live.acrobat_ticks;
     const struct obj_body *p = &sp->pl_obj->b;
-    for (int i = 2; i < (dash ? 44 : 32); i += 2) {
+    for (int i = 2; !player_is_child(sp) && i < (dash ? 44 : 32); i += 2) {
         const struct trail_point *t = &sp->trail[((sp->trail_head >> 4) - i) & 255];
         if (t->x == p->x && t->y == p->y && t->z == p->z) continue;
         int x, y;

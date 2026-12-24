@@ -454,7 +454,8 @@ static void tell_nightmaren(struct stage_play *sp, const struct obj_body *b)
 static void follow_player(struct stage_play *sp, struct obj_body *b)
 {
     const struct obj_body *pl = &sp->pl_obj->b;
-    int child = pl->work0[6] != 0;
+    /* In Stick Canyon's last mare it hangs as for NiGHTS. */
+    int child = pl->work0[6] != 0 && !(sp->gs.stage == 10 && sp->mares_done == 3);
     int32_t ceiling, floor, y;
     if (!child && b->work64 < 0) {
         y = -b->work64;
@@ -487,8 +488,11 @@ static void idle_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         !near_2d(sp->cam.x - b->x, sp->cam.z - b->z, 768 * 768))
         return;
     step_poses(sp, obj, POSES_IDLE, 0x18000, 2);
-    int child = pl->work0[6] != 0;
-    if (!sp->gs.freeze && !((uint32_t)pl->work64 >> 24) && sp->chips_held &&
+    /* In Mystic Forest's last mare NiGHTS is off the course, and drawn in as the child is. */
+    int child = pl->work0[6] != 0 || (sp->gs.stage == 4 && sp->mares_done == 3);
+    /* A child still falling keeps them (0x0603F450). */
+    int falling = sp->pl_obj->handler_id == 0x060255C8u || sp->pl_obj->handler_id == 0x060258A0u;
+    if (!sp->gs.freeze && !((uint32_t)pl->work64 >> 24) && sp->chips_held && !(child && falling) &&
         !stage_obj_near_player(sp, b->x, b->y - ABOVE, b->z, (child ? 96 : 64) << 16)) {
         struct obj_node *flash = stage_spawn(sp, OBJ_LIST_EFFECT, flash_handler, 0x0603F898u);
         if (flash)

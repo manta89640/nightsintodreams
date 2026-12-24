@@ -7,6 +7,7 @@
 
 #include "be.h"
 #include "sfx.h"
+#include "sfx_near.h"
 
 #define UNIT 65536
 
@@ -292,6 +293,9 @@ static void clock_draw(struct stage_play *sp, struct obj_node *clock)
     struct obj_body *b = &clock->b;
     int16_t hands = (int16_t)(w0_s16(clock, CLOCK_HANDS) - 128);
     w0_set16(clock, CLOCK_HANDS, hands);
+    static const struct near_sound ringing = { .range = 0x80, .ticks = 30, .loudest = 114, .voice = 1,
+                                               .ctl = 7, .bank = 1, .song = 56 };
+    sfx_near(sp, b, &ringing);
     if (!stage_drawing(sp))
         return;
     int32_t size = math_fxmul(b->work72, 0x18000);
@@ -311,7 +315,7 @@ static void clock_draw(struct stage_play *sp, struct obj_node *clock)
     mtx_pop(&sp->ms);
 }
 
-/* func_06034CB8. (Its ringing, louder nearby, isn't ported: snd_play_positional.) */
+/* func_06034CB8 */
 static void clock_handler(struct obj_sys *sys, struct obj_node *clock, void *user)
 {
     (void)sys;
@@ -503,7 +507,9 @@ void night_step(struct stage_play *sp)
     if (sp->night.over)
         return;
     const struct obj_body *pl = &sp->pl_obj->b;
-    int child = (pl->work0[7] & 0x70) != 0;
+    int child = player_is_child(sp);
+    if (!child && sp->gs.time_left < TIME_LEFT_DREAM - 600)       /* the palace gives a mare's time */
+        sp->night.fallen = 0;
     if (pl->y >= 0x7C000000 || (sp->gs.time_left <= 0 && child)) {
         spawn_fade(sp, OBJ_LIST_STAGE, FADE_WHITE_OUT);
         sp->night.ending = ENDING_TICKS;
@@ -511,6 +517,7 @@ void night_step(struct stage_play *sp)
         sfx_stop(1);            /* 0x0602C55E */
         sp->score.bonus_time = 0;
         sp->gs.time_left = TIME_LEFT_DREAM;
+        sp->night.fallen = 1;
         player_fall(sp);
         stage_spawn(sp, OBJ_LIST_STAGE, camera_in_handler, 0x0603E500u);
     }

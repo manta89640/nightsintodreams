@@ -5,7 +5,9 @@ Branch `claude/port-walk`. How far it is, what was found out, and what to do nex
 ## What works
 
 - **The real start** (`stage_start_live`, `stage.c`): the dream's opening, the child walking with the
-  pad, entering the palace and becoming NiGHTS.
+  pad, entering the palace and becoming NiGHTS. The DSi starts every dream so (`DREAM_FROM_START` in
+  `port/dsi/view.h`); its checks still start in flight (`DREAM_IN_FLIGHT`). The time isn't shown while the
+  player is the child, and the lower screen says where to go.
 - **The time running out** (`night_step` in `night.c`): NiGHTS falls (`player_fall_start`,
   `player_fall_step` in `player.c`), spills up to 50 chips (`item_spill_all` in `items.c`), is the child
   again and gets the dream's 59,940 ticks. The camera comes in, and the other player object stays behind.
@@ -19,9 +21,10 @@ Branch `claude/port-walk`. How far it is, what was found out, and what to do nex
 ## How it was checked
 
 - `python3 tests/test_walk_port.py [part of a scene's name] [-v]` plays the Saturn game with a scripted pad
-  and compares each tick's player, camera, time, random number, objects, drawing and sounds. Both
-  Spring Valley scenes are exact: "into the palace" (1,200 ticks) and "the night is lost" (2,500 more:
-  time up, fall, thrown down, caught). Recording takes about 5 minutes, then it is in `build/test_cache`.
+  and compares each tick's player, camera, time, random number, objects, drawing and sounds. All
+  scenes are exact: "into the palace" in all six dreams (920 to 1,200 ticks) and Spring Valley's "the night is
+  lost" (2,500 more: time up, fall, thrown down, caught). Recording them all takes about 7 minutes, run side
+  by side by name; then they are in `build/test_cache`. Sounds that get louder nearby are compared too.
 - The existing tests pass (game, objects, shared, museum, sfx, sky, terrain, model). The child's footsteps are
   compared in all six demos by `test_sfx_port.py`.
 - `test_game_port.py` plays all six dreams in the port alone for 7,400 ticks with five pads: each sprite drawn
@@ -33,19 +36,15 @@ Writing a scene: steps in `tests/played.py` (`pad`, `to`, `time_left`, `chips`, 
 
 ## Not checked, or not done
 
-- **The DSi still starts in flight** (`restart_stage` in `port/dsi/landview.c` calls
-  `stage_start_in_flight`). For the real start change that call, then see to: `live_check` and the pace
-  run in `port/dsi/main.c`, which expect flight; the time, which the Saturn hides while the player is
-  the child (`0x0601B3C4`); and the camera and pad on foot, which nobody has tried on the DSi.
-- Live flight was slower on the DSi on this branch alone (9 of 68 pictures late), cause not found. Merged with the
-  others it isn't: 0 of 66 late, and 22 of 8,387 over 40 seconds or more in each of the six dreams.
-- Only Spring Valley was compared with the Saturn. The other dreams' openings, walks and falls weren't.
+- On the DSi (melonDS) the opening, walk and palace were looked at in all six dreams: nothing missing, at most
+  5 of 961 pictures late. In live flight about 45 of 8,500 pictures are late, the same as before, and it moves by
+  ten either way with when the buttons are pressed: compare several runs. Not tried on a real DSi.
+- Only Spring Valley's fall and lost night were compared with the Saturn, not the other dreams'.
 - `child_scalded` (`0x06025C4E`, ground that hurts) was written from the code and never compared.
 - The child walking back to the palace after a fall, the clock shrinking then, doing the mare on foot, and
-  the clock being knocked away by contact have no scene. On foot the Capture must not take chips while the
-  player's handler is `0x060255C8` or `0x060258A0`: `capture.c` (`0x0603F450`, `0x0603F402`) lacks that test.
+  the clock being knocked away by contact have no scene. Nor has the Capture on foot, which keeps from a falling child (`0x0603F450`), nor
+  its special cases in the last mares of Mystic Forest (`0x0603F3DC`) and Stick Canyon (`0x0603F27E`).
 - Flying enemies' effect on the child wasn't looked at.
-- The clock's ringing gets louder nearby: `snd_play_positional`, song 7, 1, 56. Not ported.
 - The music changing when little time is left (`func_0602F644`, `func_0602F684`): not ported.
 - `func_060255C8`'s special cases (morph 5, trick 3, the flag at GBR+39), and its uses by Frozen Bell's
   sleigh and Stick Canyon's vehicle (PRG2P, PRG6P): not ported.
@@ -106,9 +105,9 @@ the lid in `scenery.c`. `+n` is a byte of the object's body, `w` a 16-bit field.
 
 ## Next, in order
 
-1. The real start on the DSi (first item of "not done"), with pictures looked at in all six dreams.
-2. Scenes for the child getting back to the palace, the clock shrinking and the Capture on foot; fix `capture.c`.
-3. The openings and falls of the other five dreams in `test_walk_port.py`.
-4. The two switches, with scenes.
-5. A results screen that reads `dream_result`.
-6. Flying enemies and the child; the clock's ringing; the music when time is short.
+1. Scenes for the child getting back to the palace, the clock shrinking and the Capture on foot.
+2. The falls of the other five dreams in `test_walk_port.py`.
+3. The two switches, with scenes.
+4. A results screen that reads `dream_result`.
+5. Frozen Bell's sleigh (PRG2P `0x060B0E04`) and its sound, which `tests/played.py` leaves out.
+6. Flying enemies and the child; the music when time is short.

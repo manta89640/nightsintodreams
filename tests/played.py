@@ -32,6 +32,10 @@ TIME_LEFT, CHIPS = S.GBR + 16, object_trace.PLAY_STATE + 8
 WAYS = (RIGHT, DOWN | RIGHT, DOWN, DOWN | LEFT, LEFT, UP | LEFT, UP, UP | RIGHT)
 
 
+NEAR_START = 0x0600E992      # in snd_play_positional: the sound is started
+driven.SITES.add(NEAR_START)
+
+
 class PlayedSys(S.StageSys):
     """A Saturn with a dream chosen from the menu, and somebody at the pad, who does the steps
     of a scene: pad() and to()."""
@@ -120,6 +124,12 @@ def record_all(scenes, names, cache):
     watch.hook_sounds(s)
     watch.hook_draws(s)
     watch.hook_points(s)
+    s.hooks[0x0601F498] = driven.mirrored(watch)
+
+    def near_starts(s):
+        watch.sounds.append((NEAR_START, "start", s.r[4] & 0xFF, s.r[5] & 0xFF, s.r[6] & 0xFF))
+        return S.TAP
+    s.hooks[NEAR_START] = near_starts
     out = {"loading_frames": s.loading_frames, "first": snapshot(s, watch), "ticks": []}
 
     def on_tick(s, t):
@@ -166,6 +176,8 @@ def record_all(scenes, names, cache):
 
 
 # ---- The port's side ----
+
+UNPORTED_SOUNDS = [(NEAR_START, "start", 2, 3, 10)]     # Frozen Bell's sleigh (PRG2P 0x060B0E04)
 
 
 def recorded(scenes, names):
@@ -265,6 +277,8 @@ def compare(exe, scenes, handlers, game, name):
     todo = [s for s in scenes.prelude if s[0] < start] + [(start + at, what, args) for at, what, args in steps]
     port, cams = run_port(exe, scenes, name, game, ticks, todo)
     begin = start if start else -1
+    for t in ticks:
+        t["sounds"] = [x for x in t["sounds"] if x not in UNPORTED_SOUNDS]
     bad, seen = driven.compare_ticks(ticks, port, begin, scenes.stage, handlers)
     for t in range(begin + 1, len(ticks)):
         (body, gbr), (left, *cam) = ticks[t]["cam"], cams[t]

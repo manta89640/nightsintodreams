@@ -1269,6 +1269,63 @@ static void test_live_child(struct stage_play *sp, const struct stage_files *f, 
     if (sp->mare != 1 || seen < 30 || changes != 2 || was || companions(sp) != 1) abort();
 }
 
+/* The pad's directions, by the eighth of a turn from the camera's (dpad_octant in player.c). */
+static unsigned way(const struct stage_play *sp, int32_t x, int32_t z)
+{
+    static const unsigned ways[8] = { PAD_RIGHT, PAD_DOWN | PAD_RIGHT, PAD_DOWN, PAD_DOWN | PAD_LEFT,
+                                      PAD_LEFT, PAD_UP | PAD_LEFT, PAD_UP, PAD_UP | PAD_RIGHT };
+    const struct obj_body *b = &sp->pl_obj->b;
+    int16_t turn = (int16_t)(math_atan2(x - b->x, b->z - z) - sp->cam.yaw);
+    return ways[(uint16_t)(turn + 0x1000) >> 13];
+}
+
+/* The dream as the Saturn begins it: the opening, then the child is led to the palace and is NiGHTS.
+ * Whatever is drawn meanwhile must be loaded, and the second screen kept up. */
+static void test_real_start(struct stage_play *sp, const struct stage_files *f, int stage,
+                            const struct panel_art *art)
+{
+    static struct panel panel, fresh;
+    if (!stage_start_in_flight(sp, f, stage)) abort();
+    const int32_t x = sp->pl_obj->b.x, z = sp->pl_obj->b.z;
+    if (!stage_start_live(sp, f, stage)) abort();
+    stage_render_ctx(sp, &draw_ctx);
+    sp->draw = &draw_target;
+    sp->live.panel = 1;
+    panel_init(&panel, sp, art);
+    unsigned tick = 0, walked = 0, flown = 0, most = 0;
+    for (; tick < 3000 && flown < 120; tick++) {
+        unsigned keys = sp->pl.flags & PLAYER_INPUT_LOCK ? 0 : flown ? PAD_RIGHT : way(sp, x, z);
+        live_input(sp, keys, tick ? 0 : keys);
+        draw_begin();
+        draw_zl.budget = 758;
+        draw_ctx.tick_count = sp->gs.tick_count;
+        int draw = sp->gs.draw_pass;
+        live_tick(sp);
+        if (getenv("WALK") && tick % 60 == 0)
+            fprintf(stderr, "s%d t%u open%d mode%d w7 %02x at %d %d %d to %d %d yaw %04x cam %04x keys %04x time %d\n", stage, tick, sp->opening_state, sp->pl.mode,
+                    sp->pl_obj->b.work0[7], sp->pl_obj->b.x >> 16, sp->pl_obj->b.y >> 16, sp->pl_obj->b.z >> 16, x >> 16, z >> 16, (uint16_t)sp->pl_obj->b.rot_y, (uint16_t)sp->cam.yaw, keys, sp->gs.time_left);
+        int child = (sp->pl_obj->b.work0[7] & 0x70) != 0;
+        if (child) walked = tick;
+        else flown++;
+        if (!draw) continue;
+        panel_draw(&panel, sp);
+        if (tick % 100 == 0) panel_same(&panel, &fresh, sp, art);
+        if (draw_zl.count > most) most = draw_zl.count;
+        for (unsigned k = 0; k < draw_zl.count; k++) {
+            struct vdp1_cmd *c = &draw_cmds[k];
+            if ((c->ctrl & 15) != 4 && !texture_uploaded(c->srca, c->size)) {
+                fprintf(stderr, "stage %d on foot: tick %u missing %04x size %04x\n", stage, tick, c->srca, c->size);
+                abort();
+            }
+        }
+    }
+    if (flown < 120 || most >= 757 || sp->gs.time_left > 7200 || sp->gs.time_left < 7200 - 240) {
+        fprintf(stderr, "stage %d: the child isn't NiGHTS: walked %u, time %d, most %u\n", stage, walked, sp->gs.time_left, most);
+        abort();
+    }
+    printf("stage %d on foot: %u ticks to the palace, at most %u commands\n", stage, walked, most);
+}
+
 static void play_live(struct stage_play *sp, struct stage_files *f, int stage, int pattern)
 {
     if (!stage_start_in_flight(sp, f, stage)) abort();
@@ -1357,6 +1414,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
            stage, pattern, tick, sp->live.status, sp->score.points, sp->chips_held, sp->stars_held,
            sp->live.rings, sp->live.enemies, high, empty, drops);
     if (pattern == 3) {
+        test_real_start(sp, f, stage, &art);
         static const unsigned grab[] = {0x9390, 0, 0xBDDC, 0, 0, 0x8B4C};
         static const unsigned strike[] = {0, 0, 0xB71C, 0xC5A4, 0xB540, 0};
         static const unsigned chase[] = {0, 0xC7AE, 0, 0, 0xBC56, 0x942E};

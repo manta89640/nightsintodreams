@@ -86,9 +86,9 @@ static bool run_title(enum mode *next)
     return to != FRONT_OFF;
 }
 
-static bool open_dream(unsigned land, bool live)
+static bool open_dream(unsigned land, enum dream_from from)
 {
-    if (!landtex_load(land) || !landview_enter(live))
+    if (!landtex_load(land) || !landview_enter(from))
         return false;
     landview_music();
     landview_pace_reset();
@@ -98,7 +98,7 @@ static bool open_dream(unsigned land, bool live)
 
 static bool run_demo(enum mode *next)
 {
-    if (!open_dream(front_next_demo(), false))
+    if (!open_dream(front_next_demo(), DREAM_DEMO))
         return false;
     while (plat_frame_end() && !landview_demo_over() && !(plat_pad_pressed() & PAD_START)) {
         music_frame();
@@ -327,7 +327,7 @@ static bool divider_check(void)
 static bool pace_run(unsigned land, unsigned from_tick, const char *name, bool live)
 {
     enum { FRAMES = PACE_VBLANKS };
-    if (!landtex_load(land) || !landview_enter(live))
+    if (!landtex_load(land) || !landview_enter(live ? DREAM_IN_FLIGHT : DREAM_DEMO))
         return false;
     landview_advance(from_tick);
     landview_music();
@@ -415,7 +415,7 @@ static bool pace_check(void)
 static bool live_check(void)
 {
     for (unsigned s = 0; s < LANDTEX_STAGES; ++s) {
-        if (!landtex_load(s) || !landview_enter(true))
+        if (!landtex_load(s) || !landview_enter(DREAM_IN_FLIGHT))
             return false;
         struct landview_stats st;
         char label[12];
@@ -485,7 +485,7 @@ static bool self_check(void)
     for (unsigned s = 0; s < LANDTEX_STAGES; s++) {
         struct landview_stats st;
         char label[12];
-        if (!landtex_load(s) || !landview_enter(false))
+        if (!landtex_load(s) || !landview_enter(DREAM_DEMO))
             return false;
         landview_advance(CAPTURE_TICK - SETTLE_FRAMES);
         for (int i = 0; i < SETTLE_FRAMES; i++) {
@@ -524,7 +524,7 @@ static bool self_check(void)
                  pr.phase[4] * 4 / (pr.verts ? pr.verts : 1), pr.cand_quads,
                  pr.phase[5] * 4 / (pr.cand_quads ? pr.cand_quads : 1));
     }
-    if (!landtex_load(0) || !landview_enter(false))
+    if (!landtex_load(0) || !landview_enter(DREAM_DEMO))
         return false;
     return divider_check() && sound_check() && music_check() && pace_check();
 }
@@ -543,7 +543,7 @@ static bool self_check(void)
 static bool series_check(void)
 {
     view_init();
-    if (!landtex_load(CAPTURE_SERIES) || !landview_enter(false))
+    if (!landtex_load(CAPTURE_SERIES) || !landview_enter(DREAM_DEMO))
         return false;
     unsigned done = 0;
     for (unsigned k = 0; k < SERIES_FRAMES; k++) {
@@ -569,14 +569,14 @@ static bool series_check(void)
 static bool run_dream(enum mode *next)
 {
     unsigned land = (unsigned)rand() % LANDTEX_STAGES;
-    if (!open_dream(land, true))
+    if (!open_dream(land, DREAM_FROM_START))
         return false;
     while (plat_frame_end()) {
         uint32_t pressed = plat_pad_pressed();
         if (pressed & PAD_Z) {
             music_stop();
             land = (land + 1 + (unsigned)rand() % (LANDTEX_STAGES - 1)) % LANDTEX_STAGES;
-            if (!open_dream(land, true))
+            if (!open_dream(land, DREAM_FROM_START))
                 return false;
         }
         music_frame();

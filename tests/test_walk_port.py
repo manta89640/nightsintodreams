@@ -21,5 +21,16 @@ SPRING_VALLEY = Scenes(0, {
     "Valley: the night is lost": (1200, 2500, [pad(1, RIGHT | A), chips(90, 60), time_left(100, 1), pad(101, 0)]),
 }, prelude=TO_PALACE)
 
+
+def walk(stage, name, x, z, ticks):
+    """The opening, and the child led to the palace, which is at x, z."""
+    return Scenes(stage, {name + ": into the palace": (0, ticks, [to(130, x, z), to(ticks - 60)])})
+
+
+OTHERS = [
+    walk(2, "Bell", 5291, 1693, 1200), walk(4, "Forest", 7173, 1216, 1020), walk(6, "Garden", 3509, 3552, 1200),
+    walk(8, "Museum", 5204, 2816, 920), walk(10, "Canyon", 4608, 2015, 1100),
+]
+
 if __name__ == "__main__":
-    sys.exit(main("test_walk_port", [SPRING_VALLEY], WALK))
+    sys.exit(main("test_walk_port", [SPRING_VALLEY, *OTHERS], WALK))

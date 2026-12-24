@@ -31,7 +31,10 @@ struct landview_profile {
 };
 void landview_profile(struct landview_profile *p);
 
-bool landview_enter(bool live); /* live flight or recorded input */
+/* A demo's recorded input, or a dream to play: from its beginning, or for the checks from
+ * where NiGHTS takes off. */
+enum dream_from { DREAM_DEMO, DREAM_FROM_START, DREAM_IN_FLIGHT };
+bool landview_enter(enum dream_from from);
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 bool landview_demo_over(void);  /* the recording has played to its end */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */

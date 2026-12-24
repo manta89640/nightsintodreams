@@ -238,6 +238,7 @@ struct stage_play {
         uint8_t chips_seen;  /* D_06034EC4: the chips held, as the clock last saw */
         uint8_t ending;      /* ticks until it is over, once it is lost */
         uint8_t over;
+        uint8_t fallen;      /* the time ran out: the player is the child until back in the palace */
     } night;
 };
 

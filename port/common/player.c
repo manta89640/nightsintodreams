@@ -1855,7 +1855,7 @@ static void flight_ground_collide(struct player_state *ps, struct obj_node *obj,
     }
     if (pen_hi <= 0 && (ps->thrust + ps->inertia) == 0 && obj->b.rot_z == 0) {
         uint8_t st = w->gs->stage;
-        if (st != 2 && st != 8 && st != 12 && st != 14 && (st & 1u) == 0u) {
+        if (st != 12 && st != 14) {
             int16_t m = ps->anim.motion_req;
             if ((body_word6(obj) & 0x70u) == 0x30u) {
                 if (m == 0x00F8) ps->anim.motion_req = 0x00FB;
