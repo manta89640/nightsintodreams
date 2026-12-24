@@ -246,7 +246,7 @@ def feed(stage, game):
     lines, before = [], game["first"]
     for tick in game["ticks"]:
         g = before["globals"]
-        points = [(r0, r9) for site, addr, r0, r9 in tick["points"] 
+        points = [(r0, r9) for site, addr, r0, r9 in tick["points"]
                   if site not in PORTED_POINTS and not of_an_enemy(stage, site) and addr == PLAIN]
         lines.append(" ".join(map(str, [int.from_bytes(g[752:756], "big"), int.from_bytes(g[756:760], "big"),
                                         len(points), *(v for p in points for v in p)])))
