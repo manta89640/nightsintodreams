@@ -54,6 +54,7 @@ HANDLERS = {
     0x060414B4: "spilled chip", 0x060414E0: "spilled chip", 0x06041774: "spilled chip",
     0x06040DE0: "pinwheel", 0x06041A3C: "humming model", 0x06041D52: "swinging point",
     0x06043AF0: "switch", 0x06043C9C: "switch", 0x060BDD48: "switch", 0x060BDDD8: "switch", 0x060BDE1C: "switch",
+    0x060BD5AC: "bursting flower", 0x060BDB00: "lid",
 }
 
 # The same of each dream's enemies: handlers from its PRG*P. The common ones: thrown, stunned.

@@ -179,6 +179,8 @@ struct stage_play {
     uint8_t gate_digits[64]; /* D_06044730: a number gate's count, as a sprite */
     struct colour_offsets colour;   /* GBR+498: what fades and flashes add to the picture */
     uint8_t switches[8];     /* D_06043AB8: what each switch has done, 0 or 4; stage 10's magnets turn by [1] */
+    uint8_t flower_bursts[8]; /* PRG4P 0x060BD55C: how often each switch's flowers have burst */
+    int32_t flower_pose;     /* how open the flower that last moved is (its points, 0x060F54F8) */
     uint32_t switch_tick;    /* D_06043AB4: when a switch last glowed */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
     uint8_t chips_held;      /* play_state[8]: blue chips held */

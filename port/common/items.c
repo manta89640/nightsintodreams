@@ -91,16 +91,14 @@ static void item_fly_handler(struct obj_sys *sys, struct obj_node *obj, void *us
     b->rot_y = (int16_t)(b->rot_y + spin);
 }
 
-/* func_060429E0, then 0x06042A90 or 0x06042CC8 */
-void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj_body *src)
+/* func_060429E0, then 0x06042A90 or 0x06042CC8. slowest is one less than a power of 2. */
+static struct obj_node *spawn_fly(struct stage_play *sp, const struct obj_body *src, int star, uint32_t slowest)
 {
-    (void)sys;
     struct obj_node *n = stage_spawn(sp, OBJ_LIST_EFFECT, item_fly_handler, 0x06042D30u);
     if (!n)
-        return;
+        return NULL;
     const struct obj_body *pl = &sp->pl_obj->b;
     struct obj_body *b = &n->b;
-    int star = is_star(src);
     uint32_t script = star ? STAR_SCRIPT : CHIP_SCRIPT;
     b->gfx = star ? STAR_FRAMES : CHIP_FRAMES;
     b->rot_x = star ? 0x180 : 0x100;
@@ -113,13 +111,30 @@ void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj
     b->work0[FLY_AXES] = pl->work0[6] ? 2 : (uint8_t)(stage_random(sp) & 7u);
     b->work0[ITEM_KIND] = 1;
     w0_set16(n, FLY_GAIN, (int16_t)((int)(stage_random(sp) & 0x1FFu) - 255));
-    b->work64 = (int32_t)(stage_random(sp) & 0x1FFu) + 0x1FF;
+    b->work64 = (int32_t)((stage_random(sp) & slowest) + slowest);
     b->x = src->x;
     b->y = src->y;
     b->z = src->z;
     b->work68 = src->x - pl->x;
     b->work72 = src->y - pl->y;
     b->work76 = src->z - pl->z;
+    return n;
+}
+
+void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj_body *src)
+{
+    (void)sys;
+    spawn_fly(sp, src, is_star(src), 0x1FF);
+}
+
+void item_throw(struct stage_play *sp, const struct obj_body *from, int star)
+{
+    struct obj_node *n = spawn_fly(sp, from, star, 0xFF);
+    if (!n)
+        return;
+    n->b.frame = 0;
+    n->b.anim_index = n->b.anim_timer = 0;
+    n->b.work64 |= 0x1000 << 16;        /* some way to the player already */
 }
 
 void item_draw(struct stage_play *sp, struct obj_node *obj)

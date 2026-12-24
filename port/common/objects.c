@@ -839,7 +839,6 @@ static void swing_init_handler(struct obj_sys *sys, struct obj_node *obj, void *
  * What each has switched is in sp->switches, 0 or SWITCH_ON. Splash Garden's goes back by
  * itself (PRG4P 0x060BDD18). */
 
-#define SWITCH_ON       4
 #define SWITCH_NEAR     0       /* the player hasn't left since turning it */
 #define SWITCH_INDEX    1
 #define SWITCH_GLOW     2       /* 0-15: its shading there and back */
@@ -861,21 +860,25 @@ static uint8_t *switch_state(struct stage_play *sp, const struct obj_node *obj)
     return &sp->switches[obj->b.work0[SWITCH_INDEX] & 7u];
 }
 
-/* func_06043EF4: to VRAM, t eighths of the way to SHADING_ON. */
-static void switch_shade(struct stage_play *sp, uint32_t from, unsigned t)
+void stage_blend_shading(struct stage_play *sp, unsigned shading, uint32_t to_addr, uint32_t from, int n, unsigned t)
 {
-    const uint8_t *a = gmem_at(&sp->mem, SHADING_ON, SHADING_WORDS * 2);
-    const uint8_t *b = gmem_at(&sp->mem, from, SHADING_WORDS * 2);
+    const uint8_t *a = gmem_at(&sp->mem, to_addr, (uint32_t)n * 2);
+    const uint8_t *b = gmem_at(&sp->mem, from, (uint32_t)n * 2);
     if (!a || !b || !sp->tex.vram)
         return;
-    uint8_t *to = sp->tex.vram + 0x1F4A * 8;
-    for (int i = 0; i < SHADING_WORDS; i++, a += 2, b += 2, to += 2) {
+    uint8_t *to = sp->tex.vram + shading * 8;
+    for (int i = 0; i < n; i++, a += 2, b += 2, to += 2) {
         unsigned x = be16(a), y = be16(b), out = 0;
         for (unsigned mask = 0x1F; mask <= 0x7C00; mask <<= 5)
             out |= ((x & mask) * t + (y & mask) * (8 - t)) >> 3 & mask;
         to[0] = (uint8_t)(out >> 8);
         to[1] = (uint8_t)out;
     }
+}
+
+static void switch_shade(struct stage_play *sp, uint32_t from, unsigned t)
+{
+    stage_blend_shading(sp, 0x1F4A, SHADING_ON, from, SHADING_WORDS, t);
 }
 
 /* .L06043B94: every fourth tick, and only one switch in a tick. Returns the next step, or

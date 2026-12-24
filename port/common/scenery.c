@@ -259,17 +259,6 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
     }
     if (id < PRG_OVERLAY_BASE || stage > 10) return;
     unsigned init = id - PRG_OVERLAY_BASE;
-    if (stage == 6 && init == 0xD574) {
-        int32_t sn, cs;
-        math_sincos(b->work64, &sn, &cs);
-        place(sp, b, 256);
-        mtx_rot_y(&sp->ms, yaw);
-        mtx_rot_z(&sp->ms, roll);
-        mtx_scale(&sp->ms, 3*UNIT+3*sn, 3*UNIT-3*sn, 3*UNIT+3*sn);
-        part(sp, 0x0609C9E0, 256, b->gouraud, NULL);
-        mtx_pop(&sp->ms);
-        return;
-    }
     if (stage == 6 && init == 0xDC94) {
         unsigned variant = (uint16_t)b->rot_x >> 12;
         if (variant >= 12) return;

@@ -1097,11 +1097,18 @@ static void check_scenery_events(struct stage_play *sp, int stage)
     }
     if (stage == 6) {
         o = spawn_prop(sp, 0x060BD574);
-        o->b.work64 = 0;
-        uint32_t rest = scenery_pose(sp, o);
+        o->handler(sys, o, sp);
+        int16_t phase = w0_s16(o, 6);
         sp->gs.draw_pass = 0;
         for (int i = 0; i < 16; ++i) o->handler(sys, o, sp);
-        if (o->b.work64 != 0x4000 || scenery_pose(sp, o) == rest) abort();
+        if (w0_s16(o, 6) != (int16_t)(phase + 0x4000)) abort();
+        sp->gs.draw_pass = 1;
+        if (!draw_object(sp, o)) abort();
+    }
+    if (stage == 4) {
+        o = spawn_prop(sp, 0x060BDAAC);
+        o->handler(sys, o, sp);
+        if (!draw_object(sp, o)) abort();
     }
     if (stage == 8) {
         o = spawn_prop(sp, 0x060BDFA0);
@@ -1665,7 +1672,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "night", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "pack", "front_shrink",
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "switched", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "night", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "pack", "front_shrink",
     "boss", "boss_valley")]
 
 

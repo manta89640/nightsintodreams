@@ -22,8 +22,9 @@ Branch `claude/port-walk`. How far it is, what was found out, and what to do nex
 
 - `python3 tests/test_walk_port.py [part of a scene's name] [-v]` plays the Saturn game with a scripted pad
   and compares each tick's player, camera, time, random number, objects, drawing and sounds. All
-  scenes are exact: "into the palace" in all six dreams (920 to 1,200 ticks) and Spring Valley's "the night is
-  lost" (2,500 more: time up, fall, thrown down, caught). Recording them all takes about 7 minutes, run side
+  scenes are exact: "into the palace" and the fall in all six dreams (1,620 to 1,900 ticks), and in Spring Valley
+  "the night is lost" (2,500 more: time up, fall, thrown down, caught), "back to the palace" (NiGHTS again, the
+  clock shrinking) and the Capture on foot and while falling. Recording them all takes about 7 minutes, run side
   by side by name; then they are in `build/test_cache`. Sounds that get louder nearby are compared too.
 - The existing tests pass (game, objects, shared, museum, sfx, sky, terrain, model). The child's footsteps are
   compared in all six demos by `test_sfx_port.py`.
@@ -39,11 +40,9 @@ Writing a scene: steps in `tests/played.py` (`pad`, `to`, `time_left`, `chips`, 
 - On the DSi (melonDS) the opening, walk and palace were looked at in all six dreams: nothing missing, at most
   5 of 961 pictures late. In live flight about 45 of 8,500 pictures are late, the same as before, and it moves by
   ten either way with when the buttons are pressed: compare several runs. Not tried on a real DSi.
-- Only Spring Valley's fall and lost night were compared with the Saturn, not the other dreams'.
 - `child_scalded` (`0x06025C4E`, ground that hurts) was written from the code and never compared.
-- The child walking back to the palace after a fall, the clock shrinking then, doing the mare on foot, and
-  the clock being knocked away by contact have no scene. Nor has the Capture on foot, which keeps from a falling child (`0x0603F450`), nor
-  its special cases in the last mares of Mystic Forest (`0x0603F3DC`) and Stick Canyon (`0x0603F27E`).
+- The clock being knocked away by contact has no scene, nor have the Capture's special cases in the last mares of
+  Mystic Forest (`0x0603F3DC`) and Stick Canyon (`0x0603F27E`).
 - Flying enemies' effect on the child wasn't looked at.
 - The music changing when little time is left (`func_0602F644`, `func_0602F684`): not ported.
 - `func_060255C8`'s special cases (morph 5, trick 3, the flag at GBR+39), and its uses by Frozen Bell's
@@ -73,41 +72,13 @@ Writing a scene: steps in `tests/played.py` (`pad`, `to`, `time_left`, `chips`, 
   the division overflows and the top is 0x80000000: the port does the same.
 - PCOMH's data (0x0608xxxx, 0x0609xxxx) is reached with `gmem_at`, not `stage_mem`.
 
-## The switches in Mystic Forest and Splash Garden (read, not written)
+## What the switches work
 
-Put them in a new file, run always (not only live), in place of `garden_pulse_handler` in `stage.c` and
-the lid in `scenery.c`. `+n` is a byte of the object's body, `w` a 16-bit field.
-
-**PRG4P `0x060BD574`, a flower** that bursts when its switch is pressed.
-- Set up: +0 = w(+2) >> 5 (which switch), state 0, w phase(+6) = random, pose(+44) = 0; then `0x060BD5AC`.
-- Draw ticks: translate, rot y, rot z, scale (+32, +36, +32), model `0x0609C9E0` as `poly_draw_model_color`, its points
-  the shared buffer `0x060F54F8`. Other ticks: +32 = 0x30000 + 2 sin(phase) x 0x18000, +36 = 0x30000 less the same.
-- State 0: switch off: phase += 0x400. On: step(+8) = +-0x0CCC towards 0x4000, count(+4) = 5, state 4.
-- State 4: phase steps to 0x4000; after 5: count 5, state 8.
-- State 8: draw ticks count down to the burst; others add the rate for the pose (table `0x060BD850`, pairs of points
-  and rate) up to 0x20000, phase += 0x1000, and morph the points (`func_06041D08`, `stage_morph_points`).
-- State 12: phase += 0xA00, pose on; at 0x20000 back to state 0 and pose 0.
-- The burst: sound 3, 3, 8; `0x060BD55C[switch]` counts them: 6 chips, then 5 stars, 4 stars, then 1 star each time
-  (`func_060429E0`); state 12.
-
-**PRG3P `0x060BDAAC`, a hanging lid** moved by switch 0 (`0x06043AB8`).
-- Fields: w count +0, w tilts +4 and +6, w spin +8, glow +10, saved course +11, w phases +12 and +14, height +16,
-  boxes +20, saved player course +32 and y +36, speed +40, state +60. Each tick is `0x060BDB00`.
-- Set up: switch on: boxes `0x060BDDBC`, state 8, height 0xFEE80000. Off: boxes `0x060BDE0C`, state 0, height 0xFFC40000.
-- It collides as a solid (radius 0x10000). NiGHTS touching it is turned back and put at the saved course and y.
-- Draw ticks: `0x060A1F38` coloured; then at the height, turned by +4 (x), +8 (y), +6 (z), `0x060A1A68`. Other ticks: the
-  state, spin += 0x400 unless 0 or 0x8000, and every fourth tick glow += 2: 200 words blended from `0x060A1F6C` and
-  `0x060A20FC` (`func_06043EF4`, like `switch_shade` in `objects.c`).
-- State 0: switch on (4): A. State 4: off: B; else speed -= 0x8000, up to 0xFEE80000, then state 8.
-  State 8: off: B; else it sways: phases += 0x100 and 0x600, tilts sin and cos of +14 x 0xF00.
-  State 12: on: A; else speed += 0x8000, down to 0xFFC40000, then state 0.
-- A: spin += 0x401, speed 0, boxes `0x060BDDBC`, state 4. B: spin &= ~1, speed 0, boxes `0x060BDE0C`, state 12.
+Splash Garden's bursting flower (PRG4P `0x060BD574`) and Mystic Forest's lid (PRG3P `0x060BDAAC`) are in
+`port/common/switched.c`, and exact in `test_shared_port.py` ("flowers", "lid") and the demos.
 
 ## Next, in order
 
-1. Scenes for the child getting back to the palace, the clock shrinking and the Capture on foot.
-2. The falls of the other five dreams in `test_walk_port.py`.
-3. The two switches, with scenes.
-4. A results screen that reads `dream_result`.
-5. Frozen Bell's sleigh (PRG2P `0x060B0E04`) and its sound, which `tests/played.py` leaves out.
-6. Flying enemies and the child; the music when time is short.
+1. A results screen that reads `dream_result`.
+2. Frozen Bell's sleigh (PRG2P `0x060B0E04`) and its sound, which `tests/played.py` leaves out.
+3. Flying enemies and the child; the music when time is short.

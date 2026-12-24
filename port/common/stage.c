@@ -2455,24 +2455,13 @@ static void stage_obj_stub_handler(struct obj_sys *sys, struct obj_node *obj, vo
     spawn_check_despawn(&sp->spawn, sys, obj);
 }
 
-static void garden_pulse_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    if (!spawn_check_despawn(&sp->spawn, sys, obj) && !sp->gs.draw_pass)
-        obj->b.work64 = (uint16_t)(obj->b.work64 + 0x400);
-}
-
 /* Binds C handlers to objects allocated by spawn_sys from PRG*P.BIN. */
 static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *user)
 {
     (void)record_idx;
     struct stage_play *sp = user;
     if (boss_bind(sp, obj)) return;
-    if (sp->live.status && sp->gs.stage == 6 && obj->handler_id == 0x060BD574) {
-        obj->b.work64 = (uint16_t)stage_random(sp);
-        obj->handler = garden_pulse_handler;
-        return;
-    }
+    if (switched_bind(sp, obj)) return;
     if (sp->live.status && sp->gs.stage == 4 &&
         (obj->handler_id == 0x060BD234 || obj->handler_id == 0x060BD698)) {
         obj->handler = obj->handler_id == 0x060BD234 ? forest_breakable_handler : forest_grip_handler;

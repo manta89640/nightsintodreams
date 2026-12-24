@@ -209,6 +209,8 @@ void item_draw(struct stage_play *sp, struct obj_node *obj);
 /* func_060429E0: a chip or star like src, flying to the player. */
 void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj_body *src);
 /* func_0604131C: a chip springs out of something, any way round. */
+/* The same for what a flower gives, starting closer. */
+void item_throw(struct stage_play *sp, const struct obj_body *from, int star);
 void item_spill(struct stage_play *sp, const struct obj_body *from);
 
 /* func_06041384: up to 50 of the child's chips fly out. */
@@ -270,5 +272,11 @@ void spawn_burst(struct stage_play *sp, const struct obj_node *from, int ticks);
  * pieces' offsets from it grow a tick, 16.16. */
 void spawn_fragment(struct stage_play *sp, const struct obj_body *src, const struct vec3 *offset,
                     uint32_t model, int32_t growth, int first);
+
+/* ---- Switches (objects.c) and what they work (switched.c) ---- */
+#define SWITCH_ON 4
+int switched_bind(const struct stage_play *sp, struct obj_node *obj);
+/* func_06043EF4: n words of shading at `shading`, t eighths of the way from `from` to `to`. */
+void stage_blend_shading(struct stage_play *sp, unsigned shading, uint32_t to, uint32_t from, int n, unsigned t);
 
 #endif
