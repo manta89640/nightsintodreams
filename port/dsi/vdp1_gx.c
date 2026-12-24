@@ -37,9 +37,9 @@ static struct tex_gains gains[LIGHT_COUNT];
 /* A palette the game changed (tex_set_palette), at all eight fog levels: bank E can be
  * written only while the 3D engine isn't drawing, so the vblank interrupt copies it. */
 #define CHANGED_COLOURS (8 * 16)
-static uint16_t changed[CHANGED_COLOURS];
-static uint32_t changed_at;             /* halfwords into bank E */
-static volatile bool changed_pending;
+static uint16_t changed[TEX_CHANGES][CHANGED_COLOURS];
+static uint32_t changed_at[TEX_CHANGES]; /* halfwords into bank E */
+static volatile unsigned changed_pending; /* how many */
 static uint32_t changes_seen;
 
 #define TEX_SLOTS 1024
@@ -146,7 +146,7 @@ void vdp1_gx_upload_begin(const struct tex_state *t, int live)
     tex_used = 0;
     dropped = 0;
 
-    changed_pending = false;
+    changed_pending = 0;
     vramSetBankE(VRAM_E_LCD);
     unsigned n = 0;
     for (uint32_t a = LUT_DYN_START; a < LUT_DYN_END; a += 2)
@@ -502,32 +502,42 @@ void vdp1_gx_vblank(void)
     if (!changed_pending)
         return;
     vramSetBankE(VRAM_E_LCD);
-    for (unsigned i = 0; i < CHANGED_COLOURS; i++)
-        VRAM_E[changed_at + i] = changed[i];
+    for (unsigned k = 0; k < changed_pending; k++)
+        for (unsigned i = 0; i < CHANGED_COLOURS; i++)
+            VRAM_E[changed_at[k] + i] = changed[k][i];
     vramSetBankE(VRAM_E_TEX_PALETTE);
-    changed_pending = false;
+    changed_pending = 0;
 }
 
-static void take_palette_change(void)
+static void take_palette_changes(void)
 {
     if (!textures || changes_seen == textures->palette_changes)
         return;
-    changes_seen = textures->palette_changes;
-    int32_t off = lut_offset(textures->changed_palette);
-    if (off < 0 || off + CHANGED_COLOURS * 2 > LUT_CHIP_START)
-        return;
-    changed_pending = false;            /* while it is filled in */
-    for (unsigned i = 0; i < CHANGED_COLOURS; i++)
-        changed[i] = be16(vram + 8u * textures->changed_palette + 2 * i) & 0x7FFF;
-    changed_at = (uint32_t)off / 2;
-    for (unsigned fog = 0; fog < 8; fog++)
-        highlights[off / 32 + fog] = 0;     /* the brighter copy has the old colours */
-    changed_pending = true;
+    /* What the last picture changed may still be waiting; it has room of its own only
+     * if this one leaves it, so the newest TEX_CHANGES are taken together. */
+    uint32_t now = textures->palette_changes, first = now - changes_seen > TEX_CHANGES ? now - TEX_CHANGES : changes_seen;
+    if (changed_pending)
+        first = now > TEX_CHANGES ? now - TEX_CHANGES : 0;
+    changed_pending = 0;                /* while they are filled in */
+    unsigned n = 0;
+    for (uint32_t c = first; c != now; c++) {
+        uint32_t colr = textures->changed_palette[c % TEX_CHANGES];
+        int32_t off = lut_offset(colr);
+        if (off < 0 || off + CHANGED_COLOURS * 2 > LUT_CHIP_START)
+            continue;
+        for (unsigned i = 0; i < CHANGED_COLOURS; i++)
+            changed[n][i] = be16(vram + 8u * colr + 2 * i) & 0x7FFF;
+        changed_at[n++] = (uint32_t)off / 2;
+        for (unsigned fog = 0; fog < 8; fog++)
+            highlights[off / 32 + fog] = 0;     /* the brighter copy has the old colours */
+    }
+    changes_seen = now;
+    changed_pending = n;
 }
 
 void vdp1_gx_finish(void)
 {
-    take_palette_change();
+    take_palette_changes();
     *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
     *wp++ = 0;
     list_words = (unsigned)(wp - list);

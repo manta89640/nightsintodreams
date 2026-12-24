@@ -16,6 +16,7 @@
 #define CHIP_TEX_ID     109   /* D_060EEB60, first chip sprite (1-based) */
 #define CHIP_PALETTES   12
 #define TEX_VRAM_SIZE   0x80000
+#define TEX_CHANGES     4     /* palettes that can change in one picture */
 
 struct tex_gains { uint8_t channel[3][32]; };
 void tex_highlight(const uint8_t *palette, uint16_t lit[16], struct tex_gains *gains);
@@ -30,8 +31,8 @@ struct tex_state {
     unsigned boot_models, boot_frames; /* before appending the stage lists */
     uint8_t chip_pal[CHIP_PALETTES][256]; /* 16 colours at eight fog levels, big-endian */
     uint8_t chip_phase;            /* 0..23, two steps per palette */
-    uint16_t changed_palette;      /* CMDCOLR of what tex_set_palette last wrote, */
-    uint32_t palette_changes;      /* and how many times it has */
+    uint16_t changed_palette[TEX_CHANGES]; /* CMDCOLR of what tex_set_palette wrote last, */
+    uint32_t palette_changes;      /* and how many times it has: the next goes at this % TEX_CHANGES */
     uint32_t palace_shading;       /* last source copied to the palace's Gouraud tables */
     uint32_t pix_ofs;              /* GBR_TEX_VRAM_OFS: next pixels */
     uint32_t clut_ofs;             /* GBR_TEX_VRAM_PTR - VDP1_VRAM: next colour table */
@@ -53,7 +54,12 @@ void tex_animate_chips(struct tex_state *t, uint32_t tick);
 void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours[16]);
 
 void tex_load_shading(struct tex_state *t, uint8_t stage);
-void tex_animate_shading(struct tex_state *t, unsigned tick, unsigned mare);
+void tex_animate_shading(struct tex_state *t, unsigned tick);
+/* The palace's lights: row 0 while it is locked away from no one, then by the mares done. */
+void tex_palace_shading(struct tex_state *t, unsigned tick, unsigned row);
+
+/* vdp_rgb555_lerp: t/256 of the way from a to b. */
+uint16_t tex_lerp(uint16_t a, uint16_t b, int32_t t);
 
 /* Append the stage overlay's model and sprite textures with RD*P and
  * PCOM mapped in low RAM, before the landscape replaces them. */

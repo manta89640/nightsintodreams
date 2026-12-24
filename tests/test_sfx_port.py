@@ -46,6 +46,9 @@ SITES = {
     0x060254A0,                                        # NiGHTS hurt
     0x0601A30E, 0x0601A32E,                            # a link's note and side (score.c)
     0x06040354, 0x0604082E, 0x0604086C, 0x060408AC,    # rings and star rings (rings.c)
+    0x0603DB2C, 0x0603EA4E, 0x0603E164,                # the palace: locked, a Nightmaren leaving, the end
+    0x060406BE, 0x0604414A,                            # course booster, hoop (boosters.c)
+    0x06042EF4, 0x0604493A, 0x06044BF2,                # hidden bonus, number gate and its burst (objects.c)
     0x06042AD0, 0x06042D0E,                            # chips and stars a paraloop pulled in
 }
 

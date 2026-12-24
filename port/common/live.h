@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include "model.h"
+#include "obj.h"
 
 struct stage_play;
 struct obj_node;
@@ -63,9 +64,9 @@ void object_textures(const struct stage_play *sp, void (*upload)(const struct te
 void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *));
 int stage_paraloop_hit(const struct stage_play *sp, const struct obj_node *obj, int32_t radius);
 int stage_enemy_hit(struct stage_play *sp);
-void live_model(struct stage_play *sp, const struct obj_body *b, uint32_t addr, int scale);
-void live_palace(struct stage_play *sp, const struct obj_body *b);
 void capture_draw(struct stage_play *sp, const struct obj_node *obj);
+/* palace.c: with the beam at the dream's end, if beam (its scale, 16.16). */
+void palace_draw(struct stage_play *sp, const struct obj_node *obj, int32_t beam);
 void live_scenery(struct stage_play *sp, const struct obj_node *o);
 void enemy_spiral_start(struct obj_body *enemy, const struct obj_body *loop);
 int enemy_spiral_step(struct obj_body *enemy);

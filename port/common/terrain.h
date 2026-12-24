@@ -12,7 +12,7 @@
 #define TERRAIN_PROF_PHASES 7   /* setup, scan, hooks, patch cull, project, quads, sort */
 
 #ifndef TERRAIN_MAX_QUADS
-#define TERRAIN_MAX_QUADS     768
+#define TERRAIN_MAX_QUADS     1536  /* sort the extended live view before trimming it */
 #endif
 #define TERRAIN_ZSORT_BUCKETS 512
 

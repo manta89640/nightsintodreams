@@ -2,6 +2,7 @@
 """The ported stage objects against the game's, tick by tick, over the six
 demos: the points, links, chips and dash stock, and the bodies and draws of the
 objects in HANDLERS. tests/object_trace.py records the game."""
+import argparse
 import os
 import struct
 import subprocess
@@ -17,7 +18,7 @@ TICKS = 3600
 STAGES = (0, 2, 4, 6, 8, 10)
 
 PLAIN = 0x0601A27C      # func_0601A27C: points outside a link
-PORTED_POINTS = set()
+PORTED_POINTS = {0x06044C06}
 
 # Handlers whose objects must match: every run's place, turn, scale and state.
 HANDLERS = {
@@ -29,6 +30,18 @@ HANDLERS = {
     0x0603F5CC: "Capture taking", 0x0603F714: "Capture broken", 0x0603F9E4: "petal",
     0x0603FEA4: "chip taken", 0x0603FF66: "chip going",
     0x06040E84: "flurry", 0x06040F70: "flake",
+    0x06042EAC: "bonus hidden", 0x06042F30: "bonus springing", 0x06042F5C: "bonus springing",
+    0x06042F80: "bonus springing", 0x06042FA8: "bonus springing", 0x06042FD0: "bonus",
+    0x060330F4: "flash", 0x06033114: "flash",
+    0x06043378: "ball", 0x06043938: "ball's chips", 0x060436C0: "piece",
+    0x06044770: "number gate", 0x06044AF0: "gate panel", 0x06044B8C: "gate panel",
+    0x0603CF6C: "placed model", 0x0603D014: "placed solid", 0x06043CDE: "prop", 0x06043E0C: "scaled prop",
+    0x060443B8: "floating prop", 0x060444EC: "post", 0x060445E4: "box",
+    0x06042868: "chip", 0x06042B70: "star", 0x06042D30: "flying chip", 0x06042AEC: "hidden chip",
+    0x0604053C: "booster", 0x060440EC: "sprite hoop", 0x0604423E: "sprite hoop gone", 0x06044354: "sprite hoop gone",
+    0x0603D9B6: "palace", 0x0603D83E: "whitening",
+    0x0603D108: "sprite", 0x0603D170: "sprite",
+    0x06041AA0: "burst", 0x06041B68: "burst spark",
 }
 
 HARNESS = r"""
@@ -204,7 +217,7 @@ def run_port(exe, stage, game, ticks=TICKS):
     with open(lines, "w") as f:
         f.write(feed(game))
     out = subprocess.check_output([exe, *stage_files(stage), str(stage), str(game["loading_frames"]), str(ticks), lines],
-                                  text=True)
+                                  text=True, timeout=60)
     run, tick = [], Tick()
     for line in out.splitlines():
         p = line.split()
@@ -235,10 +248,25 @@ NAMES = ("points", "links", "link time", "popup delay", "popup", "dash", "chips"
 def game_node(body, name):
     if name.startswith("chip "):    # half of the pointer to the Capture is in their colour
         body = body[:18] + bytes(2) + body[20:]
-    return game_fields(body)
+    fields = game_fields(body)
+    if name == "burst":             # its place is what was left in some registers
+        return (0, 0, 0) + fields[3:]
+    if name.startswith("sprite hoop"):      # vx is a pointer to its next light
+        return fields[:3] + (0,) + fields[4:]
+    if name in ("piece", "box"):    # half of the pointer to its model or shape is in its colour
+        return fields[:-2] + (0,) + fields[-1:]
+    return fields
+
+
+# Bytes of work0 that hold pointers in the game, or what the port keeps elsewhere.
+UNLIKE = {"ball": (0, 14), "bonus hidden": (0, 8), "bonus springing": (0, 8), "bonus": (0, 8),
+          "gate panel": (0, 4), "burst": (0, 4), "piece": (12, 14), "post": (12, 14)}
 
 
 def game_work0(body, name):
+    if name in UNLIKE:
+        a, b = UNLIKE[name]
+        return tuple(body[:a] + bytes(b - a) + body[b:14])
     # half of a handler's address is in the timer until the next time it is set
     return tuple(body[:8] + bytes(2) + body[10:14] if name in ("Capture unfolding", "Capture") else body[:14])
 
@@ -289,10 +317,13 @@ def compare(exe, stage):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("stage", type=int, nargs="*", help="default: all six")
+    stages = ap.parse_args().stage or STAGES
     with tempfile.TemporaryDirectory() as tmp:
         exe = build(tmp)
         with ThreadPoolExecutor(6) as pool:
-            results = list(pool.map(lambda s: compare(exe, s), STAGES))
+            results = list(pool.map(lambda s: compare(exe, s), stages))
     failed = 0
     for stage, bad, checked in results:
         failed += bool(bad)

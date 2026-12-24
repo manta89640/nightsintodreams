@@ -1177,7 +1177,7 @@ static void flight_dash_stop(struct player_state *ps, const struct obj_node *obj
 
 /* func_06024348: a dash cut short by grabbing something (and
  * func_06024354; its face and sound resets are drawing and sound). */
-static void flight_dash_end(struct player_state *ps)
+void player_dash_end(struct player_state *ps)
 {
     ps->anim.morph_id = -128;
     ps->anim.morph_timer = 0;
@@ -2030,7 +2030,7 @@ static void flight_touch(struct player_state *ps, struct obj_node *obj,
         struct obj_node *o = tp->obj;
         if (ps->dash != 0) {
             if (tp->flags & TOUCH_DASH_GRAB) {
-                flight_dash_end(ps);
+                player_dash_end(ps);
                 touch_grab(ps, obj, w, tp, 0x3000u);
                 return;
             }
@@ -2131,14 +2131,15 @@ static void hold_release(struct player_state *ps, struct obj_node *obj,
         ps->pitch_ang = (int16_t)a;
         ps->inertia_ang = (int16_t)(a + 0x8000u);
     } else {
-        /* Slung off in a dash. (func_06041A70 also puts out sparkles on
-         * obj_list_effect, func_06041AA0: not ported.) */
+        /* Slung off in a dash. */
         ps->anim.morph_id = 1;
         ps->anim.motion_req = 51;
         ps->anim.alt_next = 51;
         player_boost(ps, 0x00060000);
         ps->dash_timer = 30;
         ps->dash = -15;
+        if (w->sparkle)
+            *w->sparkle = 24;
         uint16_t a = (uint16_t)ps->touch_angle;
         if (ps->hold_flags & TOUCH_RIDE) {
             a = (uint16_t)(a + 0x8000u);

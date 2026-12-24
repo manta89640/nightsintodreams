@@ -48,17 +48,16 @@ void stage_draw_model(struct stage_play *sp, uint32_t addr, int radius_scale, ui
     part(sp, addr, radius_scale ? radius_scale : 1, shading, NULL);
 }
 
+void stage_draw_model_posed(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading,
+                            const uint8_t *points)
+{
+    if (points)
+        part(sp, addr, radius_scale ? radius_scale : 1, shading, points);
+}
+
 void stage_draw_model_points(struct stage_play *sp, uint32_t addr, uint16_t shading, const uint8_t *points)
 {
     part(sp, addr, 0, shading, points);
-}
-
-static void store_word(uint8_t *p, uint32_t v)
-{
-    p[0] = v >> 24;
-    p[1] = v >> 16;
-    p[2] = v >> 8;
-    p[3] = v;
 }
 
 static void place(struct stage_play *sp, const struct obj_body *b, int scale)
@@ -66,30 +65,6 @@ static void place(struct stage_play *sp, const struct obj_body *b, int scale)
     mtx_push(&sp->ms);
     mtx_translate(&sp->ms, b->x, b->y, b->z);
     if (scale != 256) mtx_scale(&sp->ms, scale*256, scale*256, scale*256);
-}
-
-void live_model(struct stage_play *sp, const struct obj_body *b, uint32_t addr, int scale)
-{
-    if (scale <= 0) return;
-    place(sp, b, scale);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    mtx_rot_z(&sp->ms, b->rot_z);
-    mtx_rot_x(&sp->ms, b->rot_x);
-    part(sp, addr, scale, b->gouraud, NULL);
-    mtx_pop(&sp->ms);
-}
-
-/* 0603E094. Only the base has a radius. The gate, pillars and roof
- * share its transform and each starts with a real vertex. */
-void live_palace(struct stage_play *sp, const struct obj_body *b)
-{
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y + be16(b->work0+12));
-    part(sp, 0x06083DA0, 256, b->gouraud, NULL);
-    if (b->anim_timer) part(sp, 0x06083EA4, 0, b->gouraud, NULL);
-    part(sp, 0x06084AAC, 0, b->gouraud, NULL);
-    part(sp, 0x06084DCC, 0, b->gouraud, NULL);
-    mtx_pop(&sp->ms);
 }
 
 /* 0603F1EC and 06041C82. Each capture header has a null points pointer.
@@ -104,9 +79,21 @@ static const uint8_t *pose(struct stage_play *sp, uint32_t a, uint32_t b,
     for (unsigned k = 0; k < count*12; k += 4) {
         uint32_t x = be32(from+k), y = be32(to+k);
         uint32_t v = x + math_fxmul((int32_t)(y-x), fraction);
-        store_word(buf+k, v);
+        store_be32(buf+k, v);
     }
     return buf;
+}
+
+const uint8_t *stage_morph_points(struct stage_play *sp, uint32_t row, int32_t at, unsigned part,
+                                  unsigned count, uint8_t *buf)
+{
+    unsigned i = (uint32_t)at >> 16;
+    const uint8_t *n = gmem_at(&sp->mem, row, 4);
+    const uint8_t *a = gmem_at(&sp->mem, row + 4 + 8 * i, 4);
+    const uint8_t *b = n ? gmem_at(&sp->mem, row + 4 + 8 * (i + 1 < be32(n) ? i + 1 : be32(n) - 1), 4) : NULL;
+    a = a ? gmem_at(&sp->mem, be32(a) + 4 * part, 4) : NULL;
+    b = b ? gmem_at(&sp->mem, be32(b) + 4 * part, 4) : NULL;
+    return a && b ? pose(sp, be32(a), be32(b), count, at & 0xFFFF, buf) : NULL;
 }
 
 /* The PRG loaders for these placements assign a model and forward to
@@ -136,8 +123,8 @@ static const struct live_prop garden[] = {
     {0xE2E8,0xE33C,0x060A1E9C,0}, {0xE304,0xE33C,0x060A1E88,0}, END_PROPS
 };
 static const struct live_prop museum[] = {
-    {0xE86C,0,0x06099C90,PROP_SCALED}, {0xE888,0,0x0609A1A8,PROP_SCALED},
-    {0xE8A4,0,0x0609A3CC,PROP_SCALED}, {0xE8C0,0,0x0609A5F0,PROP_SCALED}, {0xE8F6,0,0x0609815C,PROP_SCALED},
+    {0xE86C,0xE8DC,0x06099C90,PROP_SCALED}, {0xE888,0xE8DC,0x0609A1A8,PROP_SCALED},
+    {0xE8A4,0xE8DC,0x0609A3CC,PROP_SCALED}, {0xE8C0,0xE8DC,0x0609A5F0,PROP_SCALED}, {0xE8F6,0xE914,0x0609815C,PROP_SCALED},
     {0xE7C8,0,0x0609BF30,0}, {0xE7E4,0,0x0609BF44,0}, {0xE800,0,0x0609BF58,0},
     {0xE81C,0,0x060AC3A8,0}, {0xE838,0,0x060ACE2C,0},
     {0xD618,0,0x0609F04C,0}, END_PROPS
@@ -184,30 +171,6 @@ static void placed_model(struct stage_play *sp, const struct obj_body *b, uint32
     mtx_pop(&sp->ms);
 }
 
-/* 0604417A. Every other point of the hoop carries a spinning sprite. */
-static void sprite_hoop(struct stage_play *sp, const struct obj_body *b)
-{
-    const uint8_t *points = gmem_at(&sp->mem, 0x06080350, 32*12);
-    const uint8_t *frames = stage_sprite_frame(sp, 0x06014CFA, 0, NULL);
-    if (!points || !frames) return;
-    struct sprite_ctx ctx = { .mctx = sp->draw->ctx, .tex_table = sp->tex.sprite,
-                              .tex_count = sp->tex.n_sprite };
-    struct sprite_obj spr = { .frames = frames, .angle = sp->gs.tick_count * 0x200 };
-    int scale = be16(b->work0+4) * 256;
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    mtx_rot_z(&sp->ms, b->rot_z);
-    mtx_rot_x(&sp->ms, b->rot_x);
-    mtx_scale(&sp->ms, scale, scale, scale);
-    for (int i = 0; i < 16; ++i, points += 24) {
-        mtx_push(&sp->ms);
-        mtx_translate(&sp->ms, be32(points), be32(points+4), be32(points+8));
-        sprite_draw_billboard_unscaled(&ctx, &sp->ms, sp->draw->zl, &spr);
-        mtx_pop(&sp->ms);
-    }
-    mtx_pop(&sp->ms);
-}
-
 /* PRG3P 0F88. The grip displaces the X coordinate at its height.
  * Taper to zero at the top and bottom of the 640-unit pole. */
 static void pole(struct stage_play *sp, const struct obj_body *b)
@@ -235,7 +198,7 @@ static void pole(struct stage_play *sp, const struct obj_body *b)
             int32_t weight = UNIT + (dy >= 0 ? -math_fxmul(dy, up) : math_fxmul(dy, down));
             /* The SH-2 negates before multiplying, then subtracts. */
             uint32_t x = be32(points+j) - math_fxmul(-offset, weight);
-            store_word(buf+j, x);
+            store_be32(buf+j, x);
         }
         points = buf;
     }
@@ -246,24 +209,11 @@ static void pole(struct stage_play *sp, const struct obj_body *b)
     mtx_pop(&sp->ms);
 }
 
-/* 06041D08. Each key references one point array per animated part.
- * Radius-bearing models interpolate their leading record too. */
-static const uint8_t *track_pose(struct stage_play *sp, uint32_t track, uint32_t phase,
-                                 unsigned index, unsigned count, uint8_t *buf)
-{
-    const uint8_t *k = gmem_at(&sp->mem, track + 4 + 8*(phase >> 16), 12);
-    if (!k) return NULL;
-    const uint8_t *a = gmem_at(&sp->mem, be32(k) + 4*index, 4);
-    const uint8_t *z = gmem_at(&sp->mem, be32(k+8) + 4*index, 4);
-    if (!a || !z) return NULL;
-    return pose(sp, be32(a), be32(z), count, phase & 65535, buf);
-}
-
 /* DDBA. This mesh has a second, reflected half along X. */
 static void museum_gate(struct stage_play *sp, const struct obj_body *b, int moving)
 {
     uint8_t buf[104*12];
-    const uint8_t *points = moving ? track_pose(sp, GATE_TRACK, b->gfx, 0, 104, buf) : NULL;
+    const uint8_t *points = moving ? stage_morph_points(sp, GATE_TRACK, b->gfx, 0, 104, buf) : NULL;
     uint32_t addr = moving ? 0x060AE9EC : 0x060AE9D8;
     place(sp, b, 256);
     mtx_rot_y(&sp->ms, b->rot_y);
@@ -282,7 +232,7 @@ static void spring(struct stage_play *sp, const struct obj_body *b, int moving)
     uint8_t buf[143*12];
     if (moving && b->gfx < 4*UNIT) {
         uint32_t track = b->work0[8] ? 0x060BD550 : 0x060BD57C;
-        points = track_pose(sp, track, b->gfx, 0, 143, buf);
+        points = stage_morph_points(sp, track, b->gfx, 0, 143, buf);
         if (!points) return;
     }
     place(sp, b, 256);
@@ -297,7 +247,7 @@ static void spring(struct stage_play *sp, const struct obj_body *b, int moving)
 static void cannon(struct stage_play *sp, const struct obj_body *b, int moving)
 {
     uint8_t buf[57*12];
-    const uint8_t *points = moving ? track_pose(sp, CANNON_TRACK, b->gfx, 0, 57, buf) : NULL;
+    const uint8_t *points = moving ? stage_morph_points(sp, CANNON_TRACK, b->gfx, 0, 57, buf) : NULL;
     place(sp, b, 256);
     mtx_rot_y(&sp->ms, b->rot_y + be16(b->work0+2));
     mtx_rot_x(&sp->ms, b->rot_x);
@@ -305,7 +255,7 @@ static void cannon(struct stage_play *sp, const struct obj_body *b, int moving)
     part(sp, moving ? 0x06098868 : 0x06098854, 256, b->gouraud, points);
     mtx_translate(&sp->ms, 0, -62*UNIT, 32*UNIT);
     mtx_rot_x(&sp->ms, b->frame);
-    points = moving ? track_pose(sp, CANNON_TRACK, b->gfx, 1, 12, buf) : NULL;
+    points = moving ? stage_morph_points(sp, CANNON_TRACK, b->gfx, 1, 12, buf) : NULL;
     part(sp, moving ? 0x06098980 : 0x0609896C, 0, b->gouraud, points);
     mtx_pop(&sp->ms);
 }
@@ -319,58 +269,6 @@ static void launcher(struct stage_play *sp, const struct obj_body *b)
     mtx_rot_z(&sp->ms, b->rot_z);
     mtx_scale(&sp->ms, scale, scale, scale);
     part(sp, 0x0609FB5C, scale >> 8, b->gouraud, NULL);
-    mtx_pop(&sp->ms);
-}
-
-/* 06042FF6. Model parts for the three power-ups and their hinged wings. */
-static void bonus(struct stage_play *sp, const struct obj_node *o)
-{
-    const struct obj_body *b = &o->b;
-    if (!b->work64) return;
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    mtx_scale(&sp->ms, b->vx, b->vy, b->vx);
-    switch (o->handler_id) {
-    case 0x06042E48:
-        part(sp, 0x0608D424, 256, b->gouraud, NULL);
-        part(sp, 0x0608D660, 0, b->gouraud, NULL);
-        break;
-    case 0x06042E5C:
-        part(sp, 0x0608DD10, 256, b->gouraud, NULL);
-        part(sp, 0x0608DDFC, 0, b->gouraud, NULL);
-        part(sp, 0x0608DE88, 0, b->gouraud, NULL);
-        part(sp, 0x0608DF14, 0, b->gouraud, NULL);
-        break;
-    case 0x06042E70:
-        part(sp, 0x0608E534, 256, b->gouraud, NULL);
-        part(sp, 0x0608E620, 0, b->gouraud, NULL);
-        break;
-    }
-    for (int side = -1; side <= 1; side += 2) {
-        mtx_push(&sp->ms);
-        mtx_rot_y(&sp->ms, side*b->rot_x);
-        mtx_translate(&sp->ms, side*28*UNIT, 0, 0);
-        part(sp, side > 0 ? 0x0608E808 : 0x0608E7AC, 0, b->gouraud, NULL);
-        mtx_pop(&sp->ms);
-    }
-    mtx_pop(&sp->ms);
-}
-
-/* 06043408. The first offset moves the whole object, the remaining
- * offsets locate each detachable piece relative to that origin. */
-static void breakable(struct stage_play *sp, const struct obj_body *b)
-{
-    const uint8_t *models = gmem_at(&sp->mem, 0x0608BFCC, 19*4);
-    const uint8_t *offset = gmem_at(&sp->mem, 0x0608C018, 19*12);
-    if (!models || !offset) return;
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    for (int i = 0; i < 19; ++i, offset += 12) {
-        if (i) mtx_push(&sp->ms);
-        mtx_translate(&sp->ms, be32(offset), be32(offset+4), be32(offset+8));
-        part(sp, be32(models+i*4), i ? 0 : 256, b->gouraud, NULL);
-        if (i) mtx_pop(&sp->ms);
-    }
     mtx_pop(&sp->ms);
 }
 
@@ -400,26 +298,6 @@ static void forest_burst(struct stage_play *sp, const struct obj_body *b)
         }
         mtx_rot_y(&sp->ms, 0x1000);
     }
-    mtx_pop(&sp->ms);
-}
-
-/* 060436D2. Spin around the part's own origin after applying the
- * placement yaw and the expanding offset in the original model. */
-static void fragment(struct stage_play *sp, const struct obj_body *b)
-{
-    const uint8_t *base = gmem_at(&sp->mem, 0x0608C018, 19*12);
-    if (!base || (unsigned)b->frame >= 19) return;
-    const uint8_t *p = base + 12*b->frame;
-    int32_t y = be32(p+4);
-    if (b->frame) y += (int32_t)be32(base+4);
-    place(sp, b, 256);
-    mtx_rot_y(&sp->ms, be16(b->work0+10));
-    mtx_translate(&sp->ms, math_fxmul(be32(p), b->work64), math_fxmul(y, b->work64),
-                  math_fxmul(be32(p+8), b->work64));
-    mtx_rot_x(&sp->ms, b->rot_x);
-    mtx_rot_y(&sp->ms, b->rot_y);
-    mtx_rot_z(&sp->ms, b->rot_z);
-    part(sp, b->gfx, b->frame ? 0 : 256, b->gouraud, NULL);
     mtx_pop(&sp->ms);
 }
 
@@ -457,23 +335,9 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
         }
     }
     switch (id) {
-    case 0x06042E48: case 0x06042E5C: case 0x06042E70:
-        bonus(sp, o);
-        return;
-    case 0x060436C0:
-        fragment(sp, b);
-        return;
-    case 0x0604332C:
-        breakable(sp, b);
-        return;
-    case 0x0603CF3C: case 0x0603D014: case 0x06041A3C:
+    case 0x06041A3C:
         placed_model(sp, b, b->gfx);
         return;
-    case 0x0603CF50: {
-        const uint8_t *p = gmem_at(&sp->mem, b->gfx, 4);
-        if (p) placed_model(sp, b, be32(p));
-        return;
-    }
     case 0x0604104C: case 0x06041194:
         addr = id == 0x0604104C ? 0x0609B9E8 : 0x0609BAC8;
         yaw = sp->cam.gbr_yaw;
@@ -496,22 +360,7 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
         part(sp, 0x0608CB94, 0, shade, NULL);
         mtx_pop(&sp->ms);
         return;
-    case 0x060440B8:
-        sprite_hoop(sp, b);
-        return;
-    case 0x060446CC:
-        /* 06044832. The two faces share the idle mesh. The placement's
-         * roll encodes a type, so the loader clears it before drawing. */
-        place(sp, b, 256);
-        mtx_translate(&sp->ms, 0, -16*UNIT, 0);
-        mtx_rot_y(&sp->ms, yaw + ((sp->pl.flags & 1) ? 0x4000 : 0));
-        part(sp, 0x0608A8F4, 256, b->gouraud, NULL);
-        mtx_rot_y(&sp->ms, 0x8000);
-        part(sp, 0x0608A8F4, 256, b->gouraud, NULL);
-        mtx_pop(&sp->ms);
-        return;
     default:
-        if (id == 0x06043E0C) id = b->gfx; /* Museum's scaled solids */
         if (id < PRG_OVERLAY_BASE || stage > 10) return;
         unsigned init = id - PRG_OVERLAY_BASE;
         if (stage == 6 && init == 0xD574) {
@@ -542,7 +391,7 @@ void live_scenery(struct stage_play *sp, const struct obj_node *o)
             break;
         }
         struct live_prop p = live_prop_for(stage, id);
-        if (!p.model) return;
+        if (!p.model || (p.shape && !(p.flags & PROP_RAIL))) return;    /* solids.c */
         addr = p.model;
         if (p.flags & PROP_SCALED) scale = be16(b->work0+4);
         if (p.flags & PROP_FIXED_YAW) yaw = 0x2AAA;

@@ -31,7 +31,7 @@ static uint16_t channel(uint16_t a, uint16_t b, uint16_t mask, int32_t f)
 }
 
 /* vdp_rgb555_lerp: t/256 of the way from a to b; red is not masked. */
-static uint16_t rgb555_lerp(uint16_t a, uint16_t b, int32_t t)
+uint16_t tex_lerp(uint16_t a, uint16_t b, int32_t t)
 {
     a &= 0x7FFF;
     b &= 0x7FFF;
@@ -64,7 +64,7 @@ static void build_clut(uint8_t *dst, const uint8_t *src, uint16_t target, int bl
         uint16_t b = blend ? be16(src + 32u + 2u * c) : target;
         for (unsigned lv = 0; lv < 8; lv++) {
             uint16_t col = no_fog ? (uint16_t)(a | 0x8000u)
-                                  : rgb555_lerp(a, b, lv * (blend ? 32 : 24));
+                                  : tex_lerp(a, b, lv * (blend ? 32 : 24));
             unsigned off = 32u * lv + 2u * c;
             dst[off] = (uint8_t)(col >> 8);
             dst[off + 1] = (uint8_t)col;
@@ -226,21 +226,25 @@ void tex_highlight(const uint8_t *palette, uint16_t lit[16], struct tex_gains *g
     }
 }
 
-/* 0603E270 and 0603D336. Pulse the palace and star ring lights. */
-void tex_animate_shading(struct tex_state *t, unsigned tick, unsigned mare)
+/* func_0603E270 */
+void tex_palace_shading(struct tex_state *t, unsigned tick, unsigned row)
 {
-    if (!t->vram || mare > 3) return;
-    uint32_t src = rd32(t, 0x0603E248 + 8*mare + ((tick & 8) ? 0 : 4));
-    if (src != t->palace_shading) {
-        const uint8_t *palace = gmem_at(t->mem, src, 0x3C8);
-        if (palace) {
-            memcpy(t->vram + 0xD0F8, palace, 0x3C8);
-            t->palace_shading = src;
-        }
+    if (!t->vram || row > 4) return;
+    uint32_t src = rd32(t, 0x0603E240 + 8*row + ((tick & 8) ? 0 : 4));
+    const uint8_t *palace = src != t->palace_shading ? gmem_at(t->mem, src, 0x3C8) : NULL;
+    if (palace) {
+        memcpy(t->vram + 0xD0F8, palace, 0x3C8);
+        t->palace_shading = src;
     }
+}
+
+/* 0603D336: the star ring's lights pulse. */
+void tex_animate_shading(struct tex_state *t, unsigned tick)
+{
+    if (!t->vram) return;
     int32_t sn, cs;
     math_sincos(tick * 0x2000, &sn, &cs);
-    uint16_t colour = rgb555_lerp(0x2108, 0x7FFF, (sn + 0x4000) >> 7);
+    uint16_t colour = tex_lerp(0x2108, 0x7FFF, (sn + 0x4000) >> 7);
     for (unsigned j = 0; j < 8; j += 2) {
         t->vram[0xD828+j] = colour >> 8;
         t->vram[0xD829+j] = colour;
@@ -249,7 +253,7 @@ void tex_animate_shading(struct tex_state *t, unsigned tick, unsigned mare)
     }
     /* 0603D4D6 pulses only the two opposing corners. */
     math_sincos(tick * 0x400, &sn, &cs);
-    colour = rgb555_lerp(0x03E0, 0x7FFF, (sn + 0x4000) >> 7);
+    colour = tex_lerp(0x03E0, 0x7FFF, (sn + 0x4000) >> 7);
     t->vram[0xD818] = t->vram[0xD81C] = colour >> 8;
     t->vram[0xD819] = t->vram[0xD81D] = colour;
 }
@@ -295,6 +299,5 @@ void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours
         raw[2 * i + 1] = (uint8_t)colours[i];
     }
     build_clut(t->vram + dst, raw, t->fade_target, 0, 0);
-    t->changed_palette = t->model[model].colr;
-    t->palette_changes++;
+    t->changed_palette[t->palette_changes++ % TEX_CHANGES] = t->model[model].colr;
 }

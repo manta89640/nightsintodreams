@@ -21,6 +21,7 @@ for each stage's song against the real driver on an emulated SCSP:
   links    and with the rising sounds of rings, chips and stars in a link (link_script)
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,12 +66,22 @@ def against_reference(tmp: Path, replay: Path) -> bool:
         return all(list(pool.map(check_stage, *zip(*jobs))))
 
 
-def check_stage(tmp: Path, replay: Path, stage: str, playlist, parts, cmds, what="effects") -> bool:
+def check_stage(tmp: Path, *job) -> bool:
+    try:
+        return compare_stage(tmp, *job)
+    finally:
+        shutil.rmtree(tmp)      # up to 40 MB a job
+
+
+def compare_stage(tmp: Path, replay: Path, stage: str, playlist, parts, cmds, what="effects") -> bool:
     name = f"{stage} with {what}" if cmds else stage
     # at the Saturn's own speed, with the effect: what the SCSP makes of the driver's writes
     C.run_ref(stage, playlist, parts, SECONDS, tmp / "ref.wav", tmp / "ref.log", speed=1, ram=tmp / "ram.bin",
               cmds=cmds)
-    ok = run(f"replay {name}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp", R.DRIVER])
+    whole = (tmp / "ref.wav").stat().st_size >= SECONDS * 44100 * 4 * 99 // 100
+    if not whole:
+        print(f"test_snd: replay {name}: FAIL (the reference is cut short: is the disk full?)")
+    ok = whole and run(f"replay {name}", [replay, tmp / "ram.bin", tmp / "ref.log", tmp / "ref.wav", "dsp", R.DRIVER])
     # with a fast 68000: what the driver means to write, against what the player writes
     C.run_ref(stage, playlist, parts, SECONDS, None, tmp / "ref.log", dry=True, cmds=cmds)
     ref_notes, own_notes = C.port_notes(stage, playlist, parts, SECONDS, tmp / "ref.log", tmp / "port.wav",

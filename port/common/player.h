@@ -156,6 +156,7 @@ struct player_world {
     int32_t *push_vx;            /* GBR_PUSH_VX (0x240): one-tick impulse */
     int32_t *push_vy;            /* GBR_PUSH_VY (0x244): one-tick impulse */
     struct touch_list *touch;    /* D_060FB7F8 */
+    uint8_t *sparkle;            /* set to the ticks NiGHTS is to leave sparks for (func_06041A70) */
 };
 
 /* The course list address in PRG*P for normal stages 0, 2, ..., 10
@@ -197,6 +198,8 @@ void player_enter_flight(struct player_state *ps, struct obj_node *obj,
                          const struct player_world *w,
                          int32_t course_pos, int8_t course, int32_t y);
 
+/* func_06024348: the end of a dash. */
+void player_dash_end(struct player_state *ps);
 /* func_060243A8: a stage object sends NiGHTS dashing in direction dir
  * (its rot_z), adding boost to the thrust. The child is left alone. */
 void player_launch(struct player_state *ps, struct obj_node *obj, int16_t dir,

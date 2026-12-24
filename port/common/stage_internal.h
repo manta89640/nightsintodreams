@@ -2,6 +2,7 @@
 #ifndef PORT_COMMON_STAGE_INTERNAL_H
 #define PORT_COMMON_STAGE_INTERNAL_H
 
+#include "live.h"
 #include "stage.h"
 
 /* ---- Game data by address ---- */
@@ -47,6 +48,8 @@ static inline void stage_mark_collected(struct stage_play *sp, const struct obj_
         sp->spawn.slots[obj->spawn_slot - 1u].state = SPAWN_REMOVED;
 }
 
+#define CHIP_FRAMES 0x06013FCEu
+
 /* The object fields kept as big-endian words in work0. */
 static inline int16_t w0_s16(const struct obj_node *o, int off)
 {
@@ -83,6 +86,35 @@ static inline struct obj_node *stage_spawn(struct stage_play *sp, enum obj_list_
     return n;
 }
 
+/* Collected, but back on the next lap. */
+static inline void stage_mark_consumed(struct stage_play *sp, const struct obj_node *obj)
+{
+    if (obj->spawn_slot)
+        sp->spawn.slots[obj->spawn_slot - 1u].state = SPAWN_CONSUMED;
+}
+
+/* func_06017A98: the player against a solid object's shapes: -1 no contact, 0 a side,
+ * 1 on top. The faces touched go to out_hit, if given. */
+int solid_collide(struct stage_play *sp, struct obj_node *obj, uint32_t shapes, int32_t scale,
+                  int32_t x, int32_t y, int32_t z, int32_t faces, int16_t rot_y, int16_t rot_z, int *out_hit);
+/* NiGHTS' flight turned back the way it came. */
+void reflect_flight(struct stage_play *sp);
+
+/* func_060175BE: has the player crossed the plane across the local x axis, turned by yaw
+ * and roll, since the last tick? lim holds what must hold of the player's place on it, in
+ * units of the scale: z >= lim[0], y >= lim[1], z <= lim[2], y <= lim[3]; NULL takes the
+ * whole plane. */
+int stage_crossed_plane(const struct stage_play *sp, const struct obj_body *b, int32_t scale,
+                        int16_t yaw, int16_t roll, const int16_t lim[4]);
+/* func_060167E8: the object's boxes are part of the ground. */
+void stage_add_solid(struct stage_play *sp, const struct obj_node *obj, const uint8_t *boxes);
+/* func_0602543A: NiGHTS is hurt, unless hurt already or safe for a moment after it. */
+void player_be_hurt(struct stage_play *sp);
+/* func_06026728: NiGHTS and the child pose at the end of a mare. */
+void player_mare_clear(struct stage_play *sp);
+/* 0x060221B0: NiGHTS appears, waiting in the palace. */
+void spawn_companion(struct stage_play *sp);
+
 /* ---- Drawing (scenery.c) ---- */
 
 /* poly_draw_model_color: the model at a game address, with the top matrix, culled by
@@ -90,7 +122,17 @@ static inline struct obj_node *stage_spawn(struct stage_play *sp, enum obj_list_
 void stage_draw_model(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading);
 /* poly_draw_model, which has no radius, with other points. */
 void stage_draw_model_points(struct stage_play *sp, uint32_t addr, uint16_t shading, const uint8_t *points);
-/* spr_draw_billboard: the object's sprite where it is. */
+/* poly_draw_model_color with other points, their radius first. */
+void stage_draw_model_posed(struct stage_play *sp, uint32_t addr, int radius_scale, uint16_t shading,
+                            const uint8_t *points);
+/* func_06041D08: the points of a model at a place in a row of poses, 16.16. A row is the
+ * number of poses, then for each its models' points and how fast to go on from it. part is
+ * which of the models, count its points (and radius); buf must hold them. */
+const uint8_t *stage_morph_points(struct stage_play *sp, uint32_t row, int32_t at, unsigned part,
+                                  unsigned count, uint8_t *buf);
+/* spr_draw_billboard: the object's sprite at the top matrix, not turned by it. */
+void stage_draw_sprite(struct stage_play *sp, struct obj_body *b);
+/* The same where the object is. */
 void stage_draw_billboard(struct stage_play *sp, struct obj_body *b);
 /* spr_draw_billboard_unscaled: the object's sprite at the top matrix, not turned or scaled by it. */
 void stage_draw_billboard_unscaled(struct stage_play *sp, struct obj_body *b);
@@ -131,9 +173,47 @@ int spawn_capture(struct stage_play *sp, unsigned mare, int at_once);
 /* Gives a placed ring, star ring or acrobat ring its handler; 0 if it is none. */
 int ring_bind(struct obj_node *obj);
 
+/* ---- items.c ---- */
+
+int item_bind(struct obj_node *obj);
+/* 0x06042868, 0x06042B70: a chip or star lying there; its drawing alone. */
+void item_handler(struct obj_sys *sys, struct obj_node *obj, void *user);
+void item_draw(struct stage_play *sp, struct obj_node *obj);
+/* func_060429E0: a chip or star like src, flying to the player. */
+void item_spawn_fly(struct stage_play *sp, struct obj_sys *sys, const struct obj_body *src);
+
+/* ---- boosters.c ---- */
+
+int booster_bind(struct obj_node *obj);
+void booster_init(struct stage_play *sp);
+
+/* ---- palace.c ---- */
+
+int palace_bind(struct obj_node *obj);
+/* func_0603D82C: the picture goes white, and clears. */
+void spawn_whitening(struct stage_play *sp);
+/* func_0603E4D0: the camera goes back out to its usual distance. */
+void spawn_camera_out(struct stage_play *sp);
+
+/* ---- solids.c ---- */
+
+int solid_bind(struct stage_play *sp, struct obj_node *obj);
+void nights_solid_bounce(struct stage_play *sp, struct obj_node *obj, int r, int hit);
+void prop_contact(struct stage_play *sp, struct obj_node *obj, uint32_t shapes, int32_t scale,
+                  int16_t rot_y, int16_t rot_z, int stops_nights);
+
 /* ---- objects.c ---- */
 
 /* The same for the standard objects. */
 int object_bind(struct obj_node *obj);
+
+/* 0x060330F4: the picture lights up for a moment. */
+void spawn_flash(struct stage_play *sp);
+/* func_06041A70: sparks from an object for a while. */
+void spawn_burst(struct stage_play *sp, const struct obj_node *from, int ticks);
+/* func_06043630: a piece of a broken object, from where src is; growth is how fast the
+ * pieces' offsets from it grow a tick, 16.16. */
+void spawn_fragment(struct stage_play *sp, const struct obj_body *src, const struct vec3 *offset,
+                    uint32_t model, int32_t growth, int first);
 
 #endif

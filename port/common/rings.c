@@ -25,12 +25,9 @@ static int32_t ring_scale(const struct obj_node *obj)
     return (int32_t)w0_s16(obj, SCALE) * 256;
 }
 
-/* func_060175BE: has the player crossed the ring's plane since the last tick? It
- * lies across the local x axis, turned by yaw and roll. lim holds what must hold
- * of the player's place on it, in units of the scale: z >= lim[0], y >= lim[1],
- * z <= lim[2], y <= lim[3]; NULL takes the whole plane. */
-static int crossed_plane(const struct stage_play *sp, const struct obj_body *b, int32_t scale,
-                         int16_t yaw, int16_t roll, const int16_t lim[4])
+/* func_060175BE */
+int stage_crossed_plane(const struct stage_play *sp, const struct obj_body *b, int32_t scale,
+                        int16_t yaw, int16_t roll, const int16_t lim[4])
 {
     const struct obj_body *pl = &sp->pl_obj->b;
     const struct trail_point *was = &sp->trail[((sp->trail_head - 16u) & 0x0FF0u) >> 4];
@@ -131,7 +128,7 @@ static void ring_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     if (spawn_check_despawn(&sp->spawn, sys, obj))
         return;
     if (!sp->gs.freeze && player_near(sp, obj, 80) &&
-        crossed_plane(sp, b, ring_scale(obj), b->rot_y, b->rot_z, NULL)) {
+        stage_crossed_plane(sp, b, ring_scale(obj), b->rot_y, b->rot_z, NULL)) {
         sp->live.rings++;
         score_link(sp, 10, 1);
         sfx_play(5, 1, 17);                 /* 0x06040354 */
@@ -166,7 +163,7 @@ static void acrobat_handler(struct obj_sys *sys, struct obj_node *obj, void *use
     if (!sp->gs.freeze) {
         b->rot_x += 0x80;
         if (player_near(sp, obj, 80) &&
-            crossed_plane(sp, b, ring_scale(obj), b->rot_y, b->rot_z, NULL)) {
+            stage_crossed_plane(sp, b, ring_scale(obj), b->rot_y, b->rot_z, NULL)) {
             /* Also changes the music and clears the ribbon's points (D_060F6DF8). */
             if (sp->pl_obj->b.work0[6] == 0)
                 sp->live.acrobat_ticks = 480;       /* D_060FFE70 */
@@ -311,8 +308,8 @@ static int through_half(const struct stage_play *sp, const struct obj_node *obj,
     static const int16_t flat[4] = { -120, -50, 0, 50 }, upright[4] = { -50, -120, 50, 0 };
     const struct obj_body *b = &obj->b;
     if (b->rot_x != 0)
-        return crossed_plane(sp, b, ring_scale(obj), (int16_t)(b->rot_y - turn), 0, flat);
-    return crossed_plane(sp, b, ring_scale(obj), b->rot_y, (int16_t)(b->rot_z + turn), upright);
+        return stage_crossed_plane(sp, b, ring_scale(obj), (int16_t)(b->rot_y - turn), 0, flat);
+    return stage_crossed_plane(sp, b, ring_scale(obj), b->rot_y, (int16_t)(b->rot_z + turn), upright);
 }
 
 /* 0x060407C8: each half is taken by itself, for two bars of dash. */

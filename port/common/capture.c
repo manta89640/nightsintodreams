@@ -51,46 +51,17 @@ static int step_poses(struct stage_play *sp, struct obj_node *obj, uint32_t pose
     return at >> 16;
 }
 
-/* func_06041C82: the part's points, `fraction` of the way from pose a to b. */
-static const uint8_t *part_points(struct stage_play *sp, uint32_t a, uint32_t b, unsigned size,
-                                  int32_t fraction, uint8_t *buf)
-{
-    const uint8_t *from = gmem_at(&sp->mem, a, size), *to = gmem_at(&sp->mem, b, size);
-    if (!from || !to)
-        return NULL;
-    if (a == b || !fraction)
-        return from;
-    for (unsigned k = 0; k < size; k += 4) {
-        uint32_t x = be32(from + k);
-        uint32_t v = x + (uint32_t)math_fxmul((int32_t)(be32(to + k) - x), fraction);
-        buf[k] = (uint8_t)(v >> 24);
-        buf[k + 1] = (uint8_t)(v >> 16);
-        buf[k + 2] = (uint8_t)(v >> 8);
-        buf[k + 3] = (uint8_t)v;
-    }
-    return buf;
-}
-
 /* Draws one of the parts as last posed, with the top matrix. */
 static void draw_capture_part(struct stage_play *sp, int part)
 {
-    uint32_t poses = sp->capture_pose.poses;
-    int32_t at = sp->capture_pose.at;
     uint8_t buf[24 * 12];
-    const uint8_t *count = gmem_at(&sp->mem, poses, 4), *parts = gmem_at(&sp->mem, PARTS, 28);
-    if (!count || !parts)
-        return;
-    unsigned pose = (unsigned)at >> 16, next = pose < be32(count) - 1 ? pose + 1 : pose;
-    const uint8_t *a = gmem_at(&sp->mem, poses + 4 + 8 * pose, 4), *b = gmem_at(&sp->mem, poses + 4 + 8 * next, 4);
-    if (!a || !b)
-        return;
-    uint32_t model = be32(parts + 4 * part);
+    const uint8_t *parts = gmem_at(&sp->mem, PARTS, 28);
+    uint32_t model = parts ? be32(parts + 4 * part) : 0;
     const uint8_t *header = gmem_at(&sp->mem, model, 20);
-    a = gmem_at(&sp->mem, be32(a) + 4u * (unsigned)part, 4);
-    b = gmem_at(&sp->mem, be32(b) + 4u * (unsigned)part, 4);
-    if (!header || !a || !b || be32(header + 4) * 12 > sizeof buf)
+    if (!header || be32(header + 4) * 12 > sizeof buf)
         return;
-    const uint8_t *points = part_points(sp, be32(a), be32(b), be32(header + 4) * 12, at & 0xFFFF, buf);
+    const uint8_t *points = stage_morph_points(sp, sp->capture_pose.poses, sp->capture_pose.at,
+                                               (unsigned)part, be32(header + 4), buf);
     if (points)
         stage_draw_model_points(sp, model, SHADING, points);
 }
@@ -413,10 +384,10 @@ static void break_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     step_poses(sp, obj, POSES_TAKE, 0x18000, 2);
     int left = w0_s16(obj, TIMER) - 1;
     if (left < 0) {
-        /* Also flashes the screen (0x0603D82C). */
+        spawn_whitening(sp);
         sp->cam.ctrl_flags &= ~1u;
         if (sp->pl_obj->b.work0[6] == 0u)
-            sp->cam_dist_ease = 1;
+            spawn_camera_out(sp);
         stage_spawn(sp, OBJ_LIST_EFFECT, gone_sound_handler, 0x0603F926u);
         sp->nightmaren.mgr_mask = 2u;
         sp->nightmaren.mgr_cmd = 6;

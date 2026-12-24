@@ -61,6 +61,10 @@ struct trail_point {
 
 /* D_0601A764: the score popups' 16 sprite sets, which the game writes in place. */
 #define POPUP_TEXT_ADDR 0x0601A764u
+#define GATE_DIGITS_ADDR 0x06044730u
+/* The one shape all posts, and the one all boxes, write their size into. */
+#define POST_SHAPES_ADDR 0x06044588u
+#define BOX_SHAPES_ADDR 0x060446ACu
 #define POPUP_TEXT_SIZE (32 + 16 * 162)
 
 enum mare_event { MARE_CHIPS_GIVEN = 1, MARE_CAPTURE_BROKEN = 2, MARE_DONE = 4 };
@@ -156,6 +160,10 @@ struct stage_play {
     int16_t opening_done;    /* D_060329D4: 1 once opening cutscene ends */
     int8_t dualized;         /* play_state[9]: 0 child, -1 NiGHTS, 1 capture broken */
     uint8_t stars_held;      /* play_state[6]: yellow stars collected */
+    uint8_t sparkle;         /* the player's wish for a spawn_burst: its ticks */
+    uint8_t box_shapes[28];
+    uint8_t gate_digits[64]; /* D_06044730: a number gate's count, as a sprite */
+    int16_t colour_offset[3];   /* GBR+500: what a flash adds to the picture's red, green, blue, of 255 */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
     uint8_t chips_held;      /* play_state[8]: blue chips held */
     int32_t chips_needed;    /* chips_needed: blue chips left for this mare */
@@ -163,10 +171,10 @@ struct stage_play {
     int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
     struct touch_list touch; /* D_060FB7F8 */
     int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
+    int8_t mares_done;       /* play_state[3]: how many are done: 4 at the dream's end */
     uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */
     uint32_t rng;            /* GBR+752: LCG RNG */
     uint32_t rand_state;     /* math_rand's (0x060FFEF4) */
-    uint8_t cam_dist_ease;   /* func_0603E4D0 active: easing cam->dist to 0x100 */
     const uint8_t *nights;   /* 0NIGHTS, at 0x06004000 */
     uint32_t nights_size;
     struct {                 /* the four Ideya taken from the child */
@@ -195,6 +203,11 @@ struct stage_play {
         uint32_t poses;
         int32_t at;
     } capture_pose;
+    struct {                 /* the boosters' one shape */
+        struct obj_node *obj;   /* what moves it (D_06040538) */
+        int32_t shape;       /* as last posed (0x060F4EA4): a place in its row of poses, 16.16 */
+        uint8_t shaped;
+    } booster;
     struct {                 /* Magnet manager (PRG6P 0x060BC4B4..0x060BC612) */
         uint8_t state;       /* 0=idle 0x060BC50C, 1=turn 0x060BC51C, 2=hold 0x060BC580, 3=return 0x060BC5B4 */
         int16_t target;      /* 0x060BC4B8 */

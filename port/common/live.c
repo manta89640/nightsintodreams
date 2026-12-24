@@ -70,12 +70,13 @@ static void cycle_texture(struct stage_play *sp, unsigned slot, uint32_t table, 
 }
 
 /* 0x0603D336, on the manager list: the materials that change by themselves, before
- * the objects using them. (The chips' palette and the shading are in tex.c.) */
+ * the objects using them. (The chips' palette is in tex.c.) */
 void materials_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
 {
     (void)sys;
     struct stage_play *sp = user;
     uint8_t *ticks = &obj->b.work0[0], *spin = &obj->b.work0[1];
+    tex_animate_shading(&sp->tex, sp->gs.tick_count);
     if (sp->gs.stage == 6) garden_materials(&sp->tex, sp->gs.tick_count);
     if (!(sp->gs.tick_count & 3)) {
         *spin = (*spin + 1) % 14;
@@ -155,13 +156,11 @@ static void upload_enemy(const struct stage_play *sp, const struct enemy_type *e
 
 void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *))
 {
-    const unsigned ranges[][2] = {{1,10},{30,32},{38,46},{54,58},{94,96}};
+    const unsigned ranges[][2] = {{30,32},{38,46},{54,58},{94,96}};
     object_textures(sp, upload);
     for (unsigned i = 0; i < COUNT(ranges); ++i)
         for (unsigned id = ranges[i][0]; id <= ranges[i][1] && id <= sp->tex.n_sprite; ++id)
             upload(&sp->tex.sprite[id-1]);
-    if (sp->gs.stage != 0 && sp->gs.stage != 6)
-        stage_sprite_frame(sp, 0x06014CFA, 0, upload);
     switch (sp->gs.stage) {
     case 0:
         for (unsigned i = 0; i < 4; ++i)
@@ -202,12 +201,9 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
         stage_sprite_frame(sp, 0x060BB4BC, 0, upload);
         break;
     }
-    /* NiGHTS' normal and morph forms use the first 75 descriptors.
-     * 385 onwards is the current dream's RD model list. */
-    const unsigned models[][2] = {{1,75},{218,229},{235,256},{270,306},{354,357},{369,sp->tex.n_model}};
-    for (unsigned i = 0; i < COUNT(models); ++i)
-        for (unsigned id = models[i][0]; id <= models[i][1] && id <= sp->tex.n_model; ++id)
-            upload(&sp->tex.model[id-1]);
+    /* NiGHTS' normal and morph forms. */
+    for (unsigned id = 1; id <= 75; ++id)
+        upload(&sp->tex.model[id-1]);
     for (unsigned i = 0; i < COUNT(enemies[0]); ++i)
         upload_enemy(sp, &enemies[sp->gs.stage/2][i], upload);
 }
@@ -403,20 +399,8 @@ static void objects(struct stage_play *sp, int draw)
                 live_scenery(sp, o);
             }
             break;
-        case 0x0604053C: case 0x06040648:
-            if (draw) {
-                struct obj_body boost = o->b;
-                boost.rot_y += 0x4000;
-                boost.rot_x = boost.rot_z - 0x4000;
-                boost.rot_z = 0;
-                live_model(sp, &boost, 0x06082A64, be16(boost.work0+4));
-            }
-            break;
         case 0x0603D9B6:
-            if (draw) {
-                live_palace(sp, &o->b);
-                objective(sp, &o->b, 1, 0);
-            }
+            if (draw) objective(sp, &o->b, 1, 0);
             break;
         default:
             if (!o->spawn_slot) break;
@@ -596,7 +580,6 @@ void live_tick(struct stage_play *sp)
     pad->pad_type = 4;
     l->pending = 0;
     if (l->invulnerable) l->invulnerable--;
-    if (l->attract_ticks) l->attract_ticks--;
     if (sp->paraloop_bigger > 0) sp->paraloop_bigger--;
     if (l->acrobat_ticks) {
         if ((pad->trig & 0x1800) && sp->pl.mode == PLAYER_MODE_FLIGHT) l->tricks++;
@@ -606,10 +589,7 @@ void live_tick(struct stage_play *sp)
         if (l->bursts[i].age && ++l->bursts[i].age > 40) l->bursts[i].age = 0;
     int draw = sp->gs.draw_pass && sp->draw && sp->draw->zl;
     stage_tick(sp);
-    if (draw) {
-        tex_animate_shading(&sp->tex, sp->gs.tick_count, sp->mare);
-        live_hud(sp);
-    }
+    if (draw) live_hud(sp);
     objects(sp, draw);
     if (draw) effects(sp);
     if (sp->gs.time_left <= 0 && l->status == LIVE_FLYING) l->status = LIVE_TIMEOUT;

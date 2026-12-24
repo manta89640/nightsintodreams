@@ -209,6 +209,18 @@ call, and the pitch and pan set on their channel.
 Two things the game does that are easy to miss: a ring's last frame draws with radius scale 0, and
 petals of a broken Capture share the pose the Capture was last drawn in.
 
+Where the handlers are:
+
+| File | Objects |
+|---|---|
+| `rings.c` | rings, star rings, acrobat rings |
+| `items.c` | blue chips, yellow stars, their flight to the player, chips a paraloop has to find |
+| `boosters.c` | boosters and the hoops of lights |
+| `capture.c`, `palace.c` | the Ideya Capture; the Ideya Palace, the end of a mare and of the dream |
+| `solids.c` | placed models, the overlays' props, posts and boxes nothing is drawn for |
+| `objects.c` | flurries, sparks, flashes, hidden bonuses, breakable balls, number gates |
+| `score.c` | points, links and popups |
+
 ## Live flight
 
 The standard DSi build chooses among Spring Valley, Frozen Bell, Mystic Forest, Splash Garden,
@@ -222,10 +234,6 @@ the next 60 Hz tick. `live_tick` uses the same `stage_tick` simulation as record
 interactions are in `port/common/live.c` and stage models are in `port/common/scenery.c`.
 The check build still uses recorded input for the original differential comparisons.
 
-- The palace base starts with a bounding radius. Its gate, pillars and roof start with
-  vertex zero. The draw call for each part determines how to read its vertex list.
-  The Ideya Capture uses seven meshes and interpolates the idle and absorption tracks
-  from `06040094` and `060400B0`.
 - Each dream has a table of placement handlers, model addresses, collision shapes and
   scale flags. Solid props use the overlay's cylinder and box tests. The placement
   controls whether flying into them causes a bounce. Floating objects move the mesh

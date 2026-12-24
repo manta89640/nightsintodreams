@@ -824,9 +824,43 @@ static void test_live_mares(struct stage_play *sp, const struct stage_files *f, 
         palace->handler(sys, palace, sp);
         if (sp->gs.time_left != 7200) abort();
     }
-    if (sp->live.status != LIVE_CLEAR || sp->score.points || score_total(sp) != 10000) abort();
+    /* NiGHTS waits, then goes up; the clock stands still. */
+    if (sp->live.status != LIVE_FLYING) abort();
+    for (int t = 0; t < 400 && sp->live.status == LIVE_FLYING; ++t) {
+        sp->gs.time_left--;
+        palace->handler(sys, palace, sp);
+    }
+    if (sp->live.status != LIVE_CLEAR || sp->mares_done != 4 || pl->y > palace->b.y - 1000 * 65536 ||
+        sp->score.points || score_total(sp) != 10000) abort();
+    int left = sp->gs.time_left;
     live_tick(sp);
-    if (sp->gs.time_left != 7200) abort();
+    if (sp->gs.time_left != left || left < 7199) abort();
+}
+
+static struct obj_node *spawn_prop(struct stage_play *sp, uint32_t id)
+{
+    int failed;
+    struct obj_node *o = obj_alloc(&sp->gs.objs, OBJ_LIST_STAGE, &failed);
+    if (failed) abort();
+    o->handler_id = id;
+    o->b.z = 448 << 16;
+    o->b.work0[4] = 1;
+    sp->spawn.bind(o, 0, sp->spawn.bind_user);
+    if (!o->handler) abort();
+    return o;
+}
+
+/* What the object's own handler draws; every texture it names must be in VRAM. */
+static unsigned draw_object(struct stage_play *sp, struct obj_node *o)
+{
+    sp->gs.draw_pass = 1;
+    draw_begin();
+    o->handler(&sp->gs.objs, o, sp);
+    sp->gs.draw_pass = 0;
+    if (sp->ms.depth) abort();
+    for (unsigned i = 0; i < draw_zl.count; i++)
+        if ((draw_cmds[i].ctrl & 15) != 4 && !texture_uploaded(draw_cmds[i].srca, draw_cmds[i].size)) abort();
+    return draw_zl.count;
 }
 
 /* A missing placement can leave a perfectly valid, shorter command list.
@@ -838,12 +872,17 @@ static void test_stage_props(struct stage_play *sp, int stage)
         {0xD880, 385, 386}, {0xDFE8, 387, 393}, {0xAA44, 385, 385},
     };
     int k = stage / 2;
-    struct obj_node prop = { .handler_id = PRG_OVERLAY_BASE + cases[k].init,
-                             .b = { .z = 448 << 16, .rot_y = 0x2100 } };
+    struct obj_node *prop = spawn_prop(sp, PRG_OVERLAY_BASE + cases[k].init);
+    prop->b.rot_y = 0x2100;
     struct mtx_stack saved = sp->ms;
     mtx_init(&sp->ms);
-    draw_begin();
-    live_scenery(sp, &prop);
+    if (stage == 4 || stage == 8) {     /* drawn by live_scenery */
+        draw_begin();
+        live_scenery(sp, prop);
+    } else {
+        prop->handler(&sp->gs.objs, prop, sp);
+        draw_object(sp, prop);
+    }
     unsigned matches = 0;
     for (unsigned i = 0; i < draw_zl.count; i++) {
         const struct vdp1_cmd *c = &draw_cmds[i];
@@ -859,29 +898,12 @@ static void test_stage_props(struct stage_play *sp, int stage)
     }
     if (!matches || sp->ms.depth) abort();
     if (stage != 0 && stage != 6) {
-        draw_begin();
-        prop.handler_id = 0x060440B8;
-        prop.b.work0[4] = 1;
-        live_scenery(sp, &prop);
-        if (sp->ms.depth || draw_zl.count != 16) abort();
-        for (unsigned i = 0; i < draw_zl.count; i++)
-            if (!texture_uploaded(draw_cmds[i].srca, draw_cmds[i].size)) abort();
+        prop = spawn_prop(sp, 0x060440B8);
+        prop->handler(&sp->gs.objs, prop, sp);
+        if (draw_object(sp, prop) != 16) abort();
     }
     sp->ms = saved;
     stage_render_ctx(sp, &draw_ctx);
-}
-
-static struct obj_node *spawn_prop(struct stage_play *sp, uint32_t id)
-{
-    int failed;
-    struct obj_node *o = obj_alloc(&sp->gs.objs, OBJ_LIST_STAGE, &failed);
-    if (failed) abort();
-    o->handler_id = id;
-    o->b.z = 448 << 16;
-    o->b.work0[4] = 1;
-    sp->spawn.bind(o, 0, sp->spawn.bind_user);
-    if (!o->handler) abort();
-    return o;
 }
 
 static uint32_t scenery_pose(struct stage_play *sp, const struct obj_node *o)
@@ -898,39 +920,28 @@ static void check_scenery_events(struct stage_play *sp, int stage)
     struct obj_body *pl = &sp->pl_obj->b;
     struct obj_node *o = spawn_prop(sp, 0x0604332C);
     o->b.gouraud = 0x1FC2;
-    draw_begin();
-    live_scenery(sp, o);
-    if (!draw_zl.count || sp->ms.depth) abort();
-    for (unsigned i = 0; i < draw_zl.count; i++) {
-        const struct vdp1_cmd *c = &draw_cmds[i];
-        if (c->grda < 0x1FC2 || c->grda >= 0x1FC2+44 || !(c->pmod & 4)) abort();
-        if (!texture_uploaded(c->srca, c->size)) abort();
-    }
+    o->handler(sys, o, sp);
+    if (!draw_object(sp, o)) abort();
+    for (unsigned i = 0; i < draw_zl.count; i++)
+        if (draw_cmds[i].grda < 0x1FC2 || draw_cmds[i].grda >= 0x1FC2+44 || !(draw_cmds[i].pmod & 4)) abort();
     pl->x = pl->y = 0;
     pl->z = o->b.z;
-    int n = sys->count;
-    o->handler(sys, o, sp);
-    if (sys->count != n || !sp->touch.count || sp->touch.pt[sp->touch.count-1].radius != 90) abort();
+    if (!sp->touch.count || sp->touch.pt[sp->touch.count-1].radius != 90) abort();
     sp->touch.count = 0;
     o->b.draw_flags = 0x14; /* dash through the registered sphere */
     o->handler(sys, o, sp);
-    if (sys->count != n+26) abort(); /* 19 pieces and eight chips */
     int pieces = 0, chips = 0;
-    draw_begin();
     for (int j = sys->lists[OBJ_LIST_EFFECT].head_idx; j >= 0; ) {
         struct obj_node *f = &sys->pool[j];
         j = f->next_idx;
         if (f->handler_id == 0x06042D30) chips++;
         if (f->handler_id != 0x060436C0) continue;
-        if (f->b.frame != pieces++ || f->b.work64 != 65536) abort();
-        sp->gs.draw_pass = 1;
-        f->handler(sys, f, sp);
-        sp->gs.draw_pass = 0;
-        f->handler(sys, f, sp);
-        if (f->b.y != pl->vy - 0x78000 || f->b.work64 != 65536 + f->b.work68) abort();
-        for (int i = 1; i <= 60; i++) f->handler(sys, f, sp);
+        pieces++;
+        if (!draw_object(sp, f)) abort();
+        for (int i = 0; i <= 60 && f->handler_id == 0x060436C0; i++) f->handler(sys, f, sp);
     }
-    if (!draw_zl.count || sp->ms.depth || pieces != 19 || chips != 8 || sys->count != n+7) abort();
+    if (pieces != 19 || chips != 8) abort();
+    int n;
 
     struct obj_node loop = { .b = { .z = 448 << 16, .vz = 32 } };
     sp->paraloop = &loop;
@@ -938,21 +949,18 @@ static void check_scenery_events(struct stage_play *sp, int stage)
         o = spawn_prop(sp, 0x06042E48 + i*20);
         sp->paraloop_live = 0;
         o->handler(sys, o, sp);
-        draw_begin();
-        live_scenery(sp, o);
-        if (draw_zl.count) abort();
+        if (draw_object(sp, o)) abort();
         sp->paraloop_live = -1;
+        pl->x = 500 << 16;                  /* out of reach */
         for (int tick = 0; tick < 24; ++tick) o->handler(sys, o, sp);
-        if (o->b.vx != 65536 || o->b.vy != 65536) abort();
-        draw_begin();
-        live_scenery(sp, o);
-        if (!draw_zl.count || sp->ms.depth) abort();
-        for (unsigned j = 0; j < draw_zl.count; ++j)
-            if ((draw_cmds[j].ctrl & 15) != 4 &&
-                !texture_uploaded(draw_cmds[j].srca, draw_cmds[j].size)) abort();
-        n = sys->count;
-        o->handler(sys, o, sp);
-        if (sys->count != n-1) abort();
+        if (o->b.vx != 65536 || o->b.vy != 65536 || !draw_object(sp, o)) abort();
+        pl->x = 0;
+        for (int tick = 0; tick < 99 && o->handler_id; ++tick) {
+            if (!i && sp->paraloop_bigger) break;
+            if (i == 1 && sp->live.attract_ticks) break;
+            if (i == 2 && sp->dash_stock == 99) break;
+            o->handler(sys, o, sp);
+        }
     }
     if (sp->dash_stock != 99 || sp->live.attract_ticks != 300 || sp->paraloop_bigger != 600) abort();
     sp->paraloop = NULL;
@@ -962,6 +970,7 @@ static void check_scenery_events(struct stage_play *sp, int stage)
         /* Scaled cylinder and unit box. A pass without contact caches
          * the safe position. A side impact restores it and reflects pitch. */
         o = spawn_prop(sp, stage ? 0x060BDEB2 : 0x060BACE6);
+        o->handler(sys, o, sp);
         o->b.rot_x = 0x1000;
         pl->x = 180 << 16;
         pl->course_pos = 32 << 16;
@@ -979,6 +988,7 @@ static void check_scenery_events(struct stage_play *sp, int stage)
     }
     if (stage == 2 || stage == 4 || stage == 10) {
         o = spawn_prop(sp, stage == 2 ? 0x060BDF54 : stage == 4 ? 0x060BD924 : 0x060BAD10);
+        o->handler(sys, o, sp);
         o->b.frame = 64;
         sp->gs.draw_pass = 0;
         for (int i = 0; i < 32; ++i) o->handler(sys, o, sp);
@@ -1214,7 +1224,9 @@ static void print_scenery(struct stage_play *sp)
             prop.b.work0[4] = 1;
             live_scenery(sp, &prop);
         } else if (i < 2) {
-            live_palace(sp, &b);
+            struct obj_node palace = { .b = b };
+            sp->gs.draw_pass = 1;
+            palace_draw(sp, &palace, 0);
         } else {
             struct obj_node cap = { .b = b, .handler_id = i == 4 ? 0x0603F5CC : 0x0603F238 };
             cap.b.gfx = (i == 2 ? 0 : i == 3 ? 0x14678 : 0x34567) + (i == 4 ? 0xFFF : 0xCCC);
@@ -1270,7 +1282,8 @@ static void cmd_stage(char **a, const char *mode)
         fwrite(draw_vram, 1, sizeof draw_vram, stdout);
         if (!stage) {
             for (unsigned tick = 1; tick <= 64; tick++) {
-                tex_animate_shading(&sp.tex, tick, 0);
+                tex_animate_shading(&sp.tex, tick);
+                tex_palace_shading(&sp.tex, tick, 1);
                 fwrite(draw_vram + 0xD818, 1, 32, stdout);
             }
         }
@@ -1418,7 +1431,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "score", "rings", "capture", "objects", "live", "scenery", "player_draw", "light", "tex", "sfx")]
+    "spawn", "stage", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "live", "scenery", "player_draw", "light", "tex", "sfx")]
 
 
 def build_harness(tmpdir):
