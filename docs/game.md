@@ -243,7 +243,8 @@ Soft Museum and Stick Canyon. `stage_start_live` uses the palace placement in th
 and the first capture record from `D_0603EB54`. It skips the opening and enters flight with
 7,200 ticks left. Returning a freed Ideya starts the next mare, and the
 child parts from NiGHTS for a moment (`func_06026728`). The fourth return ends the run.
-There is no boss transition. Start retries from the first mare after timeout or clear.
+There is no boss transition: the boss stages (`port/common/boss.c`) run only as demos so far, see
+`docs/progress/bosses.md`. Start retries from the first mare after timeout or clear.
 
 `live_input` translates the platform pad bits into the player layout and saves new presses until
 the next 60 Hz tick. `live_tick` uses the same `stage_tick` simulation as recorded play. Live-only
