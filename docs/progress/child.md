@@ -37,12 +37,8 @@ Writing a scene: steps in `tests/played.py` (`pad`, `to`, `time_left`, `chips`, 
   `stage_start_in_flight`). For the real start change that call, then see to: `live_check` and the pace
   run in `port/dsi/main.c`, which expect flight; the time, which the Saturn hides while the player is
   the child (`0x0601B3C4`); and the camera and pad on foot, which nobody has tried on the DSi.
-- **Live flight got slower on the DSi, cause not found.** The check ROM's `Live@0` run (Mystic Forest, 2 s)
-  has 9 of 68 pictures late and 9% idle; the commit before (`89731bf`) has 0 of 64 and 16%. The recorded
-  runs didn't change. The simulation is the same tick for tick (300 ticks compared: position, motion, points,
-  sounds). Leaving out the clock's object didn't help (11 of 65), nor did leaving out its textures
-  (10 of 66). Music takes longer too (1,711 ms against 1,236), so the next thing to try is
-  whether the added code only moves the hot loops in the instruction cache.
+- Live flight was slower on the DSi on this branch alone (9 of 68 pictures late), cause not found. Merged with the
+  others it isn't: 0 of 66 late, and 22 of 8,387 over 40 seconds or more in each of the six dreams.
 - Only Spring Valley was compared with the Saturn. The other dreams' openings, walks and falls weren't.
 - `child_scalded` (`0x06025C4E`, ground that hurts) was written from the code and never compared.
 - The child walking back to the palace after a fall, the clock shrinking then, doing the mare on foot, and
@@ -110,10 +106,9 @@ the lid in `scenery.c`. `+n` is a byte of the object's body, `w` a 16-bit field.
 
 ## Next, in order
 
-1. The slower live flight: find what costs the time (see "not done").
-2. The real start on the DSi (first item of "not done"), with pictures looked at in all six dreams.
-3. Scenes for the child getting back to the palace, the clock shrinking and the Capture on foot; fix `capture.c`.
-4. The openings and falls of the other five dreams in `test_walk_port.py`.
-5. The two switches, with scenes.
-6. A results screen that reads `dream_result`.
-7. Flying enemies and the child; the clock's ringing; the music when time is short.
+1. The real start on the DSi (first item of "not done"), with pictures looked at in all six dreams.
+2. Scenes for the child getting back to the palace, the clock shrinking and the Capture on foot; fix `capture.c`.
+3. The openings and falls of the other five dreams in `test_walk_port.py`.
+4. The two switches, with scenes.
+5. A results screen that reads `dream_result`.
+6. Flying enemies and the child; the clock's ringing; the music when time is short.
