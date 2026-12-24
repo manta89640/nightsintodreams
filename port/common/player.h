@@ -185,6 +185,9 @@ void player_step_velocity(struct player_flight_state *pf, struct obj_node *obj);
 void player_init(struct player_state *ps, struct obj_node *obj,
                  const struct player_world *w);
 
+/* Which child each dream has: 1 Elliot, 2 Claris (D_06021F28). */
+uint8_t player_stage_child(uint8_t stage);
+
 /* func_060220A4: clears the work blocks and the object's motion for a new
  * player-type object. */
 void player_reset(struct player_state *ps, struct obj_node *obj);

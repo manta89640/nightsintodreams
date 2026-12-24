@@ -257,9 +257,65 @@ static int tallest_first(const void *a, const void *b)
     return dh ? dh : (int)(y->key & 0x3f00) - (int)(x->key & 0x3f00);
 }
 
+static unsigned pixel_bytes(const struct tex_slot *s)
+{
+    return ((s->key >> 8) & 63) * 8 * (s->key & 255) / 2;
+}
+
+/* The game's lists hold many pictures more than once. Takes those out of the sorted
+ * list, noting which one each repeats, and returns how many are left. */
+static struct tex_slot *repeats[TEX_SLOTS];
+
+static unsigned drop_repeats(struct tex_slot **list, unsigned count)
+{
+    unsigned kept = 0;
+    memset(repeats, 0, sizeof repeats);
+    for (unsigned i = 0; i < count; i++) {
+        struct tex_slot *s = list[i];
+        const uint8_t *pixels = vram + (s->key >> 16) * 8;
+        for (unsigned j = kept; j-- && (list[j]->key & 0xffff) == (s->key & 0xffff);)
+            if (!memcmp(vram + (list[j]->key >> 16) * 8, pixels, pixel_bytes(s))) {
+                repeats[s - tex] = list[j];
+                break;
+            }
+        if (!repeats[s - tex])
+            list[kept++] = s;
+    }
+    return kept;
+}
+
 /* Leave the land pages in bank A. Fit the tallest remaining sprites and
  * model textures in bank C first, then use the rest of A. The skyline
- * records the first available pixel in each column of the current page. */
+ * records the first available pixel in each column of the current page;
+ * what it covers up goes to the smaller rectangles after it. */
+struct hole { uint16_t u, v, w, h; };
+static struct hole holes[64];
+static unsigned n_holes;
+
+static void add_hole(unsigned u, unsigned v, unsigned w, unsigned h)
+{
+    if (w > 8 && h > 8 && n_holes < sizeof holes / sizeof holes[0])
+        holes[n_holes++] = (struct hole){ (uint16_t)u, (uint16_t)v, (uint16_t)w, (uint16_t)h };
+}
+
+/* Takes w by h from the smallest hole it fits in. */
+static bool use_hole(unsigned w, unsigned h, unsigned *u, unsigned *v)
+{
+    struct hole *best = NULL;
+    for (struct hole *o = holes; o < holes + n_holes; o++)
+        if (o->w >= w && o->h >= h && (!best || o->w * o->h < best->w * best->h))
+            best = o;
+    if (!best)
+        return false;
+    struct hole o = *best;
+    *best = holes[--n_holes];
+    *u = o.u;
+    *v = o.v;
+    add_hole(o.u + w, o.v, o.w - w, o.h);
+    add_hole(o.u, o.v + h, w, o.h - h);
+    return true;
+}
+
 static void pack_objects(void)
 {
     static struct tex_slot *pending[TEX_SLOTS];
@@ -267,6 +323,7 @@ static void pack_objects(void)
     for (unsigned k = 0; k < TEX_SLOTS; ++k)
         if (tex[k].key && !tex[k].param) pending[count++] = &tex[k];
     qsort(pending, count, sizeof(*pending), tallest_first);
+    count = drop_repeats(pending, count);
     unsigned offset = tex_used;
     for (unsigned i = 0; count && i < 3; ++i) {
         unsigned width = 512 >> i, height = i ? 256 : 512;
@@ -276,11 +333,17 @@ static void pack_objects(void)
         uint32_t param = (base >> 3) | size_code(width) << 20 | size_code(height) << 23 | 3u << 26;
         uint16_t skyline[512] = {0};
         unsigned left = 0;
+        n_holes = 0;
         memset(page, 0, bytes);
         for (unsigned j = 0; j < count; ++j) {
             struct tex_slot *s = pending[j];
             unsigned w = ((s->key >> 8) & 63)*8 + 1, h = (s->key & 255) + 1;
             unsigned u = 0, v = height;
+            if (use_hole(w, h, &u, &v)) {
+                s->param = param;
+                put_rect(s, width, u, v);
+                continue;
+            }
             for (unsigned x = 0; x+w <= width;) {
                 /* No span starting before or at the tallest column can
                  * improve on this one. Skip directly past that column. */
@@ -300,6 +363,10 @@ static void pack_objects(void)
             }
             s->param = param;
             put_rect(s, width, u, v);
+            for (unsigned k = u, end; k < u+w; k = end) {
+                for (end = k+1; end < u+w && skyline[end] == skyline[k]; ) ++end;
+                add_hole(k, skyline[k], end-k, v-skyline[k]);
+            }
             for (unsigned k = u; k < u+w; ++k) skyline[k] = v+h;
         }
         if (left < count) {
@@ -310,6 +377,12 @@ static void pack_objects(void)
         count = left;
     }
     dropped += count;
+    for (unsigned k = 0; k < TEX_SLOTS; ++k)
+        if (repeats[k]) {
+            tex[k].param = repeats[k]->param;
+            tex[k].u = repeats[k]->u;
+            tex[k].v = repeats[k]->v;
+        }
 }
 
 /* The terrain's 24x24 tiles need a repeated edge on the right and below.

@@ -12,7 +12,8 @@
 void sky_init(void);
 bool sky_load(unsigned vdp2_stage);   /* false if the stage has no back layer or no snapshot */
 void sky_show(bool on);
-/* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192. */
+/* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192, from the
+ * next vblank on: to be called as the 3D picture it goes with is sent. */
 void sky_draw(const struct sky_scroll *s);
 
 /* After sky_load: leaves out what the added layer never lights (prg: the stage's overlay). */

@@ -154,6 +154,18 @@ static void upload_enemy(const struct stage_play *sp, const struct enemy_type *e
         for (unsigned f = 0; f < 24; ++f) stage_sprite_frame(sp, 0x060BA704, f, upload);
 }
 
+struct upload_model {
+    const struct tex_state *tex;
+    void (*upload)(const struct tex_entry *);
+};
+
+static void upload_model_texture(void *user, unsigned id)
+{
+    const struct upload_model *u = user;
+    if (id <= u->tex->n_model)
+        u->upload(&u->tex->model[id - 1]);
+}
+
 void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_entry *))
 {
     const unsigned ranges[][2] = {{30,32},{38,46},{54,58},{94,96}};
@@ -203,6 +215,14 @@ void live_textures(const struct stage_play *sp, void (*upload)(const struct tex_
     /* NiGHTS' normal and morph forms. */
     for (unsigned id = 1; id <= 75; ++id)
         upload(&sp->tex.model[id-1]);
+    /* The child, seen with NiGHTS at the end of a mare. */
+    struct upload_model to = { &sp->tex, upload };
+    uint8_t child = player_stage_child(sp->gs.stage);
+    player_form_textures(&sp->mem, child, upload_model_texture, &to);
+    /* The bodies' animation frames, less the other child's (45..50 Elliot, 51..56 Claris). */
+    for (unsigned i = 0; i < sp->tex.boot_frames && i < TEX_FRAMES_MAX; i++)
+        if (i < 45 || i > 56 || (i < 51) == (child == 1))
+            upload(&(struct tex_entry){ .srca = sp->tex.frames[i], .size = sp->tex.frame_size[i] });
     for (unsigned i = 0; i < COUNT(enemies[0]); ++i)
         upload_enemy(sp, &enemies[sp->gs.stage/2][i], upload);
 }

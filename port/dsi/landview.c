@@ -182,10 +182,10 @@ bool landview_enter(bool live)
     vdp1_gx_tex_stats(&land_used, &dropped);
     /* Only these sets are drawn so far. Uploading the entire stage table
      * would exhaust texture banks A and C before reaching the items. */
-    /* Live flight uses only NiGHTS. The recordings also draw the children. */
+    /* The recordings draw all of the bodies; live_textures picks live flight's. */
     for (unsigned i = 0; !live && i < play.tex.boot_models; i++)
         vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
-    for (unsigned i = 0; i < play.tex.boot_frames && i < TEX_FRAMES_MAX; i++)
+    for (unsigned i = 0; !live && i < play.tex.boot_frames && i < TEX_FRAMES_MAX; i++)
         vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
     if (stage == 0)                         /* PRG1P 0x060B837A, 840C, 8464 */
         upload_sprites(0x181, 0x18A);
@@ -312,11 +312,6 @@ void landview_advance(unsigned ticks)
             render_terrain();
 }
 
-static void draw_sky(void)
-{
-    sky_draw(&sky_pos);
-}
-
 /* Like the Saturn, the game runs at 60 ticks a second and is drawn every
  * other tick, after the tick that draws: here one pair of ticks per two of
  * the DS's vblanks (59.83 a second, the Saturn's 59.94). A frame that takes
@@ -330,6 +325,16 @@ static uint32_t pace_vb0, pace_pairs;   /* vblank count at the reset, pairs due 
  * be shown one or three vblanks apart. */
 static uint32_t frame_vb;               /* the vblank count its frame started at */
 static bool picture_held;
+
+/* The picture and its sky change at the same vblank. */
+static void send_picture(void)
+{
+    vdp1_gx_send();
+    uint64_t t0 = plat_time_us();
+    sky_draw(&sky_pos);
+    us_sky += plat_time_us() - t0;
+    picture_held = false;
+}
 
 static uint64_t picture_t0;    /* when the picture's ticks started */
 
@@ -384,10 +389,8 @@ unsigned landview_frame_log(const struct landview_frame_rec **log)
 
 void landview_pace_reset(void)
 {
-    if (picture_held) {
-        vdp1_gx_send();
-        picture_held = false;
-    }
+    if (picture_held)
+        send_picture();
     pace_vb0 = frame_vblanks();
     pace_pairs = 0;
     last_picture_us = plat_time_us();
@@ -415,10 +418,8 @@ void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *dra
 
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
-    if (picture_held && frame_vblanks() != frame_vb) {
-        vdp1_gx_send();
-        picture_held = false;
-    }
+    if (picture_held && frame_vblanks() != frame_vb)
+        send_picture();
     if (play.live.status) {
         if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
             if (!(pressed & PAD_START)) return;
@@ -447,10 +448,6 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     }
 
     if (!st && play.live.status) hud_draw(&play);
-    uint64_t ts = plat_time_us();
-    draw_sky();
-    us_sky += plat_time_us() - ts;
-
     uint64_t t0 = plat_time_us();
     if (drew)                               /* else the last tick's terrain again */
         render_terrain();
@@ -472,11 +469,12 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
     unsigned polys = 0, verts = 0;
     unsigned drawn = 0;
     if (st) {
+        sky_draw(&sky_pos);
         drawn = vdp1_gx_end(&polys, &verts);
     } else {
         vdp1_gx_finish();
         if (frame_vblanks() != frame_vb)
-            vdp1_gx_send();
+            send_picture();
         else
             picture_held = true;
     }

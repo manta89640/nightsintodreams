@@ -114,7 +114,7 @@ Next:
       it. In the Forest demo with its music: 59.8 ticks/s at ~29 pictures/s (two vblanks a
       picture, the Saturn's 30). The projections of the terrain and the models divide by a table and one Newton
       step (`recip.h`) instead of waiting for the ARM9's divider; the sky is a wrapping ring
-      that only resamples what scrolls in; the per-polygon loops run from ITCM (`PORT_HOT`).
+      that only resamples what scrolls in, moved at the vblank its 3D picture appears; the per-polygon loops run from ITCM (`PORT_HOT`).
       18-45% of the time is left over in the boot check's scenes. The music renderer is the
       largest cost.
 - [x] Hardware voices on the DSi ([sound.md](sound.md#hardware-voices-the-dsis-hybrid)): the

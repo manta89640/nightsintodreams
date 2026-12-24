@@ -108,7 +108,7 @@ static void bone(struct body *b, unsigned k, int roll)
         return;
     }
 
-    if (!(b->obj->b.draw_flags & OBJ_DRAW_HIDDEN) && part.normals) {
+    if (!(b->obj->b.draw_flags & OBJ_DRAW_KEEP_LIGHT) && part.normals) {
         static uint16_t colours[4 * 128];
         if (part.num_polygons <= 128u) {
             uint32_t n = light_shade_model(b->ms, &b->light, part.normals, part.num_points,
@@ -202,6 +202,22 @@ void player_draw(struct player_draw_target *t, const struct player_draw_env *env
         bone(&b, 14, 0);
     }
     mtx_pop(ms);
+}
+
+void player_form_textures(const struct gmem *mem, unsigned form,
+                          void (*use)(void *user, unsigned id), void *user)
+{
+    const uint8_t *f = gmem_at(mem, FORM_TABLE + form * 8u, 8);
+    const uint8_t *parts = f ? gmem_at(mem, be32(f), 15 * 4) : NULL;
+    for (unsigned k = 0; parts && k < 15; k++) {
+        struct model_raw part;
+        model_at(mem, be32(parts + k * 4), &part);
+        for (uint32_t i = 0; part.attrs && i < part.num_polygons; i++) {
+            int16_t id = (int16_t)be16(part.attrs + i * 16 + 2);
+            if (id > 0)
+                use(user, (unsigned)id);
+        }
+    }
 }
 
 void player_hand_pos(const struct gmem *mem, uint8_t stage, const struct obj_node *obj,

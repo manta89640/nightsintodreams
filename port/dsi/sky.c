@@ -51,7 +51,8 @@ struct ring {
     uint8_t *dots;            /* its dots' own numbers, 0 transparent */
     unsigned w, h;
     bool drawn;
-    int cur_u, cur_v;         /* DS column and row at the window's top left */
+    int cur_x, cur_y;         /* the window's top left in layer pixels, not wrapped, */
+    int cur_u, cur_v;         /* and in DS columns and rows */
 };
 
 static struct ring back = { .bg = -1 }, front = { .bg = -1 };
@@ -272,11 +273,26 @@ static void fill(const struct ring *r, int u0, int u1, int v0, int v1)
     }
 }
 
+/* Where x is on a layer that repeats every size pixels, the repeat nearest to near. */
+static int nearest_repeat(int x, int near, unsigned size)
+{
+    int d = (x - near) & (int)(size - 1);
+    return near + (d >= (int)size / 2 ? d - (int)size : d);
+}
+
+/* x, y: the Saturn window's top left in layer pixels. */
 static void scroll(struct ring *r, int x, int y)
 {
     if (!r->layer && !r->dots)
         return;
-    /* x, y: the Saturn window's top left in layer pixels. */
+    /* A full turn of the camera ends 2048 pixels away on the same picture. The ring's
+     * columns don't repeat there, and drawing it all again takes longer than a picture. */
+    if (r->drawn) {
+        x = nearest_repeat(x, r->cur_x, r->w);
+        y = nearest_repeat(y, r->cur_y, r->h);
+    }
+    r->cur_x = x;
+    r->cur_y = y;
     int u = (int)((int64_t)x * SCREEN_WIDTH / SAT_W), v = (int)((int64_t)y * SCREEN_HEIGHT / SAT_H);
     int du = u - r->cur_u, dv = v - r->cur_v;
     if (!r->drawn || du <= -SCREEN_WIDTH || du >= SCREEN_WIDTH || dv <= -SCREEN_HEIGHT || dv >= SCREEN_HEIGHT) {
@@ -328,8 +344,12 @@ void sky_draw(const struct sky_scroll *s)
 static int vblank_main(void *arg)
 {
     (void)arg;
+    bool moved = false;         /* the rings are filled, but not yet scrolled there */
     for (;;) {
         threadWaitForVBlank();
+        if (moved)
+            bgUpdate();
+        moved = false;
         if (pal_pending) {
             for (unsigned i = 1; i < 256; i++)      /* 0 is the back screen's */
                 BG_PALETTE[i] = pal_next[i];
@@ -345,7 +365,11 @@ static int vblank_main(void *arg)
         uint32_t t0 = cpuGetTiming();
         scroll(&back, target[0][0], target[0][1]);
         scroll(&front, target[1][0], target[1][1]);
-        bgUpdate();
+        /* Too late for this vblank: at the next, not halfway down the screen. */
+        if (REG_VCOUNT >= SCREEN_HEIGHT)
+            bgUpdate();
+        else
+            moved = true;
         busy_cycles += cpuGetTiming() - t0;
     }
     return 0;

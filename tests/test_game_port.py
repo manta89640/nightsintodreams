@@ -1153,6 +1153,72 @@ static void panel_same(const struct panel *kept, struct panel *fresh, const stru
     }
 }
 
+/* How many of the palace's own players (player_obj_p2) there are. */
+static int companions(const struct stage_play *sp)
+{
+    const struct obj_sys *sys = &sp->gs.objs;
+    int n = 0;
+    for (int i = sys->lists[OBJ_LIST_MANAGER].head_idx; i >= 0; i = sys->pool[i].next_idx) {
+        uint32_t id = sys->pool[i].handler_id;
+        n += id == 0x060221B0 || id == 0x06022208 || id == 0x060222A0 || id == 0x06022152;
+    }
+    return n;
+}
+
+/* NiGHTS comes back with a mare's Ideya, everything running: the freed child must be
+ * seen once, for a while, and nothing drawn may lack its texture. */
+static uint8_t child_texture[65536];
+static void note_child(void *user, unsigned id)
+{
+    child_texture[((struct stage_play *)user)->tex.model[id - 1].srca] = 1;
+}
+
+static void note_nights(void *user, unsigned id)
+{
+    child_texture[((struct stage_play *)user)->tex.model[id - 1].srca] = 0;
+}
+
+static void test_live_child(struct stage_play *sp, const struct stage_files *f, int stage)
+{
+    if (!stage_start_live(sp, f, stage)) abort();
+    stage_render_ctx(sp, &draw_ctx);
+    sp->draw = &draw_target;
+    player_form_textures(&sp->mem, player_stage_child(stage), note_child, sp);
+    player_form_textures(&sp->mem, 0, note_nights, sp);
+    for (int t = 0; t < 8; t++) live_tick(sp);
+    if (!sp->palace || !sp->p2.obj) abort();
+    struct obj_body *pl = &sp->pl_obj->b, *palace = &sp->palace->b;
+    pl->course_pos = palace->course_pos;
+    pl->course = palace->course;
+    pl->x = palace->x;
+    pl->y = palace->y - 80 * 65536;
+    pl->z = palace->z;
+    pl->work64 = 0;
+    sp->dualized = 1;
+    int seen = 0, changes = 0, was = 0, pictures = 0;
+    for (int t = 0; t < 300; t++) {
+        draw_begin();
+        draw_zl.budget = 758;
+        draw_ctx.tick_count = sp->gs.tick_count;
+        int draw = sp->gs.draw_pass;
+        live_tick(sp);
+        if (!draw) continue;
+        pictures++;
+        int child = 0;
+        for (unsigned k = 0; k < draw_zl.count; k++) {
+            const struct vdp1_cmd *c = &draw_cmds[k];
+            if ((c->ctrl & 15) == 4) continue;
+            if (!texture_uploaded(c->srca, c->size)) abort();
+            child += child_texture[c->srca];
+        }
+        seen += child != 0;
+        changes += (child != 0) != was;
+        was = child != 0;
+    }
+    printf("stage %d: child in %d of %d pictures, %d changes, mare %d\n", stage, seen, pictures, changes, sp->mare);
+    if (sp->mare != 1 || seen < 30 || changes != 2 || was || companions(sp) != 1) abort();
+}
+
 static void play_live(struct stage_play *sp, struct stage_files *f, int stage, int pattern)
 {
     if (!stage_start_live(sp, f, stage)) abort();
@@ -1161,8 +1227,6 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     stage_render_ctx(sp, &draw_ctx);
     sp->draw = &draw_target;
     live_textures(sp, remember_texture);
-    for (unsigned i = 0; i < sp->tex.boot_frames; i++)
-        remember_texture(&(struct tex_entry){.srca=sp->tex.frames[i], .size=sp->tex.frame_size[i]});
     for (unsigned i = ITEM_TEX_FIRST; i <= ITEM_TEX_LAST; ++i) remember_texture(&sp->tex.sprite[i-1]);
     if (stage == 0) for (int i = 0x181; i <= 0x18A; ++i) remember_texture(&sp->tex.sprite[i-1]);
     if (stage == 6) for (int i = 0x218; i <= 0x220; ++i) remember_texture(&sp->tex.sprite[i-1]);
@@ -1220,6 +1284,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         }
         if (tick == 181 && pattern == 0 && start == sp->pl_obj->b.course_pos) abort();
     }
+    if (companions(sp) != 1) { fprintf(stderr, "%d companions\n", companions(sp)); abort(); }
     if (empty || drops || !high || sp->gs.demo.mode || sp->gs.demo.buf) abort();
     if (pattern == 3 && (tick != 7200 || sp->live.status != LIVE_TIMEOUT || sp->score.points)) abort();
     if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !sp->score.points ||
@@ -1235,6 +1300,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         if (strike[stage/2]) test_enemy_attack(sp, f, stage, strike[stage/2], 0);
         if (chase[stage/2]) test_enemy_attack(sp, f, stage, chase[stage/2], 1);
         test_live_mares(sp, f, stage);
+        test_live_child(sp, f, stage);
     }
 }
 
@@ -2489,7 +2555,7 @@ def run_scenery(exe, args):
 
 def run_live(exe, args):
     test_live_flight(exe, args.jobs)
-    print("  [PASS] 30 live flights, 9 scripted enemy encounters and all 24 mare transitions")
+    print("  [PASS] 30 live flights, 9 scripted enemy encounters, all 24 mare transitions and the freed child")
 
 
 def run_items(exe, args):

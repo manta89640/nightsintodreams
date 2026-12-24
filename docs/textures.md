@@ -246,7 +246,8 @@ VRAM comfortably under 512 KB across every stage.
 
 The current renderer assigns banks A and C to textures, leaving 256 KiB for the
 terrain, player and stage objects together. The stage loader keeps the full texture
-tables in RAM. `live_textures` selects the first 75 player materials for flight,
+tables in RAM. `live_textures` selects the first 75 player materials for flight, the
+dream's child (freed at the end of each mare, `func_06026728`),
 the stage's model textures, the HUD, effects, rings and the parts used by the
 enemy and scenery sprites. Splash Garden's model materials 423–436 alternate every
 eight ticks. Materials 439 and 440 cycle through four frames every sixteen ticks.
@@ -260,8 +261,9 @@ texture coordinates. Palettes remain independent, so tiles sharing pixels need o
 one cell. All six dreams fit in ten pages (80 KiB, down from 119–125 KiB).
 
 The loader groups object textures by source address and size, sorts them tallest
-first and fits them into a `512×512` page in bank C. It tracks the first free
-pixel in each column. Additional pages of `256×256` and `128×256` fit beside
+first and fits them into a `512×512` page in bank C. Pictures the lists hold more than
+once (up to a hundred) are stored once. It tracks the first free
+pixel in each column, and puts small pictures in the gaps larger ones leave. Additional pages of `256×256` and `128×256` fit beside
 the terrain in bank A. Each rectangle has the same repeated edges as a tile.
 The boot check reports whole pages, including any gaps inside them. All six
 recorded replays allocate 208 KiB each.

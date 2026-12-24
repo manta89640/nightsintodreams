@@ -315,7 +315,7 @@ static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
         obj->b.rot_x = obj->b.rot_y = obj->b.rot_z = 0;
         sp->p2.wake = P2_FAR;
         obj->b.work0[0] = 1;
-        obj->b.draw_flags |= OBJ_DRAW_HIDDEN;
+        obj->b.draw_flags |= OBJ_DRAW_KEEP_LIGHT;
         sp->p2.step = 2;
         obj->handler_id = 0x060222A0u;
     }
@@ -326,7 +326,7 @@ static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
             obj->b.work0[6] = 0x00;
             obj->b.work0[7] = 0x01;
             obj->b.work0[0] = 1;
-            obj->b.draw_flags |= OBJ_DRAW_HIDDEN;
+            obj->b.draw_flags |= OBJ_DRAW_KEEP_LIGHT;
             sp->p2.step = 2;
             obj->handler_id = 0x060222A0u;
             return;
@@ -348,8 +348,8 @@ static void p2_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
     /* Lights its colours only one tick in 17. */
     if (--obj->b.work0[0] == 0) {
         obj->b.work0[0] = 16;
-        obj->b.draw_flags ^= OBJ_DRAW_HIDDEN;
-        if (!(obj->b.draw_flags & OBJ_DRAW_HIDDEN)) {
+        obj->b.draw_flags ^= OBJ_DRAW_KEEP_LIGHT;
+        if (!(obj->b.draw_flags & OBJ_DRAW_KEEP_LIGHT)) {
             obj->b.work0[0] = 1;
         }
     }
@@ -764,9 +764,8 @@ void player_mare_clear(struct stage_play *sp)
         p2->b.rot_z = pl->b.rot_z;
         sp->p2.ps.anim.motion_req = 0x0060;
         sp->p2.ps.anim.frame = 0;
-        p2->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
-        /* func_06021F04: D_06021F28[stage >> 1] = 2 (Claris) or 1 (Elliot). */
-        uint8_t ch = ((sp->gs.stage >> 1) & 1u) ? 1u : 2u;
+        p2->b.draw_flags &= (uint8_t)~OBJ_DRAW_KEEP_LIGHT;
+        uint8_t ch = player_stage_child(sp->gs.stage);     /* func_06021F04 */
         p2->b.work0[6] = ch;
         p2->b.work0[7] = (uint8_t)((ch << 4) | 1u);
     }

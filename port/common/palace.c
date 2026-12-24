@@ -33,8 +33,8 @@
 
 /* ---- The camera when a mare ends ---- */
 
-/* .L0603E5DC: alternate OBJ_DRAW_HIDDEN between player_obj and player_obj_p2. */
-static void mare_flicker_players(struct stage_play *sp)
+/* .L0603E5DC: NiGHTS and the freed child are lit anew in turn. */
+static void mare_light_players(struct stage_play *sp)
 {
     uint32_t sel = (sp->gs.tick_count >> 1) & 1u;
     struct obj_node *objs[2] = { sp->pl_obj, sp->p2.obj };
@@ -43,9 +43,9 @@ static void mare_flicker_players(struct stage_play *sp)
             continue;
         }
         if (k == sel) {
-            objs[k]->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
+            objs[k]->b.draw_flags &= (uint8_t)~OBJ_DRAW_KEEP_LIGHT;
         } else {
-            objs[k]->b.draw_flags |= OBJ_DRAW_HIDDEN;
+            objs[k]->b.draw_flags |= OBJ_DRAW_KEEP_LIGHT;
         }
     }
 }
@@ -57,12 +57,12 @@ static void mare_cam_out_handler(struct obj_sys *sys, struct obj_node *obj, void
     int16_t d = (int16_t)(sp->cam.dist + 2);
     if (d >= 0x0100) {
         sp->cam.dist = 0x0100;
-        sp->pl_obj->b.draw_flags &= (uint8_t)~OBJ_DRAW_HIDDEN;
+        sp->pl_obj->b.draw_flags &= (uint8_t)~OBJ_DRAW_KEEP_LIGHT;
         obj_free(sys, obj);
         return;
     }
     sp->cam.dist = d;
-    mare_flicker_players(sp);
+    mare_light_players(sp);
 }
 
 /* func_0603E66C: hold close camera distance for 100 ticks. */
@@ -77,7 +77,7 @@ static void mare_cam_hold_handler(struct obj_sys *sys, struct obj_node *obj, voi
     } else {
         w0_set16(obj, 0, (int16_t)t);
     }
-    mare_flicker_players(sp);
+    mare_light_players(sp);
 }
 
 /* func_0603E638: pull camera distance in to 0xA0 on mare clear. */
@@ -94,7 +94,7 @@ static void mare_cam_in_handler(struct obj_sys *sys, struct obj_node *obj, void 
     } else {
         sp->cam.dist = d;
     }
-    mare_flicker_players(sp);
+    mare_light_players(sp);
 }
 
 
@@ -469,11 +469,12 @@ static void palace_handler(struct obj_sys *sys, struct obj_node *obj, void *user
     b->work0[SET_FREE] = 0;
     struct obj_body *pl = &sp->pl_obj->b;
 
-    if (!sp->live.status && !b->companion_here &&
-        stage_obj_near_player(sp, b->x, b->y, b->z, 256 * UNIT) >= 0) {
+    if (!b->companion_here && stage_obj_near_player(sp, b->x, b->y, b->z, 256 * UNIT) >= 0) {
         b->companion_here = 0xFF;
-        sp->nightmaren.mgr_mask = 1;
-        sp->nightmaren.mgr_cmd = 2;
+        if (!sp->live.status) {     /* live flight starts after the child has been here */
+            sp->nightmaren.mgr_mask = 1;
+            sp->nightmaren.mgr_cmd = 2;
+        }
         spawn_companion(sp);
     }
     if (b->hit_ticks)

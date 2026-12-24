@@ -2520,8 +2520,10 @@ void player_update(struct player_state *ps, struct obj_node *obj,
     }
 }
 
-/* D_06021F28: which child each dream starts with. */
-static const uint8_t stage_child[12] = { 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1 };
+uint8_t player_stage_child(uint8_t stage)
+{
+    return (stage >> 1) & 1u ? 1 : 2;
+}
 
 void player_reset(struct player_state *ps, struct obj_node *obj)
 {
@@ -2549,7 +2551,7 @@ void player_init(struct player_state *ps, struct obj_node *obj,
     /* func_06021E2A, as the stage loader (game mode 13) runs it */
     ps->flags |= PLAYER_MOVE_LOCK | PLAYER_INPUT_LOCK;
     obj->b.gouraud = 0x1801;
-    uint8_t c = stage_child[(stage >> 1) % 12u];
+    uint8_t c = player_stage_child(stage);
     uint16_t w6 = (uint16_t)((c << 8) | (c << 4));
     obj->b.work0[6] = (uint8_t)(w6 >> 8);
     obj->b.work0[7] = (uint8_t)w6;

@@ -12,6 +12,7 @@ static struct {
 static unsigned count;
 
 int flight_far = FLIGHT_FAR;
+static int goal;                /* where it is being shortened to */
 static unsigned quick;          /* pictures in a row with time to spare */
 
 static void reach(struct stage_play *play, struct terrain_state *terrain, int far)
@@ -26,11 +27,15 @@ void flight_view_load(struct stage_play *play, struct terrain_state *terrain, un
 {
     enum { BUSY_US = 27000, QUICK_US = 21000, QUICK_PICTURES = 8 };     /* of a picture's 33,000 */
     quick = us < QUICK_US ? quick + 1 : 0;
-    if (us > BUSY_US && flight_far > FLIGHT_NEAR) {
-        reach(play, terrain, flight_far - 32);
+    if (us > BUSY_US)
+        goal = flight_far - 32 > FLIGHT_NEAR ? flight_far - 32 : FLIGHT_NEAR;
+    /* A step at a time, or the far land would be seen to change. */
+    if (flight_far > goal) {
+        reach(play, terrain, flight_far - 16);
     } else if (quick >= QUICK_PICTURES && flight_far < FLIGHT_FAR) {
         quick = 0;
-        reach(play, terrain, flight_far + 8);
+        goal = flight_far + 8;
+        reach(play, terrain, goal);
     }
 }
 
@@ -58,6 +63,7 @@ static bool decorative(unsigned stage, const uint8_t *type)
 void flight_view_init(struct stage_play *play, struct terrain_state *terrain)
 {
     quick = 0;
+    goal = FLIGHT_FAR;
     reach(play, terrain, FLIGHT_FAR);
     terrain->vdp1_left1 = TERRAIN_MAX_QUADS + 1;
 

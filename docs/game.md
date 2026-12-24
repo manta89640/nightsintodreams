@@ -241,7 +241,8 @@ Where the handlers are:
 The standard DSi build chooses among Spring Valley, Frozen Bell, Mystic Forest, Splash Garden,
 Soft Museum and Stick Canyon. `stage_start_live` uses the palace placement in the stage overlay
 and the first capture record from `D_0603EB54`. It skips the opening and enters flight with
-7,200 ticks left. Returning a freed Ideya starts the next mare. The fourth return ends the run.
+7,200 ticks left. Returning a freed Ideya starts the next mare, and the
+child parts from NiGHTS for a moment (`func_06026728`). The fourth return ends the run.
 There is no boss transition. Start retries from the first mare after timeout or clear.
 
 `live_input` translates the platform pad bits into the player layout and saves new presses until

@@ -24,7 +24,7 @@ enum obj_list_id {
 
 /* Bits of obj_body.draw_flags (include/game/obj.inc). */
 #define OBJ_DRAW_PARITY  0x01u
-#define OBJ_DRAW_HIDDEN  0x20u
+#define OBJ_DRAW_KEEP_LIGHT 0x20u /* drawn with the Gouraud colours of its last picture */
 #define OBJ_DRAW_DISTORT 0x40u
 #define OBJ_DRAW_CULLED  0x80u
 
