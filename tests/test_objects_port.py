@@ -184,6 +184,8 @@ int main(int argc, char **argv)
         printf("T %u %d %d %d %u %u %u %u %u %d %u %u\n", sp.score.points, sp.score.links, sp.score.link_time,
                sp.score.popup_delay, sp.score.popup, sp.dash_stock, sp.chips_held, sp.stars_held,
                sp.score.bonus_time, (int)sp.chips_needed, sp.mare, (unsigned)sp.rng);
+        const struct colour_offsets *o = &sp.colour;
+        printf("C %u %d %d %d %d %d %d\n", o->select, o->a[0], o->a[1], o->a[2], o->b[0], o->b[1], o->b[2]);
     }
     return 0;
 }
@@ -217,9 +219,9 @@ def feed(game):
 class Tick:
     """What the port did in a tick: its state; (pool index, handler, fields, work0) of
     each object; (pool index, model or sprite, frame, CRC-32 of the points, matrix)
-    of each draw; and (name, arguments) of each sound."""
+    of each draw; (name, arguments) of each sound; and the VDP2's colour offsets."""
     def __init__(self):
-        self.state, self.nodes, self.draws, self.sounds = (), [], [], []
+        self.state, self.nodes, self.draws, self.sounds, self.colour = (), [], [], [], ()
 
 
 def run_port(exe, stage, game, ticks=TICKS):
@@ -237,7 +239,9 @@ def run_port(exe, stage, game, ticks=TICKS):
             tick.sounds.append((p[1], *map(int, p[2:])))
             continue
         v = tuple(map(int, p[1:]))
-        if p[0] == "N":
+        if p[0] == "C":
+            run[-1].colour = v
+        elif p[0] == "N":
             tick.nodes.append((v[0], v[1], v[2:14], v[14:]))
         elif p[0] == "D":
             tick.draws.append((*v[:4], v[4:]))
@@ -318,6 +322,9 @@ def compare(exe, stage):
         for name, a, b in zip(NAMES, want, p.state):
             if a != b and name != "random":     # code that isn't ported draws numbers too
                 bad.append((t, name, a, b))
+        want = struct.unpack(">H6h", g["globals"][0x1F2:0x200])     # CLOFSL, COAR to COBB
+        if want != p.colour:
+            bad.append((t, "colour offsets", want, p.colour))
         for h, name in HANDLERS.items():
             a = sorted((game_node(b, name), game_work0(b, name)) for _, _, _, hh, b in g["nodes"] if hh == h)
             b = sorted((f, game_work0(bytes(w), name)) for _, hh, f, w in p.nodes if hh == h)

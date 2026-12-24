@@ -235,6 +235,7 @@ Where the handlers are:
 | `wind.c` | wind currents and their leaves, trees and bushes the child shakes, pinwheels, flurries |
 | `objects.c` | sparks, flashes, hidden bonuses, breakable balls, number gates, switches, swinging points |
 | `score.c` | points, links and popups |
+| `fade.c` | fades and flashes: the VDP2's colour offsets, written on logic ticks |
 
 ## Live flight
 

@@ -87,6 +87,7 @@ struct game_state {
     void (*on_vdp1_begin)(struct game_state *gs, void *user);
     void (*on_vdp1_end)(struct game_state *gs, void *user);
     void (*on_time_warning)(struct game_state *gs, void *user);
+    void (*on_demo_ending)(struct game_state *gs, void *user);
     void *user;
 
     game_mode_fn mode_table[GAME_MODE_COUNT];

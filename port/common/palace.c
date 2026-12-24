@@ -114,44 +114,10 @@ void spawn_camera_out(struct stage_play *sp)
     stage_spawn(sp, OBJ_LIST_STAGE, camera_out_handler, 0x0603E4D0u);
 }
 
-/* ---- The picture going white, and black ---- */
-
-#define FADE_LEVEL  2
-#define FADE_STEP   4
-#define FADE_TICKS  6
-
-static void fade_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    obj->handler_id = obj->handler_id == 0x0603D82Cu ? 0x0603D83Eu :
-                      obj->handler_id == 0x060331F6u ? 0x06033218u : obj->handler_id;
-    int left = w0_s16(obj, FADE_TICKS) - 1;
-    if (!left) {
-        obj_free(sys, obj);
-        return;
-    }
-    w0_set16(obj, FADE_TICKS, (int16_t)left);
-    int16_t level = (int16_t)(w0_s16(obj, FADE_LEVEL) + w0_s16(obj, FADE_STEP));
-    w0_set16(obj, FADE_LEVEL, level);
-    for (int i = 0; i < 3; i++)
-        sp->colour_offset[i] = level;
-}
-
-static void spawn_fade(struct stage_play *sp, enum obj_list_id list, uint32_t id,
-                       int level, int step, int ticks)
-{
-    struct obj_node *n = stage_spawn(sp, list, fade_handler, id);
-    if (!n)
-        return;
-    w0_set16(n, FADE_LEVEL, (int16_t)level);
-    w0_set16(n, FADE_STEP, (int16_t)step);
-    w0_set16(n, FADE_TICKS, (int16_t)ticks);
-}
-
 /* func_0603D82C, on the manager list */
 void spawn_whitening(struct stage_play *sp)
 {
-    spawn_fade(sp, OBJ_LIST_MANAGER, 0x0603D82Cu, 0xFF, -16, 16);
+    spawn_fade(sp, OBJ_LIST_MANAGER, FADE_WHITENING);
 }
 
 /* ---- The palace ---- */
@@ -322,7 +288,7 @@ static void dream_beam_handler(struct obj_sys *sys, struct obj_node *obj, void *
     w0_set32(obj, BEAM_SCALE, scale);
     int left = w0_s16(obj, TICKS) - 1;
     if (left == 1)
-        spawn_fade(sp, OBJ_LIST_STAGE, 0x060331F6u, 0, -4, 64);
+        spawn_fade(sp, OBJ_LIST_STAGE, FADE_BACKGROUNDS);
     if (left < -64) {
         if (sp->live.status)
             sp->live.status = LIVE_CLEAR;

@@ -142,8 +142,7 @@ Next:
 - [x] Live flight's counts on the lower screen, from the game's own HUD pieces over a night sky
       drawn in code (`panel.c`, banks H and I). Only the parts that change are drawn and sent.
 - [ ] The rest of the backgrounds: Alps' rainbows (NBG1, a third layer: no VRAM left), the
-      palette animations (Alps' shimmer at 0x060CAA00, Magnet's sky darkening with height at
-      0x060CA600), the colour offset (-4 on every layer), the HUD layers
+      HUD layers
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
@@ -211,9 +210,10 @@ What the pairs show still differs, largest first:
       Mystic Forest's mist over the 3D picture, and the three palette animations
       (`sky_palette_update`, exact against the game's colour RAM on 1,099 ticks). Mystic Forest
       went from 74% of dots differing to 37%, Stick Canyon from 60% to 40%.
-- [ ] The colour offset: the game shifts the whole picture (every screen, one value for red,
-      green and blue) by -8 to +15 of 255, with a flash of up to 127 when the child becomes
-      NiGHTS. Not applied on the DSi.
+- [x] The colour offset: the fades of the opening, the cuts, the end and the dualizing flash
+      (`fade.c`, exact over the six demos). The DS shows them as master brightness, in steps of
+      a sixteenth, so the small standing offsets (up to 7 of 255) are lost; the yellow part of
+      a flash is a see-through sprite over the picture (`tint.c`).
 - [ ] The Saturn shows a tick's background scroll and colours on each vblank (60 a second) and a
       new 3D picture on every other; the DSi moves its backgrounds once a picture.
 - [ ] Splash Garden's colour calculation on sprites of priority 4.

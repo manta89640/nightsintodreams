@@ -8,44 +8,11 @@
 #include "live.h"
 #include "sfx.h"
 
-/* ---- Flashes: the whole picture lighter for a moment ---- */
-
-#define FLASH_LEVEL 2
-#define FLASH_STEP  4
-#define FLASH_TICKS 6
-
-/* 0x06033114 */
-static void flash_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    int16_t level = (int16_t)(w0_s16(obj, FLASH_LEVEL) + w0_s16(obj, FLASH_STEP));
-    w0_set16(obj, FLASH_LEVEL, level);
-    if (sp->gs.draw_pass)
-        sp->colour_offset[0] = sp->colour_offset[1] = level;    /* not the blue */
-    int16_t left = (int16_t)(w0_s16(obj, FLASH_TICKS) - 1);
-    if (left == 0)
-        obj_free(sys, obj);
-    else
-        w0_set16(obj, FLASH_TICKS, left);
-}
-
-/* 0x060330F4 */
-static void flash_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    (void)user;
-    w0_set16(obj, FLASH_LEVEL, 0x100);
-    w0_set16(obj, FLASH_STEP, -0x20);
-    w0_set16(obj, FLASH_TICKS, 8);
-    obj->handler = flash_handler;
-    obj->handler_id = 0x06033114u;
-}
-
 #define SPARK_FRAMES 0x060139CCu
 
 void spawn_flash(struct stage_play *sp)
 {
-    stage_spawn(sp, OBJ_LIST_EFFECT, flash_init_handler, 0x060330F4u);
+    spawn_fade(sp, OBJ_LIST_EFFECT, FADE_FLASH);
 }
 
 /* ---- Hidden bonuses (0x06042E48, 0x06042E5C, 0x06042E70) ----
