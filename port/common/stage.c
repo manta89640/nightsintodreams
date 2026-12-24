@@ -867,22 +867,31 @@ void stage_draw_billboard(struct stage_play *sp, struct obj_body *b)
     mtx_pop(&sp->ms);
 }
 
-void stage_draw_billboard_unscaled(struct stage_play *sp, struct obj_body *b)
+static void draw_unscaled(struct stage_play *sp, struct obj_body *b, const uint8_t *frames, uint16_t frame)
 {
     struct sprite_ctx ctx = {
         .mctx = sp->draw->ctx, .tex_table = sp->tex.sprite, .tex_count = sp->tex.n_sprite,
     };
     struct sprite_obj spr = {
-        .frames = stage_sprite_frame(sp, b->gfx, (uint16_t)b->frame, NULL),
-        .frame = (uint16_t)b->frame, .colr_or_pal = b->color,
+        .frames = frames, .frame = frame, .colr_or_pal = b->color,
         .flags = (uint16_t)(b->draw_flags << 8), .gouraud_base = b->gouraud,
     };
-    if (!spr.frames)
+    if (!frames)
         return;
     if (stage_draw_trace)
         stage_draw_trace(sp, b->gfx, (uint16_t)b->frame, NULL, 0);
     sprite_draw_billboard_unscaled(&ctx, &sp->ms, sp->draw->zl, &spr);
     b->draw_flags = (uint8_t)(spr.flags >> 8);
+}
+
+void stage_draw_billboard_unscaled(struct stage_play *sp, struct obj_body *b)
+{
+    draw_unscaled(sp, b, stage_sprite_frame(sp, b->gfx, (uint16_t)b->frame, NULL), (uint16_t)b->frame);
+}
+
+void stage_draw_picture_unscaled(struct stage_play *sp, struct obj_body *b, const uint8_t *frames)
+{
+    draw_unscaled(sp, b, frames, 0);
 }
 
 /* func_0603D108 and func_0603D170: scripted scenery in Spring Valley
@@ -1490,329 +1499,6 @@ static void geyser_init_handler(struct obj_sys *sys, struct obj_node *obj, void 
     obj->handler_id = 0x060B0554u;
 }
 
-/* The ground clamp a hopping enemy uses (PRG2P 0x060BD6AE): returns 1, with
- * obj sitting on the floor (18 units up) or under the ceiling, if it is
- * not in the air. */
-static int hopper_clamp(const struct stage_play *sp, struct obj_node *obj)
-{
-    /* ground_height's first result is the ceiling (r4), its second the
-     * ground (r5); y grows downward. */
-    int32_t top, ground;
-    ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
-    int32_t rest = ground - (18 << 16);
-    if (top > obj->b.y) {
-        obj->b.y = top;
-        return 1;
-    }
-    if (rest >= obj->b.y) {
-        return 0;
-    }
-    obj->b.y = rest;
-    return 1;
-}
-
-/* ---- Snow (stage 2): the hopping snowman (PRG2P 0x060BD020 / 0x060BD0A0) ----
- * Waits hopping back and forth along the course until NiGHTS comes level
- * with it, then throws snowballs. It offers itself to NiGHTS' touch list:
- * a dash knocks it away. Its work bytes: */
-#define HOP_STATE   4   /* 0 hopping, 1 seen NiGHTS, 2 throwing; -1 knocked, -2 held */
-#define HOP_MARE    5   /* the mare it belongs to: rot_z >> 12 */
-#define HOP_LANDS   6   /* s16: landings since it last turned round */
-#define HOP_TIMER   8
-#define HOP_THROWN  9
-#define HOP_ONFLOOR 10
-#define HOP_AIRBORNE 11
-#define HOP_DELAY  12   /* ticks left before the next hop */
-
-/* PRG2P 0x060BD4CC: one tick of hopping. Lands every 48 ticks; every
- * second landing near NiGHTS (or every other one) it turns round. */
-static void hopper_hop(struct stage_play *sp, struct obj_node *obj)
-{
-    if (hopper_clamp(sp, obj)) {
-        obj->b.work0[HOP_ONFLOOR] = 2;
-        return;
-    }
-    int8_t delay = (int8_t)(obj->b.work0[HOP_DELAY] - 1);
-    obj->b.work0[HOP_DELAY] = (uint8_t)delay;
-    if (delay < 0) {
-        obj->b.work0[HOP_DELAY] = 0xFF;
-        obj->b.work0[HOP_AIRBORNE] = 1;
-        obj->b.course_pos += obj->b.vx;
-        int32_t top, ground;
-        ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
-        int32_t vy = obj->b.vy + 0x6000;
-        obj->b.anim_index = (vy >= 0) ? 5u : 6u;
-        obj->b.vy = vy;
-        obj->b.y += vy;
-        int32_t rest = ground - (18 << 16);
-        if (rest < obj->b.y) {
-            /* Landed: the next hop, and maybe turn to face NiGHTS. */
-            obj->b.work0[HOP_AIRBORNE] = 0;
-            obj->b.vy = (int32_t)0xFFEE0000;
-            obj->b.y = rest;
-            obj->b.anim_index = 7;
-            obj->b.work0[HOP_DELAY] = 14;
-            const struct obj_node *pl = sp->pl_obj;
-            int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
-                                  pl->b.course, pl->b.course_pos);
-            int32_t near = 600 << 16;
-            if (pl->b.vx > 0) {
-                if (d <= 0 && d >= -near && obj->b.vx <= 0) {
-                    w0_set16(obj, HOP_LANDS, 1);
-                }
-            } else if (d > 0 && d < near && obj->b.vx > 0) {
-                w0_set16(obj, HOP_LANDS, 1);
-            }
-            w0_set16(obj, HOP_LANDS, (int16_t)(w0_s16(obj, HOP_LANDS) + 1));
-        }
-    }
-    if ((int8_t)obj->b.work0[HOP_MARE] == sp->mare && w0_s16(obj, HOP_LANDS) == 2) {
-        /* PRG2P 0x060BD5FC: turn round. */
-        w0_set16(obj, HOP_LANDS, 0);
-        obj->b.vx = -obj->b.vx;
-        obj->b.draw_flags ^= 0x40u;
-    }
-}
-
-/* PRG2P 0x060BD654: NiGHTS is within ahead (whole units) along the course,
- * coming toward it, and within dy units of its height. */
-static int hopper_sees_player(const struct stage_play *sp, const struct obj_node *obj,
-                              int32_t ahead, int32_t dy)
-{
-    const struct obj_node *pl = sp->pl_obj;
-    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
-                          pl->b.course, pl->b.course_pos);
-    ahead <<= 16;
-    if (pl->b.vx > 0) {
-        if (d > 0 || -ahead > d) {
-            return 0;
-        }
-    } else if (d <= 0 || ahead <= d) {
-        return 0;
-    }
-    if (obj->b.y > pl->b.y) {
-        return pl->b.y >= obj->b.y - dy;
-    }
-    return obj->b.y + dy > pl->b.y;
-}
-
-/* PRG2P 0x060BD60E: hop toward NiGHTS. */
-static void hopper_face_player(struct stage_play *sp, struct obj_node *obj)
-{
-    const struct obj_node *pl = sp->pl_obj;
-    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
-                          pl->b.course, pl->b.course_pos);
-    int32_t was = obj->b.vx;
-    obj->b.vx = (d > 0) ? -0x00036000 : 0x00036000;
-    if ((d > 0) != (was > 0)) {
-        obj->b.draw_flags ^= 0x40u;
-    }
-}
-
-/* PRG2P 0x060BD766, 0x060BD818. The projectile follows the course
- * for 150 ticks. Use the common hurt sequence until the snow trap is ported. */
-static void snowball_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    struct obj_body *b = &obj->b;
-    if (!sp->gs.freeze) {
-        if (!--b->work0[8] || sp->hopper_calm) {
-            obj_free(sys, obj);
-            return;
-        }
-        b->course_pos += b->vx;
-        path_place_obj(&sp->path, obj);
-        if (stage_obj_near_player(sp, b->x, b->y, b->z, 15 << 16) >= 0) {
-            if (!sp->pl.dash_timer) stage_enemy_hit(sp);
-            obj_free(sys, obj);
-            return;
-        }
-        spr_anim_step(sp, obj, 0x060BBC2Cu);
-    }
-    if (sp->gs.draw_pass) stage_draw_billboard(sp, b);
-}
-
-/* PRG2P 0x060BD414 and 0x060BD6DA. Each volley has five flakes with
- * independent position offsets. Keep drawing RNG in the SH-2 order. */
-static void hopper_throw(struct stage_play *sp, struct obj_node *obj)
-{
-    struct obj_body *b = &obj->b;
-    if ((uint32_t)sp->pl_obj->b.work64 >> 24) {
-        b->work0[HOP_TIMER] = 1;
-    } else {
-        b->course_pos += b->vx;
-        path_place_obj(&sp->path, obj);
-        hopper_clamp(sp, obj);
-        if (b->work0[HOP_TIMER] == 90) {
-            sfx_play(3, 3, 14);
-            for (int i = 0; i < 5; ++i) {
-                int failed;
-                struct obj_node *flake = obj_alloc(&sp->gs.objs, OBJ_LIST_EFFECT, &failed);
-                if (failed) break;
-                struct obj_body *f = &flake->b;
-                flake->handler = snowball_handler;
-                flake->handler_id = 0x060BD766;
-                f->course = b->course;
-                w0_set16(flake, 2, 1 + (stage_random(sp) & 15));
-                f->course_pos = b->course_pos + (int32_t)(stage_random(sp) & 0x50000) - 0x28000;
-                f->y = b->y + (int32_t)(stage_random(sp) & 0x50000) - 0x28000;
-                stage_random(sp);
-                f->vx = -b->vx;
-                f->work0[8] = 150;
-                f->gfx = 0x060BA704;
-                f->rot_x = 0x200;
-                f->gouraud = 0x1B04;
-            }
-        }
-    }
-    if (!--b->work0[HOP_TIMER]) {
-        b->work0[HOP_STATE] = b->work0[HOP_THROWN] = 0;
-        b->vx = b->vx > 0 ? -0x24000 : 0x24000;
-        b->anim_index = b->anim_timer = 0;
-        w0_set16(obj, HOP_LANDS, 0);
-    }
-}
-
-static void hopper_knocked_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    /* 0x0603C79C: tumbles away after a dash and lands stunned. It never
-     * touches NiGHTS again; not ported. */
-    (void)sys;
-    (void)obj;
-    (void)user;
-}
-
-static void hopper_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    int8_t mare = (int8_t)obj->b.work0[HOP_MARE];
-    if (sp->mare != mare) {
-        if (sp->mare > mare) {
-            obj_free(sys, obj);   /* and its drawing slot (0x06035FE4) */
-        }
-        return;
-    }
-    /* The spawner only ever marks a slot -1, so this never fires. */
-    if (obj->spawn_slot != 0u && sp->spawn.slots[obj->spawn_slot - 1u].state == -128) {
-        sp->spawn.slots[obj->spawn_slot - 1u].state = 1;
-        obj_free(sys, obj);
-        return;
-    }
-    const struct obj_node *pl = sp->pl_obj;
-    if (sq_hi(obj->b.x - pl->b.x) >= 0x10000 ||
-        sq_hi(obj->b.x - pl->b.x) + sq_hi(obj->b.z - pl->b.z) >= 0x10000) {
-        return;   /* NiGHTS is over 256 units away */
-    }
-    if (sp->gs.freeze != 0) {
-        goto draw;
-    }
-    if (sp->hopper_calm != 1u) {
-        if ((int8_t)obj->b.work0[HOP_STATE] == -34) {
-            goto draw;   /* live flight handles the spin after the object pass */
-        }
-        if (stage_paraloop_hit(sp, obj, 20) >= 0) {
-            /* Caught in a paraloop (0x0603C4C4). */
-            obj->b.draw_flags = 0;
-            sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
-            obj->b.work0[HOP_STATE] = (uint8_t)-34;
-            obj->b.anim_timer = 0;
-            obj->b.anim_index = 0;
-            obj->b.rot_x = 0x0100;
-            goto draw;
-        }
-        if (obj->b.draw_flags & 4u) {
-            if (sp->live.status) return;  /* live defeat moves it to the effect list */
-            /* Dashed into (0x0603C724): flies off at 3/4 of the push. */
-            obj->b.gouraud = 0x1B02;
-            obj->b.work0[HOP_STATE] = 0xFF;
-            obj->b.anim_index = 0;
-            obj->b.anim_timer = 0;
-            obj->b.draw_flags &= 0xB9u;
-            obj->b.vx = (obj->b.vx >> 1) + (obj->b.vx >> 2);
-            obj->b.vy = (obj->b.vy >> 1) + (obj->b.vy >> 2);
-            obj->b.work0[12] = (uint8_t)((uint32_t)obj->b.vx >> 24);
-            obj->b.work0[11] = 60;
-            obj->b.work64 = 0x060BA6B8;   /* its sprite scripts */
-            obj->b.work68 = 0x060BA68C;
-            obj->handler = hopper_knocked_handler;
-            obj->handler_id = 0x0603C79Cu;
-            return;
-        }
-        if (obj->b.draw_flags & 2u) {
-            obj->b.work0[HOP_STATE] = 0xFE;   /* held by NiGHTS */
-            goto offer;
-        }
-    }
-    if ((int8_t)obj->b.work0[HOP_STATE] < 0) {
-        obj->b.work0[HOP_STATE] = 0;
-        obj->b.anim_timer = 0;
-        obj->b.anim_index = 0;
-        w0_set16(obj, HOP_LANDS, 0);
-    }
-    if (sp->live.status && !obj->b.work0[HOP_STATE])
-        spr_anim_step(sp, obj, 0x060BA608);
-    switch ((int8_t)obj->b.work0[HOP_STATE]) {
-    case 0:
-        hopper_hop(sp, obj);
-        if (hopper_sees_player(sp, obj, 300, 9 << 16) &&
-            ((uint32_t)pl->b.work64 >> 24) == 0u && sp->hopper_calm != 1u) {
-            obj->b.work0[HOP_STATE] = 1;
-            obj->b.anim_timer = 0;
-            obj->b.anim_index = 0;
-            w0_set16(obj, HOP_LANDS, 0);
-        }
-        break;
-    case 1:
-        if (((uint32_t)pl->b.work64 >> 24) != 0u || sp->hopper_calm == 1u ||
-            sp->pl.mode == PLAYER_MODE_HOLD || sp->pl.mode == 20u /* func_06022D38 */) {
-            obj->b.work0[HOP_STATE] = 0;
-        } else {
-            obj->b.work0[HOP_THROWN] = 1;
-            obj->b.work0[HOP_TIMER] = 90;
-            obj->b.work0[HOP_STATE] = 2;
-            hopper_face_player(sp, obj);
-        }
-        obj->b.anim_timer = 0;
-        obj->b.anim_index = 0;
-        w0_set16(obj, HOP_LANDS, 0);
-        break;
-    default:
-        if (sp->live.status) hopper_throw(sp, obj);
-        break;
-    }
-offer:
-    touch_add(&sp->touch, obj, 40, 0x100u);
-draw:
-    if (sp->gs.draw_pass != 0u) {
-        path_place_obj(&sp->path, obj);
-    }
-}
-
-/* PRG2P 0x060BD020: the hopping snowman's init. */
-static void hopper_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    struct stage_play *sp = user;
-    sp->hopper_calm = 0;
-    obj->b.gfx = 0x060B8510u;
-    obj->b.rot_x = 0x0100;
-    obj->b.work0[HOP_STATE] = 0;
-    obj->b.anim_timer = 0;
-    obj->b.anim_index = 0;
-    obj->b.work0[HOP_MARE] = (uint8_t)((uint32_t)(int32_t)obj->b.rot_z >> 12);
-    obj->b.vy = (int32_t)0xFFEE0000;
-    obj->b.vx = -0x00024000;
-    w0_set16(obj, HOP_LANDS, 0);
-    obj->b.work0[HOP_AIRBORNE] = 0;
-    obj->b.work0[HOP_THROWN] = 0;
-    obj->b.work0[HOP_TIMER] = 0;
-    obj->b.work0[HOP_DELAY] = 4;
-    obj->b.vz = 0;
-    /* 0x0603CE70: a drawing slot for its shading. */
-    obj->handler = hopper_handler;
-    obj->handler_id = 0x060BD0A0u;
-}
-
 /* ---- Ocean (stage 6): the launcher (PRG4P 0x060B0C58 / 0x060B0C7C) ----
  * Touching it sends NiGHTS dashing away from it, along the course, and
  * throws the child up. obj+0 holds its radius, 16.16; obj+15 (anim_timer)
@@ -2274,39 +1960,22 @@ static void player_hurt_handler(struct obj_sys *sys, struct obj_node *obj, void 
     player_hurt_step_handler(sys, obj, user);
 }
 
+int player_is_hurt(const struct stage_play *sp)
+{
+    return sp->pl_obj->handler == player_hurt_handler || sp->pl_obj->handler == player_hurt_step_handler;
+}
+
+void player_hurt_begin(struct stage_play *sp)
+{
+    sp->pl_obj->handler = player_hurt_handler;
+    sp->pl_obj->handler_id = 0x0602543A;
+}
+
 void player_be_hurt(struct stage_play *sp)
 {
-    struct obj_node *pl = sp->pl_obj;
-    if (pl->handler == player_hurt_handler || pl->handler == player_hurt_step_handler || sp->pl.hit_cooldown)
-        return;
-    pl->handler = player_hurt_handler;
-    pl->handler_id = 0x0602543A;
+    if (!player_is_hurt(sp) && !sp->pl.hit_cooldown)
+        player_hurt_begin(sp);
 }
-
-int stage_enemy_hit(struct stage_play *sp)
-{
-    struct obj_node *pl = sp->pl_obj;
-    if (sp->live.invulnerable || pl->handler != player_handler ||
-        sp->pl.mode != PLAYER_MODE_FLIGHT || (sp->pl.flags & PLAYER_INPUT_LOCK))
-        return 0;
-    sp->live.invulnerable = 120;
-    pl->handler = player_hurt_handler;
-    pl->handler_id = 0x0602543A;
-    return 1;
-}
-
-/* ---- Grabber (PRG1P 0x060B9390, PRG3P 0x060BBDDC, PRG6P 0x060B8B4C) ----
- * It walks along the course; when NiGHTS comes near it springs at him, and
- * if it touches him it carries him down to the ground, holding his input,
- * until he shakes free (pressing buttons) or it lands. */
-
-#define GRAB_STATE   4   /* obj+4 */
-#define GRAB_SPRINGS 5   /* obj+5: springs left before it rests */
-#define GRAB_MARE    6   /* obj+6 */
-#define GRAB_SHAKES  7   /* obj+7: buttons pressed while held */
-#define GRAB_STEPS   10  /* obj+10: steps since it last turned */
-#define GRAB_REST    11  /* obj+11: ticks before it springs again */
-#define GRAB_TIMER   12  /* obj+12 (s16) */
 
 /* math_sqrt32 (0x06007D10): square root, rounded down, always 16 steps. */
 static uint32_t stage_sqrt32(uint32_t v)
@@ -2328,7 +1997,7 @@ static uint32_t stage_sqrt32(uint32_t v)
 
 /* math_normalize2d (0x06007DC6): (x, y), 16.16, scaled to length 1. The
  * divider gets each value with its halves swapped below its high half. */
-static void stage_normalize2d(int32_t *x, int32_t *y)
+void stage_normalize2d(int32_t *x, int32_t *y)
 {
     uint32_t sq = (uint32_t)(((int64_t)*x * *x) >> 16) + (uint32_t)(((int64_t)*y * *y) >> 16);
     int32_t len = (int32_t)(stage_sqrt32(sq) << 8);
@@ -2337,19 +2006,11 @@ static void stage_normalize2d(int32_t *x, int32_t *y)
     *y = math_div64((int16_t)(uy >> 16), uy << 16 | uy >> 16, len);
 }
 
-static void grab_set_state(struct obj_node *obj, int8_t st)
-{
-    obj->b.work0[GRAB_STATE] = (uint8_t)st;
-    obj->b.anim_timer = 0;
-    obj->b.anim_index = 0;
-    w0_set16(obj, GRAB_TIMER, 0);
-}
-
 /* func_06018B1E: obj within sqrt(r2) units of the trail NiGHTS has drawn
  * since loop_tick cuts it there: a paraloop can only start after that
  * point. Returns -1 if so. (While D_060FFE70 > 0, the two-handed ribbon,
  * it returns 0; nothing in the demos sets it.) */
-static int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, int32_t r2)
+int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, int32_t r2)
 {
     if (sp->trail_mgr.loop_tick < 0) {
         return 0;
@@ -2379,558 +2040,6 @@ static int stage_trail_cut(struct stage_play *sp, const struct obj_node *obj, in
             return 0;
         }
     }
-}
-
-/* PRG6P 0x060B9358: NiGHTS within ahead units of it along the course and
- * dy of its height. */
-static int grab_sees_player(const struct stage_play *sp, const struct obj_node *obj,
-                            int32_t ahead, int32_t dy)
-{
-    const struct obj_node *pl = sp->pl_obj;
-    int32_t d = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
-                          pl->b.course, pl->b.course_pos);
-    ahead <<= 16;
-    if (d > ahead || -ahead > d) {
-        return 0;
-    }
-    if (obj->b.y > pl->b.y) {
-        return pl->b.y >= obj->b.y - dy;
-    }
-    return obj->b.y + dy > pl->b.y;
-}
-
-/* PRG6P 0x060B93A0: keeps it 24 units under the ceiling and 16 above the
- * ground (y grows downward). Returns 1 if it had to. */
-static int grab_clamp(const struct stage_play *sp, struct obj_node *obj)
-{
-    int32_t top, ground;
-    ground_height(&sp->ground, obj->b.x, obj->b.z, obj->b.y, &top, &ground);
-    top += 24 << 16;
-    ground -= 16 << 16;
-    if (top > obj->b.y) {
-        obj->b.y = top;
-        return 1;
-    }
-    if (ground >= obj->b.y) {
-        return 0;
-    }
-    obj->b.y = ground;
-    return 1;
-}
-
-/* PRG6P 0x060B9168: a step along the course, the way it faces. Returns 1
- * when it should turn: it hit the ground or ceiling, or has gone 128 steps. */
-static int grab_walk(const struct stage_play *sp, struct obj_node *obj)
-{
-    if (grab_clamp(sp, obj)) {
-        obj->b.work0[GRAB_STEPS] = 0;
-        return 1;
-    }
-    obj->b.course_pos += (obj->b.draw_flags & 0x40u) ? 0x00028000 : -0x00028000;
-    if ((int8_t)obj->b.work0[GRAB_MARE] != sp->mare) {
-        return 0;
-    }
-    int8_t n = (int8_t)obj->b.work0[GRAB_STEPS];
-    if (n >= 127) {
-        obj->b.work0[GRAB_STEPS] = 0;
-        return 1;
-    }
-    obj->b.work0[GRAB_STEPS] = (uint8_t)(n + 1);
-    return 0;
-}
-
-/* PRG6P 0x060B920A: carries NiGHTS down, 48 units over it, locking his
- * input. Returns 1 once he is free (*hurt 1: it reached the ground and
- * threw him; 0: he shook free). */
-static int grab_carry(struct stage_play *sp, struct obj_node *obj, int *hurt)
-{
-    struct obj_node *pl = sp->pl_obj;
-    int32_t top, ground;
-    ground_height(&sp->ground, pl->b.x, pl->b.z, obj->b.y, &top, &ground);
-    if (ground - (16 << 16) < obj->b.y) {
-        /* 0x060B9288: on the ground, it throws NiGHTS back, hurt. */
-        pl->b.vx = (int32_t)((uint32_t)-pl->b.vx << 1);
-        pl->b.vy = (int32_t)((uint32_t)-pl->b.vy << 1);
-        pl->handler = player_hurt_handler;
-        pl->handler_id = 0x0602543Au;
-        for (int k = 0; k < 3; k++) {
-            /* A spark (func_06043F5A, drawing) from a random draw and
-             * four more of its own. */
-            for (int n = 0; n < 5; n++) {
-                stage_random(sp);
-            }
-            sfx_play(4, 1, 55);         /* PRG6P 0x060B92D2 */
-        }
-        *hurt = 1;
-        sp->grab_busy = 0;
-        return 1;
-    }
-    obj->b.y += 0x00028000;
-    pl->b.y = obj->b.y - 0x00300000;
-    obj->b.course_pos = pl->b.course_pos;
-    obj->b.course = pl->b.course;
-    w0_set16(pl, 4, 0);
-    pl->b.rot_z = 0;
-    obj->b.rot_z = (obj->b.draw_flags & 0x40u) ? -0x4000 : 0x4000;
-    sp->pl.flags |= PLAYER_INPUT_LOCK;
-    sp->pl.held = 0;
-    if (sp->gs.pad1.trig & 0x70u) {
-        obj->b.work0[GRAB_SHAKES]++;
-        if ((int8_t)obj->b.work0[GRAB_SHAKES] > 3) {
-            /* 0x060B92E8: shaken off. */
-            sfx_play(3, 3, 3);          /* PRG6P 0x060B92F8 */
-            sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
-            obj->b.work0[GRAB_REST] = 60;
-            obj->b.x -= pl->b.vx;
-            obj->b.y -= pl->b.vy;
-            obj->b.rot_z = 0;
-            *hurt = 0;
-            sp->grab_busy = 0;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* PRG6P 0x060B8BBC: the grabber. */
-static void grabber_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    struct stage_play *sp = user;
-    int8_t mare = (int8_t)obj->b.work0[GRAB_MARE];
-    if (sp->mare != mare) {
-        if (sp->mare > mare) {
-            obj_free(sys, obj);   /* and its drawing slot (0x06035FE4) */
-        }
-        return;
-    }
-    if (obj->spawn_slot != 0u && sp->spawn.slots[obj->spawn_slot - 1u].state == -128) {
-        sp->spawn.slots[obj->spawn_slot - 1u].state = 1;
-        obj_free(sys, obj);
-        return;
-    }
-    struct obj_node *pl = sp->pl_obj;
-    if (sp->gs.freeze != 0) {
-        goto draw;
-    }
-    if ((int8_t)obj->b.work0[GRAB_STATE] == -34) {
-        /* Live flight moves caught enemies to the effects list after this pass. */
-        return;
-    }
-    int hit = stage_paraloop_hit(sp, obj, 20);
-    if (hit >= 0) {
-        /* 0x060B8C60: caught in a paraloop (spun by func_0603C4C4). */
-        obj->b.draw_flags = 0;
-        obj->b.work0[0] = (uint8_t)hit;
-        sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
-        obj->b.work0[GRAB_STATE] = (uint8_t)-34;
-        obj->b.anim_timer = 0;
-        obj->b.anim_index = 0;
-        obj->b.rot_x = 0x0100;
-        return;
-    }
-    if (obj->b.draw_flags & 4u) {
-        /* Dash recoil is handled with the other enemies in live.c. */
-        return;
-    }
-    if (obj->b.draw_flags & 2u) {
-        obj->b.work0[GRAB_STATE] = (uint8_t)-2;   /* held by NiGHTS */
-        goto offer;
-    }
-    if ((int8_t)obj->b.work0[GRAB_STATE] < 0) {
-        grab_set_state(obj, 0);
-    }
-    int8_t st = (int8_t)obj->b.work0[GRAB_STATE];
-    const struct enemy_type *type = enemy_type_for(sp->gs.stage, obj->handler_id);
-    spr_anim_step(sp, obj, enemy_script(sp, type, st));
-    switch (st) {
-    case 0:     /* 0x060B8E6C: walking */
-        if (grab_walk(sp, obj)) {
-            grab_set_state(obj, 1);
-        }
-        if (w0_s16(obj, GRAB_TIMER) != 0) {
-            w0_set16(obj, GRAB_TIMER, (int16_t)(w0_s16(obj, GRAB_TIMER) - 1));
-            break;
-        }
-        if (stage_trail_cut(sp, obj, 36) == -1) {
-            grab_set_state(obj, 7);
-            break;
-        }
-        if (grab_sees_player(sp, obj, 105, 0x00600000) && obj->b.work0[GRAB_REST] == 0u) {
-            grab_set_state(obj, 3);
-            w0_set16(obj, GRAB_TIMER, 8);
-            obj->b.work0[GRAB_SPRINGS] = 3;
-        }
-        break;
-    case 1:     /* 0x060B8ED8: turning round */
-        if (obj->b.anim_index == 5u) {
-            obj->b.draw_flags ^= 0x40u;
-            grab_set_state(obj, 0);
-        }
-        break;
-    case 3: {   /* 0x060B8EEE: crouching to spring at NiGHTS */
-        int16_t t = (int16_t)(w0_s16(obj, GRAB_TIMER) - 1);
-        w0_set16(obj, GRAB_TIMER, t);
-        if (t > 0) {
-            break;
-        }
-        int32_t dx = path_dist(&sp->path, obj->b.course, obj->b.course_pos,
-                               pl->b.course, pl->b.course_pos);
-        int32_t dy = pl->b.y - obj->b.y;
-        obj->b.rot_z = math_atan2(dx, dy);
-        stage_normalize2d(&dx, &dy);
-        obj->b.vx = (int32_t)((uint32_t)dx << 3);
-        obj->b.vy = (int32_t)((uint32_t)dy << 3);
-        grab_set_state(obj, 2);
-        obj->b.work0[GRAB_SHAKES] = 0;
-        w0_set16(obj, GRAB_TIMER, 36);
-        goto draw;
-    }
-    case 2:     /* 0x060B8F5C: springing */
-        if (((uint32_t)pl->b.work64 >> 24) != 0u || sp->pl.mode == PLAYER_MODE_HOLD ||
-            sp->pl.mode == 20u || sp->grab_busy != 0u || pl->b.work0[6] != 0u) {
-            goto rest;
-        }
-        if (grab_sees_player(sp, obj, 21, 0x00180000)) {
-            if (sp->pl.dash_timer != 0u) {
-                obj->b.draw_flags |= 4;  /* 0x060B9068: dash knockback */
-                return;
-            }
-            sfx_play(3, 3, 2);          /* PRG6P 0x060B903C */
-            grab_set_state(obj, 4);
-            obj->b.work0[GRAB_SHAKES] = 0;
-            goto draw;
-        }
-        if (stage_trail_cut(sp, obj, 36) == -1) {
-            grab_set_state(obj, 7);
-        } else {
-            int16_t t = (int16_t)(w0_s16(obj, GRAB_TIMER) - 1);
-            w0_set16(obj, GRAB_TIMER, t);
-            if (t <= 0) {
-                obj->b.work0[GRAB_SPRINGS]--;
-                if (obj->b.work0[GRAB_SPRINGS] == 0u) {
-                    goto rest;
-                }
-                grab_set_state(obj, 3);
-                w0_set16(obj, GRAB_TIMER, 10);
-            }
-        }
-        goto spring;
-    rest:
-        grab_set_state(obj, 0);
-        w0_set16(obj, GRAB_TIMER, 100);
-        obj->b.rot_z = 0;
-    spring:
-        obj->b.course_pos += obj->b.vx;
-        obj->b.y += obj->b.vy;
-        if (grab_clamp(sp, obj)) {
-            obj->b.vy = -obj->b.vy;
-        }
-        goto draw;
-    case 4: {   /* 0x060B9094: holding NiGHTS */
-        int hurt;
-        pl->b.work64 = (int32_t)(((uint32_t)pl->b.work64 & 0x00FFFFFFu) | (60u << 24));
-        sp->grab_busy = 1;
-        if (pl->b.work0[6] != 0u) {
-            /* The child: goes on to 0x060B90C4 with r14 as it was. Not
-             * ported; the child can't reach it. */
-            goto draw;
-        }
-        if (grab_carry(sp, obj, &hurt)) {
-            grab_set_state(obj, hurt ? 6 : 5);
-        }
-        goto draw;
-    }
-    case 5:     /* 0x060B90EA: resting after NiGHTS shook free */
-        if ((int8_t)obj->b.work0[GRAB_REST] > 0) {
-            obj->b.work0[GRAB_REST]--;
-            if (obj->b.work0[GRAB_REST] != 0u) {
-                goto draw;
-            }
-        }
-        obj->b.work0[GRAB_REST] = 0;
-        grab_set_state(obj, 0);
-        w0_set16(obj, GRAB_TIMER, 100);
-        goto draw;
-    case 6:     /* 0x060B910E: gone, after throwing NiGHTS */
-        sp->pl.flags &= (uint8_t)~PLAYER_INPUT_LOCK;
-        if (obj->spawn_slot != 0u) {
-            sp->spawn.slots[obj->spawn_slot - 1u].state = -2;
-        }
-        obj_free(sys, obj);
-        return;
-    case 7:     /* 0x060B9138: cut the trail: shrinks back */
-        if (obj->b.anim_index > 5u) {
-            /* Trail-cut offsets follow the sprite set in each overlay. */
-            const uint8_t *d = stage_mem(sp, obj->b.gfx + 0xADCu + 32u, 8u);
-            if (d) {
-                obj->b.x -= (int32_t)be32(d);
-                obj->b.y -= (int32_t)be32(d + 4);
-            }
-            obj->b.rot_z = 0;
-            grab_set_state(obj, 0);
-        }
-        break;
-    }
-offer:
-    touch_add(&sp->touch, obj, 40, 0x100u);
-draw:
-    if (sp->gs.draw_pass != 0u) {
-        path_place_obj(&sp->path, obj);
-    }
-}
-
-/* PRG6P 0x060B8B4C: the grabber's init. */
-static void grabber_init_handler(struct obj_sys *sys, struct obj_node *obj, void *user)
-{
-    (void)sys;
-    struct stage_play *sp = user;
-    sp->grab_busy = 0;
-    const struct enemy_type *type = enemy_type_for(sp->gs.stage, obj->handler_id);
-    obj->b.gfx = PRG_OVERLAY_BASE + type->gfx;
-    obj->b.rot_x = 0x0100;
-    obj->b.work0[GRAB_STATE] = 0;
-    obj->b.anim_timer = 0;
-    obj->b.anim_index = 0;
-    w0_set16(obj, GRAB_TIMER, 0);
-    obj->b.work0[GRAB_MARE] = (uint8_t)((uint32_t)(int32_t)obj->b.rot_z >> 12);
-    obj->b.rot_z = 0;
-    /* 0x0603CE70: a drawing slot for its shading. */
-    obj->handler = grabber_handler;
-    obj->handler_id += 0x70;
-}
-
-/* PRG3P 0x060BB71C, PRG4P 0x060BC5A4, PRG5P 0x060BB540. The
- * same enemy floats along a course, turns to face the player, closes in
- * and strikes. States 2..4 interact with Nightopians, still unported. */
-enum strike_state { FLOATING = 0, SWING = 1, TURNING = 5, APPROACH = 6, HELD = 7 };
-
-static void enemy_state(struct obj_node *o, unsigned state, int ticks)
-{
-    o->b.work0[4] = 4*state;
-    o->b.anim_index = o->b.anim_timer = 0;
-    w0_set16(o, 6, ticks);
-}
-
-static void striker_step(struct stage_play *sp, struct obj_node *o, int32_t d, int t)
-{
-    struct obj_body *b = &o->b;
-    struct obj_body *pl = &sp->pl_obj->b;
-    int face = (int8_t)b->work0[5];
-    int32_t dy = pl->y - b->y;
-    switch (b->work0[4] / 4) {
-    case FLOATING: {
-        if (t <= 0) {
-            if ((d ^ face) <= 0) enemy_state(o, TURNING, 35);
-            else if (stage_obj_near_player(sp, b->x, b->y, b->z, 200 << 16) >= 0)
-                enemy_state(o, APPROACH, 30);
-        }
-        b->y += b->vy;
-        int16_t phase = w0_s16(o, 8) + 127;
-        w0_set16(o, 8, phase);
-        int32_t sn, cs;
-        math_sincos(phase, &sn, &cs);
-        b->course_pos += sn * 4;
-        b->rot_z -= b->rot_z >> 4;
-        break;
-    }
-    case TURNING:
-        if (t <= 0) {
-            b->draw_flags ^= 0x40;
-            b->work0[5] = (uint8_t)-face;
-            enemy_state(o, FLOATING, 180);
-        }
-        break;
-    case APPROACH:
-        if (t <= 0) {
-            enemy_state(o, SWING, 39);
-            sfx_play(3, 3, 1);
-        }
-        b->course_pos += d > 0 ? 0xE000 : -0xE000;
-        b->y += dy > 0 ? 0xA000 : -0xA000;
-        break;
-    case SWING:
-        if (t <= 0) enemy_state(o, FLOATING, 45);
-        /* PRG3P 0x060BBBF0. The leading half of the arc hits above
-         * the enemy and the trailing half below it. */
-        if (t > 0 && t <= 19 && ((dy > 0) == (t <= 14)) && (d ^ face) > 0 &&
-            !((uint32_t)pl->work64 >> 24) && !sp->pl.hit_cooldown && !sp->pl.dash_timer &&
-            stage_obj_near_player(sp, b->x, b->y, b->z, 88 << 16) >= 0) {
-            if (stage_enemy_hit(sp)) {
-                pl->vx = face * 0x40000;
-                pl->vy = (int32_t)(0u - (uint32_t)pl->vy * 4u);
-            }
-        }
-        break;
-    case HELD:
-        if (t < 0) {
-            b->work0[5] = (uint8_t)-1;
-            b->vy = 0x8000;
-            enemy_state(o, FLOATING, 180);
-        }
-        break;
-    }
-}
-
-/* PRG2P 0x060BC7AE, PRG5P 0x060BBC56, PRG6P 0x060B942E.
- * On an approaching pass it matches speed, spins as it brakes, then
- * attacks. States 4, 5 and 7 depend on the Nightopian simulation. */
-enum chase_state { DRIFT, PURSUIT, CHARGE, ATTACK, CHASE_HELD = 6 };
-
-static void chase_state(struct obj_node *o, enum chase_state state, int ticks)
-{
-    enemy_state(o, state, ticks);
-    o->b.work0[5] = 0;
-    if (state == DRIFT) {
-        o->b.vx = 0;
-        o->b.rot_z = 0;
-        w0_set16(o, 8, 12);
-    }
-}
-
-static void chase_step(struct stage_play *sp, struct obj_node *o, const struct enemy_type *e,
-                       int32_t d, int t)
-{
-    struct obj_body *b = &o->b;
-    struct obj_body *pl = &sp->pl_obj->b;
-    const int8_t *wave = (const int8_t *)stage_mem(sp, PRG_OVERLAY_BASE + e->init - 14, 14);
-    if (!wave) return;
-    unsigned dist = d < 0 ? 0u - (unsigned)d : (unsigned)d;
-    int state = b->work0[4] / 4;
-    switch (state) {
-    case DRIFT:
-    case PURSUIT: {
-        if (state == DRIFT) {
-            if (t < 0) {
-                w0_set16(o, 6, 0);
-                if (dist <= (200 << 16) && !pl->work0[6] && (d ^ pl->vx) < 0 &&
-                    (pl->vx > 0x20000 || pl->vx < -0x20000)) {
-                    b->vz = d;
-                    b->vx = pl->vx - (pl->vx >> 2) + (pl->vx < 0 ? -0x20000 : 0x20000);
-                    b->vy = 0;
-                    chase_state(o, PURSUIT, 180);
-                    break;
-                }
-            }
-            b->vx += w0_s16(o, 8) * 256;
-            if (b->vx > 0x20000 || b->vx < -0x20000) w0_set16(o, 8, -w0_s16(o, 8));
-        } else {
-            if (dist > (1024 << 16)) {
-                chase_state(o, DRIFT, 120);
-                break;
-            }
-            if (t < 0 || (d ^ b->vz) < 0 || (t <= 90 && b->vx >= -0x20000 && b->vx <= 0x20000)) {
-                t = 30;
-                chase_state(o, CHARGE, t);
-            }
-            b->vz = d;
-            if (!(t & 47)) b->vx = (b->vx >> 1) + ((pl->vx - (pl->vx >> 2)) >> 1);
-            if (!(t & 15)) {
-                /* The original varies pursuit height using the Saturn pool address. */
-                unsigned addr = 0x060D0010u + 96u * obj_index(&sp->gs.objs, o);
-                int16_t seed = (int16_t)((addr & 0xff00) | ((addr >> 16) & 255));
-                int offset = (100 << 16) + seed * 128;
-                b->vy = (pl->y + (b->y > pl->y ? offset : -offset) - b->y) >> 5;
-            }
-        }
-        if (++b->work0[5] == 28) b->work0[5] = 0;
-        unsigned phase = b->work0[5] / 4;
-        b->course_pos += b->vx + (int16_t)(b->vx >> 10) * wave[phase];
-        b->y += state == DRIFT ? wave[7+phase] * 2048 : b->vy + wave[7+phase] * 4096;
-        break;
-    }
-    case CHARGE: {
-        if (dist > (500 << 16)) {
-            chase_state(o, DRIFT, 0);
-            break;
-        }
-        if (t < 0) {
-            chase_state(o, ATTACK, 120);
-            sfx_play(3, 3, 4);
-        }
-        int32_t old = b->vx;
-        b->vx -= b->vx >> 5;
-        if ((old ^ b->vx) & 3) b->rot_z += b->vx > 0 ? 128 : -128;
-        b->course_pos += b->vx;
-        break;
-    }
-    case ATTACK:
-        b->rot_z = 0;
-        if (dist > (500 << 16) || t < 0) {
-            chase_state(o, DRIFT, 120);
-            break;
-        }
-        if (!((uint32_t)pl->work64 >> 24) && !pl->work0[6] && !sp->pl.hit_cooldown &&
-            !sp->pl.dash_timer && stage_obj_near_player(sp, b->x, b->y, b->z, 50 << 16) >= 0 &&
-            stage_enemy_hit(sp)) {
-            pl->vx = pl->vx > 0 ? -0x50000 : 0x50000;
-            pl->vy = pl->vy > 0 ? -0x50000 : 0x50000;
-            t = 24;
-            w0_set16(o, 6, t);
-        }
-        if (!(t & 15)) sfx_play(3, 3, 4);
-        break;
-    case CHASE_HELD:
-        if (t < 0) chase_state(o, DRIFT, 120);
-        break;
-    }
-}
-
-static void scripted_enemy_handler(struct obj_sys *sys, struct obj_node *o, void *user)
-{
-    struct stage_play *sp = user;
-    struct obj_body *b = &o->b;
-    const struct obj_body *pl = &sp->pl_obj->b;
-    if (spawn_check_despawn(&sp->spawn, sys, o) || b->work0[10] != sp->mare) return;
-    const struct enemy_type *e = enemy_type_for(sp->gs.stage, o->handler_id);
-    int chase = e->motion == CHASE;
-    if (!chase && !near_2d(b->x - pl->x, b->z - pl->z, 0x10000)) return;
-    if (!sp->gs.freeze) {
-        if (b->draw_flags & 4) return;  /* knocked away */
-        if (b->draw_flags & 2) {
-            if (chase && b->work0[4] != 4*CHASE_HELD) chase_state(o, CHASE_HELD, 180);
-            if (!chase && b->work0[4] != 4*HELD) enemy_state(o, HELD, 180);
-        }
-        touch_add(&sp->touch, o, chase ? 40 : 48, 0x100);
-        int t = w0_s16(o, 6) - 1;
-        w0_set16(o, 6, t);
-        int32_t d = path_dist(&sp->path, b->course, b->course_pos, pl->course, pl->course_pos);
-        if (chase) chase_step(sp, o, e, d, t);
-        else striker_step(sp, o, d, t);
-    }
-    if (chase && b->work0[4] == 4*CHARGE) b->frame = 0;
-    else spr_anim_step(sp, o, enemy_script(sp, e, b->work0[4] / 4));
-    if (sp->gs.draw_pass) {
-        if (chase) b->draw_flags = (b->draw_flags & ~0x40) | (b->vx >= 0 ? 0x40 : 0);
-        path_place_obj(&sp->path, o);
-        int32_t top, floor;
-        ground_height(&sp->ground, b->x, b->z, b->y, &top, &floor);
-        int clearance = (chase ? 60 : 80) << 16;
-        top += clearance;
-        floor -= clearance;
-        if (b->y > floor || b->y < top) {
-            b->y = b->y > floor ? floor : top;
-            if (!chase) b->vy = -b->vy;
-        }
-    }
-}
-
-static void scripted_enemy_init(struct obj_sys *sys, struct obj_node *o, void *user)
-{
-    (void)sys;
-    const struct stage_play *sp = user;
-    const struct enemy_type *e = enemy_type_for(sp->gs.stage, o->handler_id);
-    o->b.work0[10] = ((uint16_t)o->b.rot_z >> 12) & 3;
-    o->b.rot_z = 0;
-    o->b.rot_x = 0x100;
-    o->b.frame = -1;
-    o->b.gfx = PRG_OVERLAY_BASE + e->gfx;
-    if (e->motion == CHASE) chase_state(o, DRIFT, 0);
-    else {
-        o->b.work0[5] = (uint8_t)-1;
-        o->b.vy = 0x8000;
-        enemy_state(o, FLOATING, 180);
-    }
-    o->handler = scripted_enemy_handler;
 }
 
 /* func_0601762C: point-in-shape test (returns 0 if inside, -1 if outside). */
@@ -3320,26 +2429,13 @@ static void stage_spawn_bind(struct obj_node *obj, uint16_t record_idx, void *us
         obj->handler = launcher_init_handler;
         return;
     }
-    if (sp->gs.stage == 2 && obj->handler_id == 0x060BD020u) {
-        obj->handler = hopper_init_handler;
-        return;
-    }
     if (sp->gs.stage == 10 &&
         (obj->handler_id == 0x060BBBB0u || obj->handler_id == 0x060BBBB6u)) {
         obj->handler = magnet_init_handler;
         return;
     }
     if (museum_bind(sp, obj) || palace_bind(obj) || wind_bind(obj) || item_bind(obj) || booster_bind(obj) || ring_bind(obj) ||
-        object_bind(sp, obj) || solid_bind(sp, obj)) {
-        return;
-    }
-    const struct enemy_type *e = enemy_type_for(sp->gs.stage, obj->handler_id);
-    if (e && e->motion == GRAB) {
-        obj->handler = grabber_init_handler;
-        return;
-    }
-    if (e && (e->motion == STRIKE || e->motion == CHASE) && sp->live.status) {
-        obj->handler = scripted_enemy_init;
+        object_bind(sp, obj) || solid_bind(sp, obj) || enemy_bind(sp, obj)) {
         return;
     }
     obj->handler = stage_obj_stub_handler;
@@ -3596,9 +2692,8 @@ static void nightmaren_orbit(struct stage_play *sp, int32_t r_int,
     orbit_step(&o, r_int, cx, cy, cz);
 }
 
-/* func_060349D0: the unit vector along d (16.16), and |d| in whole units.
- * At |d| = 0 the divider overflows, as the game's does. */
-static uint32_t unit_vector(int32_t dx, int32_t dy, int32_t dz, int32_t out[3])
+/* At |d| = 0 the divider overflows, as the game's does. */
+uint32_t unit_vector(int32_t dx, int32_t dy, int32_t dz, int32_t out[3])
 {
     int64_t sum = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
     uint32_t dist = math_sqrt((uint32_t)((uint64_t)sum >> 32));
@@ -4023,6 +3118,7 @@ static void stage_init(struct stage_play *sp, const struct stage_files *f,
     sp->nightmaren.ang0 = 0x4000u;
     sp->nightmaren.ang1 = 0x4000u;
     sp->nightmaren.ang2 = 0x4000u;
+    alife_init(sp, f->al, f->al_size);
     sp->path.prg_buf = f->prg;
     sp->path.prg_size = f->prg_size;
     sp->path.prg_base = PRG_OVERLAY_BASE;

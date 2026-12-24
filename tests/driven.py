@@ -324,7 +324,7 @@ static void act(struct stage_play *sp, const char *what, const int *v)
 }
 
 /* files as test_game_port.stage_files, then the loading frames, the ticks, the feed, the steps,
- * the stage and what put() replaces */
+ * the stage, what put() replaces and AL*P */
 int main(int argc, char **argv)
 {
     static struct stage_play sp;
@@ -332,7 +332,7 @@ int main(int argc, char **argv)
     static struct { int tick; char what[8]; int v[10]; } steps[256];
     int n_steps = 0;
     struct stage_files f;
-    if (argc != 17) return 2;
+    if (argc != 18) return 2;
     FILE *feed = fopen(argv[13], "r"), *script = fopen(argv[14], "r");
     if (!feed || !script) return 2;
     while (n_steps < 256 && fscanf(script, "%d %7s", &steps[n_steps].tick, steps[n_steps].what) == 2) {
@@ -352,6 +352,7 @@ int main(int argc, char **argv)
     f.pltex = slurp(argv[8], &f.pltex_size);
     f.pcom = slurp(argv[9], &f.pcom_size);
     f.rd = slurp(argv[10], &f.rd_size);
+    f.al = slurp(argv[17], &f.al_size);
     f.vdp1_vram = vram;
     sfx_route(&sink);
     replaces = (uint32_t)strtoul(argv[16], NULL, 0);
@@ -414,15 +415,15 @@ def build(tmp):
 
 def run_port(exe, scenes, name, game, ticks, steps):
     """[(objects.Tick, player line)]"""
-    from test_game_port import stage_files
+    from test_game_port import alife_file, stage_files
     tag = exe + "." + "".join(c if c.isalnum() else "_" for c in name)
     with open(tag + ".feed", "w") as f:
-        f.write(objects.feed({"first": game["first"], "ticks": ticks}))
+        f.write(objects.feed(scenes.stage, {"first": game["first"], "ticks": ticks}))
     with open(tag + ".steps", "w") as f:
         for at, what, args in steps:
             f.write("%d %s %s\n" % (at, what, " ".join(map(str, list(args) + [0] * (10 - len(args))))))
     r = subprocess.run([exe, *stage_files(scenes.stage), str(game["loading_frames"]), str(len(ticks)), tag + ".feed",
-                        tag + ".steps", str(scenes.stage), str(scenes.replaces)], capture_output=True, text=True, timeout=60)
+                        tag + ".steps", str(scenes.stage), str(scenes.replaces), alife_file(scenes.stage)], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise SystemExit("driven: %s: the port stopped (%d) %s" % (name, r.returncode, r.stderr[-300:]))
     run, tick, who = [], objects.Tick(), None
@@ -471,7 +472,7 @@ def compare(exe, scenes, handlers, game, name):
                 bad.append((at, what, a, b))
         for h, n in handlers.items():
             a = sorted((objects.game_node(b, n), objects.game_work0(b, n)) for _, _, _, hh, b in g["nodes"] if hh == h)
-            b = sorted((f, objects.game_work0(bytes(w), n)) for _, hh, f, w in p.nodes if hh == h)
+            b = sorted((objects.port_node(f, n), objects.game_work0(bytes(w), n)) for _, hh, f, w in p.nodes if hh == h)
             seen[n] = seen.get(n, 0) + len(a)
             if a != b:
                 bad.append((at, n, *next(((x, y) for x, y in zip(a, b) if x != y), (len(a), len(b)))))
@@ -484,7 +485,7 @@ def compare(exe, scenes, handlers, game, name):
             if a.get(n) != b.get(n):
                 bad.append((at, "drawing of " + n, *next(((x, y) for x, y in zip(a.get(n, ()), b.get(n, ())) if x != y),
                                                         (len(a.get(n, ())), len(b.get(n, ()))))))
-        a = [s[1:] for s in g["sounds"] if s[0] in SITES]
+        a = [s[1:] for s in g["sounds"] if s[0] in SITES or objects.of_an_enemy(scenes.stage, s[0])]
         seen["sounds"] = seen.get("sounds", 0) + len(a)
         if a != p.sounds:
             bad.append((at, "sounds", a, p.sounds))

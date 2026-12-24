@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "alife.h"
 #include "boss.h"
 #include "camera.h"
 #include "fade.h"
@@ -53,6 +54,8 @@ struct stage_files {
     uint32_t plmot_size;
     const uint8_t *demo;     /* DEMO*.BIN */
     uint32_t demo_size;
+    const uint8_t *al;       /* AL*P.BIN, at 0x06080000 before PCOMH; or NULL: no Nightopians */
+    uint32_t al_size;
 };
 
 /* player_trail: where NiGHTS has been, a point a tick. */
@@ -182,6 +185,8 @@ struct stage_play {
     int32_t push_vx;         /* GBR_PUSH_VX (0x240) */
     int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
     struct touch_list touch; /* D_060FB7F8 */
+    struct alife_state alife;
+    uint8_t plain_enemies;   /* fewer enemy animations: the DSi's texture memory hasn't room for all */
     int8_t mare;             /* play_state[4] (D_060FFE50): the mare being played */
     int8_t mares_done;       /* play_state[3]: how many are done: 4 at the dream's end */
     uint8_t hopper_calm;     /* PRG2P D_060BD01C: Snow's snowmen stop throwing */

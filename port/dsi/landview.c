@@ -80,7 +80,8 @@ static bool load_stage(unsigned stage, bool live)
     free((void *)files.demo);
     free((void *)files.rd_hdr);
     free((void *)files.rd);
-    files.prg = files.demo = files.rd_hdr = files.rd = NULL;
+    free((void *)files.al);
+    files.prg = files.demo = files.rd_hdr = files.rd = files.al = NULL;
 
     if (!files.nights)
         files.nights = load("0NIGHTS", &files.nights_size);
@@ -99,6 +100,8 @@ static bool load_stage(unsigned stage, bool live)
         snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
         files.demo = load(name, &files.demo_size);
     }
+    snprintf(name, sizeof name, "AL%uP.PRS", stage / 2 + 1);
+    files.al = load(name, &files.al_size);
     snprintf(name, sizeof name, "RD%uP.PRS", stage / 2 + 1);
     files.rd = load(name, &files.rd_size);
     snprintf(name, sizeof name, "RD%uPH.PRS", stage / 2 + 1);
@@ -143,6 +146,7 @@ static bool restart_stage(bool live)
     };
     begin_models();
     play.draw = &body_draw;
+    play.plain_enemies = 1;
     play.live.panel = live;                 /* the counts go on the lower screen */
     return true;
 }
@@ -188,21 +192,13 @@ bool landview_enter(bool live)
     vdp1_gx_upload_land(l, state.cmdsize, state.cmdpmod);
     unsigned land_used, dropped;
     vdp1_gx_tex_stats(&land_used, &dropped);
-    /* Only these sets are drawn so far. Uploading the entire stage table
+    /* Only these sets are drawn. Uploading the entire stage table
      * would exhaust texture banks A and C before reaching the items. */
-    /* The recordings draw all of the bodies; live_textures picks live flight's. */
-    for (unsigned i = 0; !live && i < play.tex.boot_models; i++)
-        vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
-    for (unsigned i = 0; !live && i < play.tex.boot_frames && i < TEX_FRAMES_MAX; i++)
-        vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
     if (stage == 0)                         /* PRG1P 0x060B837A, 840C, 8464 */
         upload_sprites(0x181, 0x18A);
     if (stage == 6)                         /* PRG4P 0x060BBAD6, frames 0..7 */
         upload_sprites(0x218, 0x220);
-    if (live)
-        live_textures(&play, upload_entry);
-    else
-        object_textures(&play, upload_entry);
+    live_textures(&play, upload_entry);
     vdp1_gx_upload_end();
     unsigned used;
     vdp1_gx_tex_stats(&used, &dropped);

@@ -45,7 +45,6 @@ SITES = {
     0x060BEDEA, 0x060BEE20, 0x060BEE6C,    # and its tricks
     0x060BEE98, 0x060BEEF0, 0x060BF168,
     0x060260FE,                                        # a dash ended by a bounce
-    0x060B903C, 0x060B92D2, 0x060B92F8,                # Magnet grabber: grab, throw, shaken off
     0x060BBFEC,                                        # Magnet's magnet pops
     0x060254A0,                                        # NiGHTS hurt
     0x0601A30E, 0x0601A32E,                            # a link's note and side (score.c)
@@ -68,8 +67,9 @@ def check(exe, stage):
     calls = [(-1, c[0], c[1:]) for c in game["load_sounds"]]
     for t, tick in enumerate(game["ticks"]):
         calls += [(t, c[0], c[1:]) for c in tick["sounds"]]
-    ours = [(t, c) for t, site, c in calls if site in SITES]
-    others = Counter(site for _t, site, _c in calls if site not in SITES)
+    ported = lambda site: site in SITES or test_objects_port.of_an_enemy(stage, site)
+    ours = [(t, c) for t, site, c in calls if ported(site)]
+    others = Counter(site for _t, site, _c in calls if not ported(site))
     port = [(t, c) for t, tick in enumerate(test_objects_port.run_port(exe, stage, game), -1) for c in tick.sounds
             if not (c[0] == "start" and c[1] == NEAR)]
     return ours, port, others

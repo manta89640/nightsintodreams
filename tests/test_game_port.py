@@ -132,6 +132,7 @@ HARNESS_C = r"""
 #include "mtx.h"
 #include "stage.h"
 #include "panel.h"
+#include "enemies.h"
 #include "../platform/platform.h"
 #include "be.h"
 
@@ -723,7 +724,7 @@ static void test_enemy_attack(struct stage_play *sp, const struct stage_files *f
         if (chase && t == 2 && (b->work0[4] != 8 || b->frame != 0)) abort();
         if (!chase && t == 180 && b->work0[4] != 24) abort();
         if (!chase && t == 210 && b->work0[4] != 4) abort();
-        if ((sp->live.invulnerable != 0) != (t == hit_tick)) abort();
+        if (player_is_hurt(sp) != (t == hit_tick)) abort();
     }
     if (sp->pl_obj->handler_id != 0x0602543A || pl->vx != (chase ? -0x50000 : -0x40000) ||
         pl->vy != (chase ? 0x50000 : 0x40000)) abort();
@@ -754,7 +755,7 @@ static void test_grabber(struct stage_play *sp, const struct stage_files *f, int
         if (!stage_sprite_frame(sp, b->gfx, b->frame, require_uploaded)) abort();
         if (b->work0[4] != (t <= 8 ? 3 : t == 9 ? 2 : 4)) abort();
     }
-    /* A paraloop interrupts the grab and leaves exactly one scoring effect. */
+    /* A paraloop interrupts the grab; the points come at the end of its spiral. */
     struct obj_node loop = {0};
     loop.b = *b;
     loop.b.x -= 20 << 16;
@@ -762,12 +763,13 @@ static void test_grabber(struct stage_play *sp, const struct stage_files *f, int
     sp->paraloop = &loop;
     sp->paraloop_live = -1;
     live_tick(sp);
-    if (sp->live.enemies != 1 || sp->score.points != 200 || o->handler_id != 0x0603C594) abort();
+    if (sp->live.enemies != 1 || sp->score.points || (int8_t)b->work0[4] != -34) abort();
     sp->paraloop_live = 0;
     sp->paraloop = NULL;
-    int count = sys->count;
     for (int t = 0; t < 65; ++t) o->handler(sys, o, sp);
-    if (sys->count != count-1 || sp->score.points != 200) abort();
+    if (sp->score.points != 200) abort();
+    for (int i = sys->lists[OBJ_LIST_STAGE].head_idx; i >= 0; i = sys->pool[i].next_idx)
+        if (&sys->pool[i] == o) abort();
 }
 
 /* Isolate the objective transitions from steering. Visit each capture with
@@ -1250,8 +1252,17 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     /* The second screen, kept up part by part (and the first one without its counts). */
     static struct panel panel, fresh;
     static struct panel_art art;
-    memset(art.letters, 0x5A, sizeof art.letters);
-    for (unsigned i = 0; i < 16; i++) art.letter_colours[i] = (uint16_t)(i * 0x842);
+    static const char *const art_files[5] = {
+        DISC "files/0NIGHTS", DISC "prs/PLTEX.BIN", DISC "prs/SELECTH.BIN", DISC "prs/SELECT.BIN", DISC "prs/SELECT_S.BIN",
+    };
+    struct panel_file read[5];
+    for (int i = 0; i < 5; i++) {
+        uint32_t size;
+        read[i].p = slurp(art_files[i], &size);
+        read[i].size = size;
+    }
+    if (!panel_art_read(&art, &(struct panel_files){ read[0], read[1], read[2], read[3], read[4] })) abort();
+    for (int i = 0; i < 5; i++) free((void *)read[i].p);
     panel_init(&panel, sp, &art);
     sp->live.panel = pattern & 1;
     for (; tick < 7400 && sp->live.status == LIVE_FLYING; ++tick) {
@@ -1544,7 +1555,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "alife", "enemies", "dream_enemies", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
     "boss", "boss_valley")]
 
 
@@ -1555,7 +1566,7 @@ def build_harness(tmpdir):
         f.write(HARNESS_C)
     c_files = [src] + PORT_SOURCES
     cmd = ["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-           f"-I{PORT_COMMON}"] + c_files + ["-o", exe]
+           f"-I{PORT_COMMON}", f'-DDISC="{os.path.dirname(PRS_DIR)}/"'] + c_files + ["-o", exe]
     subprocess.run(cmd, check=True)
     return exe
 
@@ -2268,6 +2279,11 @@ def stage_files(stage):
             os.path.join(PRS_DIR, "PLTEX.BIN"),
             os.path.join(PRS_DIR, "PCOM.BIN"),
             os.path.join(PRS_DIR, "RD%dP.BIN" % (stage // 2 + 1))]
+
+
+def alife_file(stage):
+    """The dream's Nightopians, which the harnesses take apart from the rest."""
+    return os.path.join(PRS_DIR, "AL%dP.BIN" % (stage // 2 + 1))
 
 
 def test_stage_shading(exe):
