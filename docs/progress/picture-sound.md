@@ -21,7 +21,7 @@ Late pictures in 40 s of live flight in each of the six dreams (`make dsi LIVE_S
 |---|---|---|---|---|---|---|
 | Before | 8/1318, 20% | 3/1312, 16% | 3/1453, 22% | 6/1295, 25% | 13/1587, 13% | 2/1404, 22% |
 | With the fades | 6/1331, 20% | 4/1315, 16% | 6/1464, 21% | 14/1290, 25% | 0/1470, 16% | 2/1445, 21% |
-| With the nearby sounds | not measured | | | | | |
+| With the nearby sounds too | 6/1314, 20% | 3/1336, 16% | 5/1454, 20% | 8/1257, 25% | 4/1470, 15% | 3/1406, 21% |
 
 One boot check with the fades had 10 of 68 pictures late in "Live@0" (0 of 64 before), idle 9%
 (16%). The soak doesn't show it. Not looked into; see whether it comes back.
