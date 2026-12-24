@@ -483,22 +483,129 @@ static void hex_crc(const uint8_t *p, uint32_t n)
 }
 
 /* The player's draw this tick, as demo_trace records the game's. */
-static struct vdp1_cmd draw_cmds[1024];
-static int32_t draw_next[1024];
+#define DRAW_CMDS 4096
+static struct vdp1_cmd draw_cmds[DRAW_CMDS];
+static int32_t draw_next[DRAW_CMDS];
 static struct model_render_ctx draw_ctx;
+static struct sprite_ctx draw_sctx = { .mctx = &draw_ctx };
 static struct vdp1_zsort_list draw_zl;
 static uint8_t draw_vram[0x80000];
 static struct player_draw_part draw_parts[PLAYER_DRAW_MAX_PARTS];
+static void draw_object(struct player_draw_target *t, uint32_t key);
 static struct player_draw_target draw_target = {
-    .ctx = &draw_ctx, .zl = &draw_zl, .vram = draw_vram, .vram_size = sizeof draw_vram,
-    .parts = draw_parts,
+    .ctx = &draw_ctx, .sctx = &draw_sctx, .zl = &draw_zl, .vram = draw_vram,
+    .vram_size = sizeof draw_vram, .parts = draw_parts, .object = draw_object,
 };
 
-static void draw_begin(void)
+/* Each object's draw this tick: its key and where its commands start. */
+#define MAX_MARKS 512
+static struct { uint32_t key, first; } marks[MAX_MARKS];
+static unsigned n_marks;
+
+/* The game's cull parity as each object started, per draw tick: the
+ * port doesn't have every object that culls, so it is fed the game's. */
+struct parity_rec { uint32_t key; uint16_t parity; uint8_t used; };
+static struct parity_rec *parity_recs;
+static uint32_t *parity_tick_start, *parity_tick_n;
+static uint32_t parity_ticks;
+static uint32_t cur_tick;
+
+static void load_parity(const char *path, uint32_t ticks)
 {
-    vdp1_zsort_begin(&draw_zl, draw_cmds, draw_next, 1024, 1000, 0, 3);
+    uint32_t sz = 0;
+    uint8_t *b = slurp(path, &sz);
+    parity_tick_start = calloc(ticks + 1, 4);
+    parity_tick_n = calloc(ticks + 1, 4);
+    parity_recs = malloc(sz + 8);
+    parity_ticks = ticks;
+    uint32_t n = 0;
+    for (uint32_t o = 0; o + 8 <= sz;) {
+        uint32_t t = be32(b + o), k = be32(b + o + 4);
+        o += 8;
+        if (t < ticks) {
+            parity_tick_start[t] = n;
+            parity_tick_n[t] = k;
+        }
+        for (uint32_t i = 0; i < k; i++, o += 6) {
+            parity_recs[n].key = be32(b + o);
+            parity_recs[n].parity = be16(b + o + 4);
+            parity_recs[n].used = 0;
+            n++;
+        }
+    }
+    free(b);
+}
+
+static void draw_object(struct player_draw_target *t, uint32_t key)
+{
+    if (n_marks < MAX_MARKS) {
+        marks[n_marks].key = key;
+        marks[n_marks].first = t->zl->count;
+        n_marks++;
+    }
+    if (cur_tick < parity_ticks) {
+        struct parity_rec *r = parity_recs + parity_tick_start[cur_tick];
+        for (uint32_t i = 0; i < parity_tick_n[cur_tick]; i++, r++) {
+            if (r->key == key && !r->used) {
+                r->used = 1;
+                t->ctx->cull_parity = r->parity;
+                break;
+            }
+        }
+    }
+}
+
+/* The objects' commands as demo_trace records them. */
+static void write_objects(FILE *f, uint32_t tick)
+{
+    uint8_t h[8];
+    put32(h, tick);
+    put32(h + 4, n_marks);
+    fwrite(h, 1, 8, f);
+    for (unsigned i = 0; i < n_marks; i++) {
+        uint32_t end = i + 1 < n_marks ? marks[i + 1].first : draw_zl.count;
+        uint32_t n = end - marks[i].first;
+        put32(h, marks[i].key);
+        put16(h + 4, 0);
+        put16(h + 6, (uint16_t)n);
+        fwrite(h, 1, 8, f);
+        for (uint32_t k = marks[i].first; k < end; k++) {
+            const struct vdp1_cmd *c = &draw_cmds[k];
+            uint16_t w[16] = { c->ctrl, 0, c->pmod, c->colr, c->srca, c->size,
+                               (uint16_t)c->xa, (uint16_t)c->ya, (uint16_t)c->xb, (uint16_t)c->yb,
+                               (uint16_t)c->xc, (uint16_t)c->yc, (uint16_t)c->xd, (uint16_t)c->yd,
+                               c->grda, 0 };
+            uint8_t cb[36];
+            for (int j = 0; j < 16; j++)
+                put16(cb + j * 2, w[j]);
+            put32(cb + 32, (uint32_t)c->z_bucket << 16 | c->fine_z);
+            fwrite(cb, 1, 36, f);
+        }
+    }
+}
+
+static void draw_begin(const struct stage_play *sp)
+{
+    vdp1_zsort_begin(&draw_zl, draw_cmds, draw_next, DRAW_CMDS, 0x7FFF, 0, 3);
     draw_target.n_parts = 0;
     draw_target.n_gouraud = 0;
+    n_marks = 0;
+    /* The game's view: GBR_CAM_FOCAL, the overlay's far clip and fog. */
+    draw_ctx.focal = 0x100;
+    draw_ctx.far_clip = draw_ctx.far_clip_obj = sp->far_clip;
+    draw_ctx.fog_near = sp->fog_near;
+    draw_ctx.fog_scale = sp->fog_scale;
+    draw_ctx.fog_r = sp->fog_r;
+    draw_ctx.fog_g = sp->fog_g;
+    draw_ctx.fog_b = sp->fog_b;
+    draw_ctx.stage = sp->gs.stage;
+    draw_ctx.tick_count = sp->gs.tick_count;
+    draw_ctx.model_tex_table = sp->tex.model;
+    draw_ctx.model_tex_count = sp->tex.n_model;
+    draw_ctx.dyn_tex_slots = sp->dyn_tex;
+    draw_ctx.dyn_tex_count = 512;
+    draw_sctx.tex_table = sp->tex.sprite;
+    draw_sctx.tex_count = sp->tex.n_sprite;
 }
 
 static void print_state(const struct stage_play *sp, const char *tag)
@@ -567,6 +674,38 @@ static void print_state(const struct stage_play *sp, const char *tag)
     printf("\n");
 }
 
+static void print_textures(const struct stage_play *sp)
+{
+    static uint8_t tt[896 * 8];
+    for (int which = 0; which < 2; which++) {
+        const struct tex_entry *tab = which ? sp->tex.sprite : sp->tex.model;
+        unsigned max = which ? TEX_SPRITE_MAX : TEX_MODEL_MAX;
+        memset(tt, 0, sizeof tt);
+        for (unsigned i = 0; i < max && i < (which ? sp->tex.n_sprite : sp->tex.n_model); i++) {
+            put16(tt + i * 8, tab[i].srca);
+            put16(tt + i * 8 + 2, tab[i].size);
+            put16(tt + i * 8 + 4, tab[i].colr);
+            put16(tt + i * 8 + 6, tab[i].pad);
+        }
+        hex_crc(tt, max * 8);
+    }
+    uint8_t fr[TEX_FRAMES_MAX * 2];
+    memset(fr, 0, sizeof fr);
+    for (unsigned i = 0; i < sp->tex.n_frames && i < TEX_FRAMES_MAX; i++)
+        put16(fr + i * 2, sp->tex.frames[i]);
+    hex_crc(fr, sizeof fr);
+    /* The colour tables and pixels the loads wrote, and the cursors. */
+    static uint8_t loaded[0x80000];
+    uint32_t n = sp->tex.clut_ofs - 0x10000u;
+    memcpy(loaded, draw_vram + 0x10000, n);
+    memcpy(loaded + n, draw_vram + 0x19800, sp->tex.pix_ofs - 0x19800u);
+    hex_crc(loaded, n + sp->tex.pix_ofs - 0x19800u);
+    uint8_t cur[8];
+    put32(cur, sp->tex.pix_ofs);
+    put32(cur + 4, sp->tex.clut_ofs);
+    hex(cur, 8);
+}
+
 static void cmd_stage(char **a)
 {
     struct stage_files f;
@@ -581,17 +720,30 @@ static void cmd_stage(char **a)
     f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
     f.pcomh = slurp(a[6], &f.pcomh_size);
     f.pltex = slurp(a[7], &f.pltex_size);
+    f.rd_body = slurp(a[8], &f.rd_body_size);
+    f.pcom = slurp(a[9], &f.pcom_size);
     f.vdp1_vram = draw_vram;
-    int stage = atoi(a[8]), loading = atoi(a[9]), ticks = atoi(a[10]);
+    int stage = atoi(a[10]), loading = atoi(a[11]), ticks = atoi(a[12]);
+    load_parity(a[13], (uint32_t)ticks);
+    FILE *odraw = fopen(a[14], "wb");
     static struct stage_play sp;
     stage_demo_init(&sp, &f, (uint8_t)stage, loading);
+    printf("X");
+    print_textures(&sp);
+    printf("\n");
     sp.draw = &draw_target;
     print_state(&sp, "S");
     for (int t = 0; t < ticks; t++) {
-        draw_begin();
+        cur_tick = (uint32_t)t;
+        draw_begin(&sp);
+        int drew = sp.gs.draw_pass;
         stage_demo_tick(&sp);
         print_state(&sp, "T");
+        if (drew && odraw)
+            write_objects(odraw, (uint32_t)t);
     }
+    if (odraw)
+        fclose(odraw);
 }
 
 /* ---- Stage object spawner (func_060111D0, func_06011538, func_0601158C) ---- */
@@ -687,7 +839,7 @@ int main(int argc, char **argv)
         cmd_paths(argv[2], atoi(argv[3]));
     } else if (strcmp(argv[1], "math") == 0) {
         cmd_math();
-    } else if (strcmp(argv[1], "stage") == 0 && argc >= 11) {
+    } else if (strcmp(argv[1], "stage") == 0 && argc >= 17) {
         cmd_stage(argv + 2);
     } else if (strcmp(argv[1], "ground") == 0 && argc >= 5) {
         cmd_ground(argv[2], argv[3], atoi(argv[4]));
@@ -704,7 +856,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "player_draw", "light", "tex", "sfx")]
+    "spawn", "stage", "player_draw", "objdraw", "light", "tex", "sfx")]
 
 
 def build_harness(tmpdir):
@@ -1415,13 +1567,116 @@ def _first_diff(game, c_parts, fields):
     return None
 
 
-def replay_one(exe, stage, ticks):
+# What spawn_record (func_060114A8, D_060118B4) makes of each placement kind:
+# the handler a fixed kind gets, else the type record names it (kinds 3, 4
+# and 6).
+_KIND_HANDLER = {0: 0x0603CF3C, 1: 0x0603D108, 2: 0x0603D170, 5: 0x0603D000, 7: 0x0603CF50,
+                 8: 0x060C23B8, 9: 0x060C1398}
+
+
+def slot_types(stage):
+    """The first handler of each placed object of a stage (D_06011A24, D_06011AA4)."""
+    with open(os.path.join(FILES_DIR, "0NIGHTS"), "rb") as f:
+        nights = f.read()
+    with open(os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]), "rb") as f:
+        prg = f.read()
+
+    def rd(addr, n):
+        data, base = (prg, ADDR_PRG_OVERLAY) if addr >= ADDR_PRG_OVERLAY else (nights, 0x06004000)
+        return int.from_bytes(data[addr - base:addr - base + n], "big")
+    types, place = rd(0x06011A24 + 4 * stage, 4), rd(0x06011AA4 + 4 * stage, 4)
+    out = []
+    while not rd(place, 2) & 0x8000:
+        t = types + rd(place, 1) * 16
+        kind = rd(t + 14, 2)
+        out.append(_KIND_HANDLER.get(kind, rd(t + 8, 4) if kind == 6 else rd(t, 4)))
+        place += 16
+    return out
+
+
+def _masked_cmds(cmds):
+    """Commands without the words VDP1 doesn't read, which the game leaves
+    as the list buffer had them: a polygon's CMDSRCA and CMDSIZE, a normal
+    sprite's corners B-D, a scaled sprite's B and D (or, scaled about a zoom
+    point, where B is its size, C and D), and CMDGRDA without Gouraud
+    shading."""
+    out = bytearray(cmds)
+    for c in range(0, len(out), 36):
+        kind = out[c + 1] & 15
+        if kind >= 4:
+            out[c + 8:c + 12] = bytes(4)
+        elif kind == 0:
+            out[c + 16:c + 28] = bytes(12)
+        elif kind == 1 and out[c] & 15:
+            out[c + 20:c + 28] = bytes(8)
+        elif kind == 1:
+            out[c + 16:c + 20] = out[c + 24:c + 28] = bytes(4)
+        if not out[c + 5] & 4:
+            out[c + 28:c + 30] = bytes(2)
+    return bytes(out)
+
+
+def _objects(data):
+    """(key, commands) of each object in a tick's draw record."""
+    out, i = [], 0
+    while i < len(data):
+        key, n = int.from_bytes(data[i:i + 4], "big"), int.from_bytes(data[i + 6:i + 8], "big")
+        out.append((key, _masked_cmds(data[i + 8:i + 8 + 36 * n])))
+        i += 8 + 36 * n
+    return out
+
+
+def _by_key(objs):
+    out = {}
+    for key, cmds in objs:
+        out.setdefault(key, []).append(cmds)
+    return out
+
+
+def _odraw_stats(game_objs, port_objs, types):
+    """For each kind of object (the first handler of a placed object, else
+    the handler obj_run_list called): [the game's commands, its draws (an
+    object on a draw tick, with commands), those the port has too, the
+    commands of those the port draws the same, the first draw that isn't
+    (tick, key)]."""
+    stats = {}
+    for t, objs in game_objs.items():
+        port = _by_key(port_objs.get(t, []))
+        for key, draws in _by_key(objs).items():
+            kind = types[key] if key < len(types) else key
+            for k, cmds in enumerate(draws):
+                if not cmds:
+                    continue
+                s = stats.setdefault(kind, [0, 0, 0, 0, None])
+                s[0] += len(cmds) // 36
+                s[1] += 1
+                mine = port.get(key, [])
+                if k < len(mine) and mine[k]:
+                    s[2] += 1
+                    if mine[k] == cmds:
+                        s[3] += len(cmds) // 36
+                        continue
+                if s[4] is None:
+                    s[4] = (t, key)
+    return stats
+
+
+def _show_cmd(c):
+    f = struct.unpack(">HHHHHH8hHHi", c)
+    return "ctrl %04X pmod %04X colr %04X srca %04X size %04X  (%d,%d) (%d,%d) (%d,%d) (%d,%d) grda %04X z %d" % (
+        f[0], f[2], f[3], f[4], f[5], *f[6:14], f[14], f[16])
+
+
+def replay_one(exe, stage, ticks, show=None):
     """Runs the demo in the game (tools/sh2sys, cached) and in the port from
     the same start. Returns (ticks matched, ticks compared, first divergence
     or None, then the same two for the player's draw: the light manager, the
-    morph buffers, the parts drawn and their Gouraud colours); the start state
-    counts as tick -1."""
+    morph buffers, the parts drawn and their Gouraud colours; then
+    _odraw_stats of every object's VDP1 commands, and how the stage's textures
+    differ, or None); the start state counts as tick -1. show=(tick, key)
+    prints that object's commands on that tick, the game's beside the C's."""
     sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import zlib
     from sh2sys import demo_trace
     start, recs = demo_trace.record(stage, ticks)
     files = [os.path.join(FILES_DIR, "0NIGHTS"),
@@ -1431,10 +1686,34 @@ def replay_one(exe, stage, ticks):
              os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
              os.path.join(PRS_DIR, "RD%dPH.BIN" % (stage // 2 + 1)),
              os.path.join(PRS_DIR, "PCOMH.BIN"),
-             os.path.join(PRS_DIR, "PLTEX.BIN")]
-    out = subprocess.check_output(
-        [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
-        text=True).splitlines()
+             os.path.join(PRS_DIR, "PLTEX.BIN"),
+             os.path.join(PRS_DIR, "RD%dP.BIN" % (stage // 2 + 1)),
+             os.path.join(PRS_DIR, "PCOM.BIN")]
+    game_objs = {t: _objects(zlib.decompress(r["odraw"])) for t, r in enumerate(recs) if "odraw" in r}
+    with tempfile.TemporaryDirectory() as tmp:
+        parity = os.path.join(tmp, "parity.bin")
+        odraw = os.path.join(tmp, "odraw.bin")
+        with open(parity, "wb") as f:
+            for t, r in enumerate(recs):
+                if "odraw" not in r:
+                    continue
+                data = zlib.decompress(r["odraw"])
+                ents, i = [], 0
+                while i < len(data):
+                    ents.append(data[i:i + 6])
+                    i += 8 + 36 * int.from_bytes(data[i + 6:i + 8], "big")
+                f.write(struct.pack(">II", t, len(ents)) + b"".join(ents))
+        out = subprocess.check_output(
+            [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs)),
+                                     parity, odraw],
+            text=True).splitlines()
+        with open(odraw, "rb") as f:
+            port_data = f.read()
+    tex = out[0].split()
+    want = [start["textures"][k].hex() for k in ("model", "sprite", "frames", "vram")]
+    tex = tex[:4] + [tex[4] + tex[5]]
+    tex_diff = None if tex[1:] == want else "game %s, C %s" % (want, tex[1:])
+    out = out[1:]
     result = []
     for fields in (STATE_FIELDS, DRAW_FIELDS):
         matched, div = 0, None
@@ -1447,7 +1726,30 @@ def replay_one(exe, stage, ticks):
                 matched += 1
         result.append((matched, div))
     (matched, div), (d_matched, d_div) = result
-    return matched, len(recs), div, d_matched, d_div
+
+    port_objs, i = {}, 0
+    while i < len(port_data):
+        t, n = struct.unpack_from(">II", port_data, i)
+        i += 8
+        objs = []
+        for _ in range(n):
+            key, _par, nc = struct.unpack_from(">IHH", port_data, i)
+            objs.append((key, _masked_cmds(port_data[i + 8:i + 8 + 36 * nc])))
+            i += 8 + 36 * nc
+        port_objs[t] = objs
+    ostats = _odraw_stats(game_objs, port_objs, slot_types(stage))
+    if show:
+        t, key = show
+        game, port = _by_key(game_objs.get(t, [])).get(key, []), _by_key(port_objs.get(t, [])).get(key, [])
+        for k in range(max(len(game), len(port))):
+            g, c = game[k] if k < len(game) else b"", port[k] if k < len(port) else b""
+            print("draw %d: game %d commands, C %d" % (k, len(g) // 36, len(c) // 36))
+            for i in range(0, max(len(g), len(c)), 36):
+                if g[i:i + 36]:
+                    print("  game", _show_cmd(g[i:i + 36]))
+                if c[i:i + 36] and c[i:i + 36] != g[i:i + 36]:
+                    print("  C   ", _show_cmd(c[i:i + 36]))
+    return matched, len(recs), div, d_matched, d_div, ostats, tex_diff
 
 
 # Ticks each demo is exact for, and why the next isn't:
@@ -1468,6 +1770,41 @@ EXACT_TICKS = {0: 3600, 2: 3600, 4: 3487, 6: 3600, 8: 3600, 10: 3600}
 # state does, all to the end.
 EXACT_DRAW_TICKS = {0: 3600, 2: 3600, 4: 3600, 6: 3600, 8: 3600, 10: 3600}
 
+# The objects' draws: of the VDP1 commands the game's objects put in its lists
+# over a demo (models and sprites; the terrain isn't an object's), how many are
+# in draws the port makes exactly: the same commands from the same object on
+# the same tick, with the game's cull parity fed to each as it starts. The
+# floor of each stage; `--survey` lists the kinds of object behind the rest.
+EXACT_ODRAW_CMDS = {0: 0, 2: 0, 4: 0, 6: 0, 8: 0, 10: 0}
+
+# The stages whose textures (the tables and what the loads put in VDP1 VRAM)
+# are the game's.
+TEXTURES_EXACT = set()
+
+
+def survey(results, rows):
+    """The kinds of object by the commands the game draws with them over the
+    six demos, and how many of those the port draws exactly. An overlay's
+    handlers are its stage's own."""
+    kinds = {}
+    for stage, r in results:
+        for kind, s in r[5].items():
+            k = kinds.setdefault(kind if kind < ADDR_PRG_OVERLAY else (kind, stage), [0, 0, {}])
+            k[0] += s[0]
+            k[1] += s[3]
+            k[2][stage] = s
+    total = sum(k[0] for k in kinds.values())
+    print("  The objects' draws by kind: %d commands, %d%% in exact draws" % (
+        total, 100 * sum(k[1] for k in kinds.values()) // max(total, 1)))
+    print("    handler          commands  share  so far   exact  stages (the first draw that isn't exact: tick key)")
+    upto = 0
+    for kind, k in sorted(kinds.items(), key=lambda kv: (-kv[1][0], str(kv[0])))[:rows]:
+        upto += k[0]
+        name = "%08X" % kind if isinstance(kind, int) else "%08X/%d" % kind
+        where = " ".join("%d%s" % (st, "" if s[4] is None else "(%d %X)" % s[4]) for st, s in sorted(k[2].items()))
+        print("    %-12s %12d %5.1f%% %6.1f%% %6.1f%%  %s" % (
+            name, k[0], 100 * k[0] / total, 100 * upto / total, 100 * k[1] / k[0], where))
+
 
 def test_demo_replay(exe, ticks, jobs):
     from concurrent.futures import ProcessPoolExecutor
@@ -1481,6 +1818,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--replay-ticks", type=int, default=3600,
                     help="60 Hz ticks per DEMO to replay (default 3600, the whole demo)")
+    ap.add_argument("--survey", type=int, nargs="?", const=60, metavar="ROWS",
+                    help="list the kinds of object by the commands the game draws with them, and how many "
+                         "the port draws exactly")
+    ap.add_argument("--object", nargs=3, metavar=("STAGE", "TICK", "KEY"),
+                    help="print one object's commands on one tick, the game's beside the C's (KEY in hex: "
+                         "a placed object's slot, else its handler), and stop")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     args = ap.parse_args()
 
@@ -1490,6 +1833,9 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         exe = build_harness(tmpdir)
+        if args.object:
+            replay_one(exe, int(args.object[0]), args.replay_ticks, (int(args.object[1]), int(args.object[2], 16)))
+            return
 
         n_obj = test_obj(exe, nights_bytes)
         print(f"  [PASS] obj_*: {n_obj} differential checks exact")
@@ -1511,8 +1857,14 @@ def main():
         n_sp_steps, n_sp_objs = test_spawn(exe, nights_bytes)
         print(f"  [PASS] stage spawner (func_060111D0, func_06011538/158C): {n_sp_steps} steps ({n_sp_objs} stage objs) exact")
 
-        for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
+        results = test_demo_replay(exe, args.replay_ticks, args.jobs)
+        for stage, (matched, total, div, d_matched, d_div, ostats, tex_diff) in results:
             name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]
+            if tex_diff:
+                assert stage not in TEXTURES_EXACT, f"DEMO{stage:02d}: the stage's textures differ: {tex_diff}"
+                print(f"  [ -- ] DEMO{stage:02d} ({name}) textures differ: {tex_diff}")
+            else:
+                print(f"  [PASS] DEMO{stage:02d} ({name}) textures (tables, colour tables and pixels in VDP1 VRAM) exact")
             for what, got, floor, dv in (("", matched, EXACT_TICKS, div),
                                          (" draw:", d_matched, EXACT_DRAW_TICKS, d_div)):
                 line = f"  DEMO{stage:02d} ({name}){what} start state and {got}/{total} ticks exact"
@@ -1522,6 +1874,15 @@ def main():
                 want = min(floor[stage], total)
                 assert got >= want, f"DEMO{stage:02d} regressed: {got} < {want} ticks exact\n{line}"
                 print("  [PASS]" + line[1:])
+            cmds, exact = sum(s[0] for s in ostats.values()), sum(s[3] for s in ostats.values())
+            line = (f"  DEMO{stage:02d} ({name}) objects' draw: {exact} of {cmds} commands "
+                    f"({100 * exact // max(cmds, 1)}%) in draws that are exact")
+            if total >= 3600:
+                assert exact >= EXACT_ODRAW_CMDS[stage], \
+                    f"DEMO{stage:02d} regressed: {exact} < {EXACT_ODRAW_CMDS[stage]}\n{line}"
+            print("  [PASS]" + line[1:])
+        if args.survey:
+            survey(results, args.survey)
 
     dt = time.monotonic() - t0
     print(f"ALL GAME PORT TESTS PASSED ({dt:.2f}s)")

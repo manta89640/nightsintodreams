@@ -18,18 +18,28 @@
 #define LUT_LAND_START 0x7A800
 #define LUT_LAND_END   0x7E800
 
-#define TEX_SLOTS 1024
+/* Textures: VDP1's 4-bpp pixels as they are, packed into three atlases, one a
+ * texture bank (A, C, D: texture slots 0-2), each a 1024x256 DS texture of 16
+ * colours. A VDP1 texture is a rectangle in one of them, reached by its place
+ * added to the texture coordinates, so nothing is padded: a stage's 300 KB
+ * (docs/textures.md) need 300 KB here. */
+#define TEX_SLOTS 4096
 #define BANK      (128 * 1024)
-#define TEX_VRAM  (2 * BANK)    /* banks A and C, texture slots 0 and 1 */
+#define BANKS     3
+#define ATLAS_W   1024
+#define ATLAS_H   256
 
 struct tex_slot {
     uint32_t key;      /* srca << 16 | size; 0 = empty */
-    uint32_t param;    /* TEXIMAGE_PARAM without the transparency bit */
+    uint16_t x, y;     /* its place in the atlas */
+    uint8_t bank;      /* which atlas; 0xFF: didn't fit */
 };
 
 static const uint8_t *vram;
 static struct tex_slot tex[TEX_SLOTS];
-static uint32_t tex_used;      /* bytes of bank A allocated */
+static uint16_t tex_order[TEX_SLOTS];   /* the slots in use, as they were asked for */
+static unsigned tex_count;
+static uint32_t tex_used;      /* bytes of pixels placed */
 static uint16_t depth;         /* commands drawn this frame: each one nearer */
 
 /* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
@@ -54,7 +64,7 @@ static int32_t lut_offset(uint16_t colr)
 
 static struct tex_slot *find(uint32_t key, bool insert)
 {
-    unsigned h = (key * 2654435761u) >> 22;   /* 10 bits */
+    unsigned h = (key * 2654435761u) >> 20;   /* 12 bits */
     for (unsigned i = 0; i < TEX_SLOTS; i++) {
         struct tex_slot *s = &tex[(h + i) & (TEX_SLOTS - 1)];
         if (s->key == key || (insert && !s->key))
@@ -65,18 +75,11 @@ static struct tex_slot *find(uint32_t key, bool insert)
     return NULL;
 }
 
-static unsigned size_code(unsigned n)   /* DS texture sizes: 8 << code */
-{
-    unsigned c = 0;
-    while ((8u << c) < n)
-        c++;
-    return c;
-}
-
 void vdp1_gx_upload_begin(const uint8_t *image)
 {
     vram = image;
     memset(tex, 0, sizeof tex);
+    tex_count = 0;
     tex_used = 0;
     dropped = 0;
 
@@ -87,57 +90,94 @@ void vdp1_gx_upload_begin(const uint8_t *image)
     for (uint32_t a = LUT_LAND_START; a < LUT_LAND_END; a += 2)
         VRAM_E[n++] = be16(vram + a) & 0x7FFF;
     vramSetBankE(VRAM_E_TEX_PALETTE);
-    vramSetBankA(VRAM_A_LCD);
-    vramSetBankC(VRAM_C_LCD);
 }
 
-/* Only 4-bpp colour-table textures so far (the terrain's mode). Rows are
- * padded to a power of two with the last texel repeated, so edges sampled
- * in perspective don't show the padding. */
+/* Notes a texture for vdp1_gx_upload_end to place. Only 4-bpp textures (a
+ * colour table's, mode 1, or a colour bank's, mode 0). */
 void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod)
 {
     unsigned w = (size >> 8 & 0x3F) * 8, h = size & 0xFF;
     unsigned mode = pmod >> 3 & 7;
     uint32_t key = (uint32_t)srca << 16 | size;
-    if (mode != 1 || !w || !h || find(key, false))
+    if (mode > 1 || !w || !h || (uint32_t)srca * 8 + w * h / 2 > VDP1_VRAM_SIZE || find(key, false))
         return;
-    unsigned cw = size_code(w), ch = size_code(h);
-    unsigned tw = 8u << cw, th = 8u << ch;
-    uint32_t bytes = tw * th / 2;
-    if (tex_used < BANK && tex_used + bytes > BANK)
-        tex_used = BANK;                      /* a texture stays in one bank */
-    if (tex_used + bytes > TEX_VRAM) {
+    struct tex_slot *s = tex_count < TEX_SLOTS / 2 ? find(key, true) : NULL;
+    if (!s) {
         dropped++;
         return;
     }
-    struct tex_slot *s = find(key, true);
-    if (!s)
-        return;
-
-    static uint8_t row[512];
-    const uint8_t *src = vram + (uint32_t)srca * 8;
-    uint16_t *dst = tex_used < BANK ? (uint16_t *)((uint8_t *)VRAM_A + tex_used)
-                                    : (uint16_t *)((uint8_t *)VRAM_C + tex_used - BANK);
-    for (unsigned y = 0; y < th; y++) {
-        const uint8_t *in = src + (y < h ? y : h - 1) * (w / 2);
-        for (unsigned x = 0; x < tw / 2; x++) {
-            uint8_t b = in[x < w / 2 ? x : w / 2 - 1];
-            if (x >= w / 2)
-                b = (uint8_t)((b & 15) << 4 | (b & 15));       /* repeat the last texel */
-            row[x] = (uint8_t)(b >> 4 | b << 4);           /* VDP1: left texel high */
-        }
-        for (unsigned x = 0; x < tw / 2; x += 2)              /* VRAM: no byte writes */
-            dst[(y * tw / 2 + x) / 2] = (uint16_t)(row[x] | row[x + 1] << 8);
-    }
     s->key = key;
-    s->param = tex_used >> 3 | cw << 20 | ch << 23 | 3u << 26;   /* 16 colours */
-    tex_used += bytes;
+    s->bank = 0xFF;
+    tex_order[tex_count++] = (uint16_t)(s - tex);
 }
+
+/* Shelves: a row of textures of about one height, across an atlas. */
+struct shelf {
+    uint16_t y, h, x;
+    uint8_t bank;
+};
 
 void vdp1_gx_upload_end(void)
 {
+    /* The tallest first, so a shelf's textures are close in height. */
+    static uint16_t order[TEX_SLOTS / 2];
+    static uint16_t first[257];
+    memset(first, 0, sizeof first);
+    for (unsigned i = 0; i < tex_count; i++)
+        first[256 - (tex[tex_order[i]].key & 0xFF)]++;
+    for (unsigned i = 0, at = 0; i <= 256; i++) {
+        unsigned n = first[i];
+        first[i] = (uint16_t)at;
+        at += n;
+    }
+    for (unsigned i = 0; i < tex_count; i++)
+        order[first[256 - (tex[tex_order[i]].key & 0xFF)]++] = tex_order[i];
+
+    static struct shelf shelves[512];
+    unsigned n_shelves = 0;
+    unsigned next_y[BANKS] = { 0 };
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    uint16_t *const banks[BANKS] = { VRAM_A, VRAM_C, VRAM_D };
+    for (unsigned i = 0; i < tex_count; i++) {
+        struct tex_slot *s = &tex[order[i]];
+        unsigned w = (s->key >> 8 & 0x3F) * 8, h = s->key & 0xFF;
+        struct shelf *sh = NULL;
+        for (unsigned k = 0; k < n_shelves && !sh; k++)
+            if (shelves[k].h >= h && shelves[k].x + w <= ATLAS_W)
+                sh = &shelves[k];
+        for (unsigned b = 0; b < BANKS && !sh && n_shelves < 512; b++)
+            if (next_y[b] + h <= ATLAS_H) {
+                sh = &shelves[n_shelves++];
+                *sh = (struct shelf){ .y = (uint16_t)next_y[b], .h = (uint16_t)h, .x = 0, .bank = (uint8_t)b };
+                next_y[b] += h;
+            }
+        if (!sh) {
+            dropped++;
+            continue;
+        }
+        s->bank = sh->bank;
+        s->x = sh->x;
+        s->y = sh->y;
+        sh->x = (uint16_t)(sh->x + w);
+        tex_used += w * h / 2;
+
+        /* VDP1 has the left texel in a byte's high half, the DS in its low
+         * half; VRAM takes no byte writes. w is a multiple of 8. */
+        const uint8_t *src = vram + (s->key >> 16) * 8;
+        for (unsigned y = 0; y < h; y++) {
+            uint16_t *dst = banks[s->bank] + ((s->y + y) * ATLAS_W + s->x) / 4;
+            for (unsigned x = 0; x < w / 2; x += 2) {
+                uint8_t a = src[x], b = src[x + 1];
+                *dst++ = (uint16_t)((uint8_t)(a >> 4 | a << 4) | (uint8_t)(b >> 4 | b << 4) << 8);
+            }
+            src += w / 2;
+        }
+    }
     vramSetBankA(VRAM_A_TEXTURE_SLOT0);
     vramSetBankC(VRAM_C_TEXTURE_SLOT1);
+    vramSetBankD(VRAM_D_TEXTURE_SLOT2);
 }
 
 void vdp1_gx_wait(void)
@@ -210,7 +250,39 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
                           const int16_t *xy, const uint16_t *gouraud, uint16_t grda)
 {
     unsigned kind = ctrl & 0xF;
-    if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
+    int16_t box[8];
+    if (kind == 0 || kind == 1) {
+        /* Normal and scaled sprites: their box. VDP1 draws its far edges;
+         * the DS stops short of a polygon's, so they go one further. */
+        int x0 = xy[0], y0 = xy[1], x1, y1;
+        unsigned zoom = ctrl >> 8 & 15;
+        if (kind == 0) {
+            x1 = x0 + (int)(size >> 8 & 0x3F) * 8;
+            y1 = y0 + (int)(size & 0xFF);
+        } else if (zoom) {
+            /* A is the zoom point: left, centre or right of the box, and its
+             * top, middle or bottom; B is the box's size. */
+            int sw = xy[2], sh = xy[3];
+            if ((zoom & 3) == 2)
+                x0 -= sw / 2;
+            else if ((zoom & 3) == 3)
+                x0 -= sw;
+            if (zoom >> 2 == 2)
+                y0 -= sh / 2;
+            else if (zoom >> 2 == 3)
+                y0 -= sh;
+            x1 = x0 + sw + 1;
+            y1 = y0 + sh + 1;
+        } else {
+            x1 = xy[4] + 1;
+            y1 = xy[5] + 1;
+        }
+        box[0] = (int16_t)x0; box[1] = (int16_t)y0; box[2] = (int16_t)x1; box[3] = (int16_t)y0;
+        box[4] = (int16_t)x1; box[5] = (int16_t)y1; box[6] = (int16_t)x0; box[7] = (int16_t)y1;
+        xy = box;
+        kind = 2;
+    }
+    if (kind != 2 && kind != 4)            /* sprites and polygons so far */
         return;
     if (wp + 24 > list + LIST_WORDS)       /* a quad is at most 19 words */
         return;
@@ -226,12 +298,16 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
 
     uint32_t tparam = 0, pal = cur_pal;
     unsigned w = (size >> 8 & 0x3F) * 8, h = size & 0xFF;
+    unsigned tx = 0, ty = 0;
     if (kind == 2) {
         const struct tex_slot *s = find((uint32_t)srca << 16 | size, false);
         int32_t off = lut_offset(colr);
-        if (s && off >= 0) {
-            tparam = s->param | (pmod & 0x40 ? 0 : 1u << 29);   /* SPD clear: 0 is clear */
+        if (s && s->bank != 0xFF && off >= 0) {
+            /* the atlas: 16 colours, 1024 by 256; SPD clear: colour 0 is clear */
+            tparam = (uint32_t)s->bank * (BANK >> 3) | 7u << 20 | 5u << 23 | 3u << 26 | (pmod & 0x40 ? 0 : 1u << 29);
             pal = (uint32_t)off >> 4;
+            tx = s->x;
+            ty = s->y;
         } else {
             missing++;
         }
@@ -255,8 +331,11 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
     /* All four corners at one depth: the first vertex sets it, the rest keep it. */
     uint32_t *o = wp;
     if (tparam) {
-        /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
-        uint32_t u0 = 0, u1 = w << 4, v0 = 0, v1 = h << 4;
+        /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). The
+         * far corners stop a sixteenth short of the next texel: coordinates
+         * are interpolated between the corners', never past them, so no dot
+         * takes a texel of the texture's neighbour in the atlas. */
+        uint32_t u0 = tx << 4, u1 = ((tx + w) << 4) - 1, v0 = ty << 4, v1 = ((ty + h) << 4) - 1;
         if (ctrl & 0x10) { uint32_t t = u0; u0 = u1; u1 = t; }
         if (ctrl & 0x20) { uint32_t t = v0; v0 = v1; v1 = t; }
         o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX16, FIFO_COLOR);

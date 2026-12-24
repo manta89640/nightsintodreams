@@ -280,7 +280,7 @@ void plat_set_result(bool ok)
     report_sync();
 }
 
-/* Display capture of the main screen into VRAM bank D, copied to RAM where the
+/* Display capture of the main screen into VRAM bank B, copied to RAM where the
  * harness reads it. The capture runs while the next frame is displayed. */
 static void (*capture_compose)(uint16_t *pixels);
 
@@ -291,30 +291,31 @@ void plat_set_capture_compose(void (*compose)(uint16_t *pixels))
 
 void plat_capture_screen(const char *label)
 {
-    enum { SHOT_BYTES = 256 * 192 * 2, BANK_D_BYTES = 128 * 1024 };
+    enum { SHOT_BYTES = 256 * 192 * 2, BANK_BYTES = 128 * 1024 };
     if (dsi_report.n_shots == MAX_SHOTS)
         return;
     uint32_t *copy = malloc(SHOT_BYTES);
     if (!copy)
         return;
-    /* Bank D may hold a background (sky.c): keep it, and capture the 3D
-     * layer alone for compose to put the backgrounds under. */
-    uint32_t *saved_d = capture_compose ? malloc(BANK_D_BYTES) : NULL;
-    if (saved_d)
-        memcpy(saved_d, (const void *)0x06020000, BANK_D_BYTES);
-    vramSetBankD(VRAM_D_LCD);
+    /* A capture goes to one of the four big banks: three hold textures, and
+     * bank B the backgrounds (sky.c). So B is kept, the 3D layer alone is
+     * captured into it, and compose puts the backgrounds under. */
+    uint32_t *saved = capture_compose ? malloc(BANK_BYTES) : NULL;
+    if (saved)
+        memcpy(saved, (const void *)0x06020000, BANK_BYTES);
+    vramSetBankB(VRAM_B_LCD);
     REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) |
-                     DCAP_SRC_A(saved_d ? DCAP_SRC_A_3DONLY : DCAP_SRC_A_COMPOSITED) |
-                     DCAP_SIZE(3) /* 256x192 */ | DCAP_BANK(3) /* bank D */;
+                     DCAP_SRC_A(saved ? DCAP_SRC_A_3DONLY : DCAP_SRC_A_COMPOSITED) |
+                     DCAP_SIZE(3) /* 256x192 */ | DCAP_BANK(1) /* bank B */;
     while (REG_DISPCAPCNT & DCAP_ENABLE)
         swiWaitForVBlank();
-    const uint32_t *src = (const uint32_t *)VRAM_D;
+    const uint32_t *src = (const uint32_t *)VRAM_B;
     for (unsigned i = 0; i < SHOT_BYTES / 4; i++)
         copy[i] = src[i];
-    if (saved_d) {
-        memcpy((void *)VRAM_D, saved_d, BANK_D_BYTES);
-        free(saved_d);
-        vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
+    if (saved) {
+        memcpy((void *)VRAM_B, saved, BANK_BYTES);
+        free(saved);
+        vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
         capture_compose((uint16_t *)copy);
     }
     DC_FlushRange(copy, SHOT_BYTES);

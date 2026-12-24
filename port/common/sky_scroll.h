@@ -47,4 +47,10 @@ void sky_palette_update(struct sky_palette *p, uint8_t *cram, unsigned stage, co
                         uint32_t prg_size, uint32_t tick_count, int32_t rbg0_y, int32_t player_x,
                         int32_t player_z);
 
+/* Which of the 256 colours from the colour RAM's entry first can ever be
+ * other than black in the stage: those sky_palette_update writes by the
+ * tables it fades, the others as cram has them. */
+void sky_palette_lit(uint8_t lit[256], const uint8_t *cram, unsigned first, unsigned stage,
+                     const uint8_t *prg, uint32_t prg_size);
+
 #endif

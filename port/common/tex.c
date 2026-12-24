@@ -8,6 +8,8 @@
 
 #define MODEL_LISTS  0x06011B94u /* D_06011B94 */
 #define SPRITE_LISTS 0x06012E00u /* D_06012E00 */
+#define STAGE_MODEL_LISTS  0x06011AECu /* D_06011AEC: per stage */
+#define STAGE_SPRITE_LISTS 0x06011B2Cu /* D_06011B2C */
 #define GRD_TILES    0x0020000Cu /* a landscape's tile table, as GRD*.BIN loads */
 
 static uint32_t rd32(const struct tex_state *t, uint32_t a)
@@ -176,4 +178,35 @@ void tex_boot(struct tex_state *t, uint8_t *vram, const struct gmem *mem, uint16
     t->clut_ofs = 0x10000;
     tex_load_list(t, MODEL_LISTS, t->model, &t->n_model, TEX_MODEL_MAX);
     tex_load_list(t, SPRITE_LISTS, t->sprite, &t->n_sprite, TEX_SPRITE_MAX);
+}
+
+void tex_load_stage(struct tex_state *t, const struct gmem *mem, uint8_t stage)
+{
+    const struct gmem *was = t->mem;
+    t->mem = mem;
+    tex_load_list(t, rd32(t, STAGE_MODEL_LISTS + stage * 4u), t->model, &t->n_model, TEX_MODEL_MAX);
+    tex_load_list(t, rd32(t, STAGE_SPRITE_LISTS + stage * 4u), t->sprite, &t->n_sprite,
+                  TEX_SPRITE_MAX);
+    t->mem = was;
+}
+
+void tex_fog_cluts(struct tex_state *t, uint16_t colr, uint32_t src, unsigned count)
+{
+    uint32_t ofs = (uint32_t)colr * 8u;
+    for (unsigned n = 0; n < count; n++, src += 32u) {
+        for (int32_t lv = 0; lv < 8 * 24; lv += 24) {
+            for (unsigned c = 0; c < 16; c++, ofs += 2u) {
+                wr16(t, ofs, rgb555_lerp(rd16(t, src + c * 2u), t->fade_target, lv));
+            }
+        }
+    }
+    if (count) {
+        uint32_t lo = (uint32_t)colr * 8u;
+        if (t->clut_dirty_lo == t->clut_dirty_hi || lo < t->clut_dirty_lo) {
+            t->clut_dirty_lo = lo;
+        }
+        if (ofs > t->clut_dirty_hi) {
+            t->clut_dirty_hi = ofs;
+        }
+    }
 }

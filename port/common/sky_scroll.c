@@ -209,3 +209,29 @@ void sky_palette_update(struct sky_palette *p, uint8_t *cram, unsigned stage, co
         fade_table(cram, prg, prg_size, 0x060B0470, 0x060CA600, 0x100, level, false);
     }
 }
+
+/* The tables sky_palette_update fades into the colour RAM. */
+static const struct {
+    uint8_t stage;
+    uint32_t src, dst;
+    uint16_t n;
+} fades[] = {
+    { 0, 0x060B0930, 0x060CAA00, 0x80 }, { 0, 0x060B0A30, 0x060CAB00, 0x40 }, { 0, 0x060B0AB0, 0x060CAB80, 0x40 },
+    { 4, 0x060B23F0, 0x060CADE0, 16 },
+    { 10, 0x060B0470, 0x060CA600, 0x100 },
+};
+
+void sky_palette_lit(uint8_t lit[256], const uint8_t *cram, unsigned first, unsigned stage,
+                     const uint8_t *prg, uint32_t prg_size)
+{
+    for (unsigned i = 0; i < 256; i++)
+        lit[i] = (first + i) * 2 + 2 <= 0x1000 && (be16(cram + (first + i) * 2) & 0x7FFF) != 0;
+    for (unsigned k = 0; k < sizeof fades / sizeof fades[0]; k++) {
+        if (fades[k].stage != stage || !prg || fades[k].src - PRG_BASE + fades[k].n * 2u > prg_size)
+            continue;
+        unsigned at = (fades[k].dst - CRAM_BASE) / 2;
+        for (unsigned i = 0; i < fades[k].n; i++)
+            if (at + i >= first && at + i < first + 256)
+                lit[at + i - first] = (be16(prg + (fades[k].src - PRG_BASE) + i * 2) & 0x7FFF) != 0;
+    }
+}

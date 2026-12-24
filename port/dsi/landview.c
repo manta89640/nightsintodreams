@@ -56,6 +56,7 @@ static struct vdp1_cmd model_cmds[MODEL_CMDS];
 static int32_t model_next[MODEL_CMDS];
 static struct vdp1_zsort_list model_zl;
 static struct model_render_ctx model_ctx;
+static struct sprite_ctx sprite_ctx;
 static struct player_draw_target body_draw;
 
 static void *load(const char *name, uint32_t *size)
@@ -73,7 +74,8 @@ static bool load_demo(unsigned stage)
     free((void *)files.prg);
     free((void *)files.demo);
     free((void *)files.rd_hdr);
-    files.prg = files.demo = files.rd_hdr = NULL;
+    free((void *)files.rd_body);
+    files.prg = files.demo = files.rd_hdr = files.rd_body = NULL;
 
     if (!files.nights)
         files.nights = load("0NIGHTS", &files.nights_size);
@@ -83,6 +85,8 @@ static bool load_demo(unsigned stage)
         files.pcomh = load("PCOMH.PRS", &files.pcomh_size);
     if (!files.pltex)
         files.pltex = load("PLTEX.PRS", &files.pltex_size);
+    if (!files.pcom)
+        files.pcom = load("PCOM.PRS", &files.pcom_size);
     files.vdp1_vram = vram;
     snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
     files.prg = load(name, &files.prg_size);
@@ -90,6 +94,8 @@ static bool load_demo(unsigned stage)
     files.demo = load(name, &files.demo_size);
     snprintf(name, sizeof name, "RD%uPH.PRS", stage / 2 + 1);
     files.rd_hdr = load(name, &files.rd_hdr_size);
+    snprintf(name, sizeof name, "RD%uP.PRS", stage / 2 + 1);
+    files.rd_body = load(name, &files.rd_body_size);   /* the objects' textures */
     /* The stage code reads the land and, in Soft Museum, dents it where the
      * child bounces (terrain_rubber_step), so it gets the landscape itself. */
     files.grd = landtex_land()->grd;
@@ -123,9 +129,14 @@ static void restart_demo(void)
         .fog_near = play.fog_near, .fog_scale = play.fog_scale,
         .fog_r = play.fog_r, .fog_g = play.fog_g, .fog_b = play.fog_b, .stage = state.stage,
         .model_tex_table = play.tex.model, .model_tex_count = play.tex.n_model,
+        .dyn_tex_slots = play.dyn_tex, .dyn_tex_count = 512,
+    };
+    sprite_ctx = (struct sprite_ctx){
+        .mctx = &model_ctx, .tex_table = play.tex.sprite, .tex_count = play.tex.n_sprite,
     };
     body_draw = (struct player_draw_target){
-        .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
+        .ctx = &model_ctx, .sctx = &sprite_ctx, .zl = &model_zl, .vram = vram,
+        .vram_size = VDP1_VRAM_SIZE,
     };
     vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
     play.draw = &body_draw;
@@ -152,18 +163,18 @@ static void enter_stage(void)
         const uint8_t *e = l->grd + 16 + i * 4;
         vdp1_gx_upload_texture((uint16_t)(e[2] << 8 | e[3]), state.cmdsize, state.cmdpmod);
     }
-    unsigned land_used, dropped;
-    vdp1_gx_tex_stats(&land_used, &dropped);
     for (unsigned i = 0; i < play.tex.n_model; i++)
         vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
+    for (unsigned i = 0; i < play.tex.n_sprite && i < TEX_SPRITE_MAX; i++)
+        vdp1_gx_upload_texture(play.tex.sprite[i].srca, play.tex.sprite[i].size, 0x0008);
     for (unsigned i = 0; i < play.tex.n_frames && i < TEX_FRAMES_MAX; i++)
         vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
     vdp1_gx_upload_end();
-    unsigned used;
+    unsigned used, dropped;
     vdp1_gx_tex_stats(&used, &dropped);
-    plat_log("tex KB: land %u, all %u, dropped %u\n", land_used >> 10, used >> 10, dropped);
+    plat_log("tex KB: %u, dropped %u\n", used >> 10, dropped);
 
-    bool sky = sky_load(stage);
+    bool sky = sky_load(stage, files.prg, files.prg_size);
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */
 }

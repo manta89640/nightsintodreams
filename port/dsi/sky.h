@@ -10,7 +10,10 @@
 #include "common/sky_scroll.h"
 
 void sky_init(void);
-bool sky_load(unsigned vdp2_stage);   /* false if the stage has no back layer or no snapshot */
+/* The stage's layers, from its snapshot; prg is its PRG*P overlay, which says
+ * what colours the added layer can take. False if the stage has no back
+ * layer or no snapshot. */
+bool sky_load(unsigned vdp2_stage, const uint8_t *prg, uint32_t prg_size);
 void sky_show(bool on);
 /* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192. */
 void sky_draw(const struct sky_scroll *s);
@@ -24,5 +27,8 @@ void sky_cram_reset(void);
 
 /* The vblank thread's time updating the layers (us, since boot) and its whole redraws. */
 void sky_stats(unsigned *us, unsigned *fills);
+/* Cells of the added layer that went without a tile since the stage was
+ * loaded: 0 unless a view has more of the layer than the tiles left for it. */
+unsigned sky_cells_short(void);
 
 #endif
