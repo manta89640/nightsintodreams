@@ -132,6 +132,12 @@ Next:
       `test_sky_port`. On the DSi a second ring bitmap in bank D (BG2), added by the DS's alpha
       blending at 16/16; captures take the 3D layer alone and draw the rings under it. The back
       screen is black in every stage. Layers with transparency off (BGON's xxTPON) draw colour 0.
+- [x] See-through parts on the DSi: what the Saturn draws with its mesh (every other dot: the
+      Ideya Capture's glass) or with the VDP1's half transparency (the glint on the Ideya, solid
+      over the sky there) is blended half and half by the 3D engine, over the sky as well. As on
+      the Saturn the nearest mesh hides the mesh behind it. The DS blends a 3D dot only with the
+      one layer right behind it: under a lit storm or rainbow dot the clouds don't show through,
+      and Mystic Forest's mist, in front of the 3D layer, makes the glass solid while it is lit.
 - [ ] The rest of the backgrounds: Alps' rainbows (NBG1, a third layer: no VRAM left), the
       palette animations (Alps' shimmer at 0x060CAA00, Magnet's sky darkening with height at
       0x060CA600), the colour offset (-4 on every layer), the HUD layers

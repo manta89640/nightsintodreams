@@ -57,6 +57,8 @@ struct ring {
 static struct ring back = { .bg = -1 }, front = { .bg = -1 };
 static enum vdp2_layer back_layer, front_layer;
 static bool front_adds, front_over_3d;
+static bool front_uses[256];         /* the colours its dots have */
+static volatile bool front_dark;     /* and all of those are black now: adding it changes nothing */
 static bool shown;
 
 /* The colour RAM as the game has it (big-endian), from the stage as loaded;
@@ -75,7 +77,7 @@ static volatile uint32_t busy_cycles, full_fills;   /* the vblank thread's time,
 static Thread vblank_thread;
 static alignas(8) uint8_t vblank_stack[1024];
 
-static void compose_capture(uint16_t *pixels);
+static void compose_capture(uint16_t *pixels, const uint16_t *solid);
 static int vblank_main(void *arg);
 
 void sky_init(void)
@@ -129,7 +131,7 @@ bool sky_load(unsigned vdp2_stage)
     pal_pending = false;
     clear(&back);
     clear(&front);
-    front_adds = front_over_3d = false;
+    front_adds = front_over_3d = front_dark = false;
     if (!vdp2_load_snapshot(&v, vdp2_stage))
         return false;
     memcpy(cram_loaded, v.cram, sizeof cram_loaded);
@@ -177,11 +179,37 @@ bool sky_load(unsigned vdp2_stage)
         if (front.dots) {
             front_adds = info[front_layer].adds;
             front_over_3d = info[front_layer].priority > vdp2_sprite_priority(&v);
+            memset(front_uses, true, sizeof front_uses);
             memset(pal_applied, 0xFF, sizeof pal_applied);      /* no colour is 0xFFFF: all are sent */
         }
     }
     vdp2_free(&v);
     return back.layer != NULL;
+}
+
+/* An added dot that is black changes nothing on the Saturn. But the DS blends a see-through
+ * 3D dot only with the layer right behind it, and would mix it with that black. So the dots
+ * whose colour the stage never lights become clear ones: its overlay's animation is run
+ * through once to find them, as if the player were in Mystic Forest's mist. */
+void sky_clear_unlit(const uint8_t *prg, uint32_t prg_size, unsigned stage)
+{
+    static uint8_t trial[sizeof cram];
+    bool lit[256] = { false };
+    struct sky_palette pal = { 0 };
+    if (!front.dots || !front_adds)
+        return;
+    memcpy(trial, cram_loaded, sizeof trial);
+    for (unsigned tick = 0; tick < 1024; tick += 4) {
+        sky_palette_update(&pal, trial, stage, prg, prg_size, tick, 0, 0x0D000000, 0);
+        for (unsigned i = 1; i < 256; i++)
+            lit[i] |= (be16(trial + (front_pal + i) * 2) & 0x7FFF) != 0;
+    }
+    memset(front_uses, 0, sizeof front_uses);
+    for (size_t i = 0; i < (size_t)front.w * front.h; i++) {
+        if (!lit[front.dots[i]])
+            front.dots[i] = 0;
+        front_uses[front.dots[i]] = true;
+    }
 }
 
 void sky_show(bool on)
@@ -205,6 +233,8 @@ void sky_show(bool on)
     REG_BLDCNT = on && front.dots && front_adds
                  ? BLEND_ALPHA | BLEND_SRC_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP | (over ? BLEND_DST_BG0 : 0)
                  : BLEND_NONE;
+    /* See-through dots of the 3D layer blend with the layer right behind them. */
+    if (on) REG_BLDCNT |= BLEND_DST_BG2 | BLEND_DST_BG3 | BLEND_DST_BACKDROP;
     REG_BLDALPHA = 16 | 16 << 8;
 }
 
@@ -277,8 +307,13 @@ void sky_draw(const struct sky_scroll *s)
     };
     if (front.dots && !pal_pending && memcmp(pal_applied, cram + front_pal * 2, sizeof pal_applied)) {
         memcpy(pal_applied, cram + front_pal * 2, sizeof pal_applied);
-        for (unsigned i = 1; i < 256; i++)
+        bool dark = front_adds;
+        for (unsigned i = 1; i < 256; i++) {
             pal_next[i] = (uint16_t)(be16(pal_applied + i * 2) & 0x7FFF);
+            if (pal_next[i] && front_uses[i])
+                dark = false;
+        }
+        front_dark = dark;
         __sync_synchronize();
         pal_pending = true;
     }
@@ -298,6 +333,10 @@ static int vblank_main(void *arg)
         if (pal_pending) {
             for (unsigned i = 1; i < 256; i++)      /* 0 is the back screen's */
                 BG_PALETTE[i] = pal_next[i];
+            if (shown && !front_dark)
+                bgShow(front.bg);
+            else
+                bgHide(front.bg);
             pal_pending = false;
         }
         if (!pending)
@@ -329,20 +368,35 @@ static uint16_t ring_at(const struct ring *r, unsigned x, unsigned y)
     return r->layer ? r->gfx[v * 256 + u] : 0;
 }
 
+static uint16_t half_and_half(uint16_t a, uint16_t b)
+{
+    uint16_t out = 0x8000;
+    for (int sh = 0; sh < 15; sh += 5)
+        out |= (uint16_t)(((a >> sh & 31) + (b >> sh & 31)) / 2 << sh);
+    return out;
+}
+
 /* The background layers with a 3D-only capture, as the DS's compositor
- * draws them (the capture can't include bank D's layer: it writes there). */
-static void compose_capture(uint16_t *pixels)
+ * draws them (the capture can't include bank D's layer: it writes there).
+ * Only the top two layers of a dot take part in its blending. */
+static void compose_capture(uint16_t *pixels, const uint16_t *solid)
 {
     if (!shown || (!back.layer && !front.dots))
         return;
     for (unsigned y = 0; y < SCREEN_HEIGHT; y++) {
         for (unsigned x = 0; x < SCREEN_WIDTH; x++) {
             uint16_t *p = &pixels[y * SCREEN_WIDTH + x];
-            bool solid = *p & 0x8000;             /* the 3D layer drew here */
-            if (solid && !front_over_3d)
+            bool drew = *p & 0x8000;              /* the 3D layer, here */
+            bool see_through = drew && !(solid[y * SCREEN_WIDTH + x] & 0x8000);
+            if (drew && !see_through && !front_over_3d)
                 continue;
-            uint16_t b = ring_at(&back, x, y), f = ring_at(&front, x, y);
-            uint16_t out = solid ? *p : b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
+            uint16_t b = ring_at(&back, x, y), f = front_dark ? 0 : ring_at(&front, x, y);
+            uint16_t under = b & 0x8000 ? b : BG_PALETTE[0] | 0x8000;
+            if (see_through && !(front_over_3d && f & 0x8000)) {
+                *p = half_and_half(*p, f & 0x8000 ? f : under);
+                continue;
+            }
+            uint16_t out = drew ? *p : under;
             if (f & 0x8000) {
                 if (front_adds) {
                     uint16_t sum = 0;

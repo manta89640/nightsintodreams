@@ -191,6 +191,7 @@ bool landview_enter(bool live)
     plat_log("tex KB: land %u, all %u, dropped %u\n", land_used >> 10, used >> 10, dropped);
 
     bool sky = sky_load(stage);
+    sky_clear_unlit(files.prg, files.prg_size, stage);
     vdp1_gx_upload_bank(sky_cram());
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */

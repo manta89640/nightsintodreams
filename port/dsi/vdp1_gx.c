@@ -57,7 +57,7 @@ static const struct tex_state *textures;
 static uint16_t chip_colr;
 static struct tex_slot tex[TEX_SLOTS];
 static uint32_t tex_used;      /* bytes allocated across A and C */
-static uint16_t depth;         /* commands drawn this frame: each one nearer */
+static unsigned drawn;         /* commands this frame: each one nearer */
 
 /* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
  * Commands"): a word of up to four command ids, then their parameters.
@@ -66,6 +66,26 @@ static uint16_t depth;         /* commands drawn this frame: each one nearer */
 #define LIST_WORDS (48 * 1024)
 #define LIST_DMA   0                 /* DMA channel */
 static uint32_t list[LIST_WORDS] __attribute__((aligned(32)));
+/* What the Saturn draws see-through: with its mesh, which leaves out every other dot, or
+ * by the VDP1's half transparency, which works over other sprites but not over the screens
+ * behind. The DS blends both half and half ((alpha + 1) / 32), the sky included.
+ *
+ * Of two pieces of mesh the Saturn shows only the nearer, as both keep the same dots. The
+ * DS leaves out a see-through dot over another of the same polygon ID, so all mesh has one
+ * ID and is drawn last, nearest first. That needs the frame's quads kept until its end. */
+#define HALF_ALPHA 15
+#define MESH_ID    1
+#define HELD_MAX   512
+struct held_quad {
+    uint16_t ctrl, pmod, colr, srca, size, grda, z;
+    uint16_t meshes;                 /* how many were drawn before it */
+    int16_t xy[8];
+    const uint16_t *gouraud;
+};
+static struct held_quad mesh[HELD_MAX], glass[HELD_MAX];
+static unsigned n_mesh, n_glass;
+static bool releasing;               /* the kept quads are being drawn */
+
 static unsigned missing;
 static unsigned dropped;       /* textures that didn't fit */
 
@@ -139,6 +159,7 @@ static inline unsigned bright_corner(uint32_t g)
 
 void vdp1_gx_upload_begin(const struct tex_state *t, int live)
 {
+    glEnable(GL_BLEND);
     textures = t;
     vram = t->vram;
     chip_colr = t->sprite[CHIP_TEX_ID - 1].colr;
@@ -340,8 +361,9 @@ void vdp1_gx_begin(void)
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
-    depth = 0;
+    drawn = 0;
     missing = 0;
+    n_mesh = n_glass = 0;
     wp = list;
     /* Every command is a quad: one vertex list holds the frame. The texture
      * in force is latched by each polygon as its last vertex arrives, so it
@@ -382,13 +404,42 @@ static inline uint32_t xy_word(int16_t x, int16_t y)
     return (uint32_t)(uint16_t)y << 16 | (uint16_t)x;
 }
 
+static inline bool is_mesh(uint16_t pmod)
+{
+    return pmod & 0x100;
+}
+
+static inline bool is_half_transparent(uint16_t pmod)
+{
+    return (pmod & 3) == 3;
+}
+
+/* Whether the quad is kept for later; if there is no room it is drawn now, solid. */
+static bool hold(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
+                 const int16_t *xy, const uint16_t *gouraud, uint16_t grda, uint16_t z)
+{
+    unsigned *n = is_mesh(pmod) ? &n_mesh : &n_glass;
+    if (*n == HELD_MAX)
+        return false;
+    struct held_quad *q = &(is_mesh(pmod) ? mesh : glass)[(*n)++];
+    *q = (struct held_quad){ .ctrl = ctrl, .pmod = pmod, .colr = colr, .srca = srca, .size = size,
+                             .grda = grda, .z = z, .meshes = (uint16_t)n_mesh, .gouraud = gouraud };
+    memcpy(q->xy, xy, sizeof q->xy);
+    return true;
+}
+
 /* One VDP1 quad: ctrl, pmod, colr, srca, size and the corners A-D (xy[8]),
  * its Gouraud colours g (or NULL to read CMDGRDA, at grda). */
 static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t srca, uint16_t size,
-                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda)
+                          const int16_t *xy, const uint16_t *gouraud, uint16_t grda,
+                          uint16_t held_z)
 {
     unsigned kind = ctrl & 0xF;
     if (kind != 2 && kind != 4)            /* distorted sprites and polygons so far */
+        return;
+    uint16_t depth = releasing ? held_z : (uint16_t)drawn++;
+    if ((is_mesh(pmod) || is_half_transparent(pmod)) && !releasing &&
+        hold(ctrl, pmod, colr, srca, size, xy, gouraud, grda, depth))
         return;
     if (wp + 24 > list + LIST_WORDS)       /* a quad is at most 19 words */
         return;
@@ -465,7 +516,6 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         o[7] = c2; o[8] = xy_word(xy[4], xy[5]); o[9] = c3; o[10] = xy_word(xy[6], xy[7]);
         wp = o + 11;
     }
-    depth++;
 }
 
 PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
@@ -484,15 +534,40 @@ PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
         if (x1 <= 0 || x0 >= SAT_W || y1 <= 0 || y0 >= SAT_H)
             return;
         int16_t xy[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
-        quad((c->ctrl & 0xFFF0u) | 2u, c->pmod, c->colr, c->srca, c->size, xy, gouraud, c->grda);
+        quad((c->ctrl & 0xFFF0u) | 2u, c->pmod, c->colr, c->srca, c->size, xy, gouraud, c->grda, 0);
         return;
     }
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda);
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda, 0);
 }
 
 PORT_HOT void vdp1_gx_draw_terrain(const struct terrain_cmd *c)
 {
-    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda);
+    quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, c->gouraud, c->grda, 0);
+}
+
+static void release(const struct held_quad *q, unsigned id)
+{
+    if (wp + 32 > list + LIST_WORDS)
+        return;
+    *wp++ = PACK(FIFO_POLY_FORMAT, FIFO_BEGIN, 0, 0);
+    *wp++ = POLY_ALPHA(HALF_ALPHA) | POLY_ID(id) | POLY_CULL_NONE;
+    *wp++ = GL_QUADS;
+    quad(q->ctrl, q->pmod, q->colr, q->srca, q->size, q->xy, q->gouraud, q->grda, q->z);
+}
+
+/* The half-transparent quads blend with each other too, so they stay farthest first, each
+ * with an ID unlike the last one's. One with mesh in front goes before all the mesh. */
+static void release_held(void)
+{
+    releasing = true;
+    unsigned k = 0;
+    for (; k < n_glass && glass[k].meshes < n_mesh; k++)
+        release(&glass[k], MESH_ID + 1 + k % 32);
+    for (unsigned i = n_mesh; i-- > 0;)
+        release(&mesh[i], MESH_ID);
+    for (; k < n_glass; k++)
+        release(&glass[k], MESH_ID + 1 + k % 32);
+    releasing = false;
 }
 
 static unsigned list_words;
@@ -538,8 +613,9 @@ static void take_palette_changes(void)
 void vdp1_gx_finish(void)
 {
     take_palette_changes();
+    release_held();
     *wp++ = PACK(FIFO_END, FIFO_FLUSH, 0, 0);   /* the swap at the vblank after it */
-    *wp++ = 0;
+    *wp++ = GL_TRANS_MANUALSORT;                /* see-through quads in the order sent */
     list_words = (unsigned)(wp - list);
     DC_FlushRange(list, list_words * 4);
 }
@@ -556,8 +632,9 @@ unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
     if (!polygons || !vertices) {
         vdp1_gx_finish();
         vdp1_gx_send();
-        return depth;
+        return drawn;
     }
+    release_held();
     *wp++ = PACK(FIFO_END, 0, 0, 0);
     unsigned n = (unsigned)(wp - list);
     DC_FlushRange(list, n * 4);
@@ -569,8 +646,8 @@ unsigned vdp1_gx_end(unsigned *polygons, unsigned *vertices)
         ;
     *polygons = GFX_POLYGON_RAM_USAGE;
     *vertices = GFX_VERTEX_RAM_USAGE;
-    glFlush(0);
-    return depth;
+    glFlush(GL_TRANS_MANUALSORT);
+    return drawn;
 }
 
 unsigned vdp1_gx_missing(void)

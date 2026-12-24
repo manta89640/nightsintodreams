@@ -15,6 +15,9 @@ void sky_show(bool on);
 /* Shows each layer's 352x224 Saturn window at its scroll, scaled to 256x192. */
 void sky_draw(const struct sky_scroll *s);
 
+/* After sky_load: leaves out what the added layer never lights (prg: the stage's overlay). */
+void sky_clear_unlit(const uint8_t *prg, uint32_t prg_size, unsigned stage);
+
 /* The colour RAM as the game has it (0x1000 bytes, big-endian), from the stage
  * as loaded: for sky_palette_update to write each tick. sky_draw sends the
  * added layer's colours on when they have changed. sky_cram_reset: as loaded

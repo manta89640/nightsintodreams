@@ -284,41 +284,56 @@ void plat_set_result(bool ok)
 
 /* Display capture of the main screen into VRAM bank D, copied to RAM where the
  * harness reads it. The capture runs while the next frame is displayed. */
-static void (*capture_compose)(uint16_t *pixels);
+enum { SHOT_BYTES = 256 * 192 * 2, BANK_D_BYTES = 128 * 1024 };
+static void (*capture_compose)(uint16_t *pixels, const uint16_t *solid);
 
-void plat_set_capture_compose(void (*compose)(uint16_t *pixels))
+void plat_set_capture_compose(void (*compose)(uint16_t *pixels, const uint16_t *solid))
 {
     capture_compose = compose;
 }
 
-void plat_capture_screen(const char *label)
+static void capture(uint32_t *copy, uint32_t source)
 {
-    enum { SHOT_BYTES = 256 * 192 * 2, BANK_D_BYTES = 128 * 1024 };
-    if (dsi_report.n_shots == MAX_SHOTS)
-        return;
-    uint32_t *copy = malloc(SHOT_BYTES);
-    if (!copy)
-        return;
-    /* Bank D may hold a background (sky.c): keep it, and capture the 3D
-     * layer alone for compose to put the backgrounds under. */
-    uint32_t *saved_d = capture_compose ? malloc(BANK_D_BYTES) : NULL;
-    if (saved_d)
-        memcpy(saved_d, (const void *)0x06020000, BANK_D_BYTES);
     vramSetBankD(VRAM_D_LCD);
-    REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) |
-                     DCAP_SRC_A(saved_d ? DCAP_SRC_A_3DONLY : DCAP_SRC_A_COMPOSITED) |
+    REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_SRC_A(source) |
                      DCAP_SIZE(3) /* 256x192 */ | DCAP_BANK(3) /* bank D */;
     while (REG_DISPCAPCNT & DCAP_ENABLE)
         swiWaitForVBlank();
     const uint32_t *src = (const uint32_t *)VRAM_D;
     for (unsigned i = 0; i < SHOT_BYTES / 4; i++)
         copy[i] = src[i];
-    if (saved_d) {
+}
+
+void plat_capture_screen(const char *label)
+{
+    if (dsi_report.n_shots == MAX_SHOTS)
+        return;
+    uint32_t *copy = malloc(SHOT_BYTES);
+    if (!copy)
+        return;
+    /* Bank D may hold a background (sky.c): keep it, and capture the 3D
+     * layer alone for compose to put the backgrounds under. A capture says
+     * only where that layer drew, not how see-through it is, so a second one
+     * leaves out all that isn't solid. */
+    uint32_t *saved_d = capture_compose ? malloc(BANK_D_BYTES) : NULL;
+    uint32_t *solid = saved_d ? malloc(SHOT_BYTES) : NULL;
+    if (solid) {
+        memcpy(saved_d, (const void *)0x06020000, BANK_D_BYTES);
+        capture(copy, DCAP_SRC_A_3DONLY);
+        glAlphaFunc(30);
+        glEnable(GL_ALPHA_TEST);
+        swiWaitForVBlank();                 /* the 3D engine draws a frame ahead */
+        swiWaitForVBlank();
+        capture(solid, DCAP_SRC_A_3DONLY);
+        glDisable(GL_ALPHA_TEST);
         memcpy((void *)VRAM_D, saved_d, BANK_D_BYTES);
-        free(saved_d);
         vramSetBankD(VRAM_D_MAIN_BG_0x06020000);
-        capture_compose((uint16_t *)copy);
+        capture_compose((uint16_t *)copy, (const uint16_t *)solid);
+    } else {
+        capture(copy, DCAP_SRC_A_COMPOSITED);
     }
+    free(solid);
+    free(saved_d);
     DC_FlushRange(copy, SHOT_BYTES);
 
     unsigned n = dsi_report.n_shots;
