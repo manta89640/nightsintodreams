@@ -319,3 +319,13 @@ in each relevant stage. Four spiral trajectories are compared against the SH-2 r
 for a total of 256 ticks. A separate test places the player at each capture with 20 chips and
 checks the absorption timer and all four palace returns per stage. The Saturn replay comparisons
 run separately.
+
+## The front end
+
+`port/common/title.c` is game mode 3. The city and the logo are one 704x224 scroll screen (NBG1); its clear
+dots, inside the logo's letters, show the falling sparks (VDP1) and the back screen's sky. Each tick makes one
+spark; NiGHTS blinks every 32 to 287 ticks; the words toggle every 64. A demo starts after 900 ticks. Start
+counts only once the picture has faded in, and the dream select loads 49 ticks later. `tests/front_sys.py` runs
+the game's own main loop with a pad to press, and `tests/test_front_port.py` compares every picture: 724
+pictures and 97,145 sprites are the same, with the map, colours, registers and fade. Left out: the dream
+select's sphere, which the game already draws during the fade, one dot wide and behind the picture.
