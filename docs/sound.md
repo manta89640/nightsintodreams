@@ -472,6 +472,12 @@ busiest second 783 to 983 ms: 4 to 6 FM slots more on average (attacks, which th
 have many of, are stepped in a loop of their own: `attack_run`). The DSi plays [the
 hybrid](#hardware-voices-the-dsis-hybrid) instead.
 
+What the quick loops leave out goes sample by sample by the SCSP's own rules (`careful_slowly`),
+at several times the cost: one voice is nothing, but effect 1F of bank 1, a chord of 8-bit FM
+voices (seven at a time on average), took more than the whole ARM9 and stopped the game for up
+to a second. 8-bit FM has quick loops now, which give the same samples. Of the stages' effects
+none has more than two voices left on the slow path.
+
 The renderer's output on the DSi is the host's: the boot check prints a sum of the samples of
 each song's first 8 s, with and without the effects, and `tools/snd_render.py <stage> --fast
 --seconds 8` (with `--effects`) prints the same.
