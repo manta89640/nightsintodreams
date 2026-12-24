@@ -33,6 +33,7 @@ void landview_profile(struct landview_profile *p);
 
 bool landview_enter(bool live); /* live flight or recorded input */
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
+bool landview_demo_over(void);  /* the recording has played to its end */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */
 /* With stats, one tick a call (the boot check); without, as many ticks as
  * real time asks for, in draw pairs. */

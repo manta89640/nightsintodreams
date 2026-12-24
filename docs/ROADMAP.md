@@ -146,6 +146,9 @@ Next:
       0x060CA600), the colour offset (-4 on every layer), the HUD layers
 - [ ] Texture VRAM per stage: landscape, model and sprite textures, and RBG0 if drawn in 3D
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
+- [x] The title screen, with its demos, where the DSi ROM now starts (`title.c`; every picture the same as
+      the game's in `test_front_port`). Silent so far.
+- [ ] The dream select, the results and the records: `docs/progress/frontend.md` has what is known
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
 
 ### Parity with the Saturn

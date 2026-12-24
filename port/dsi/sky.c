@@ -218,6 +218,7 @@ void sky_show(bool on)
     if (back.bg < 0)
         return;
     shown = on;
+    plat_set_capture_compose(compose_capture);      /* the front end's screens have their own */
     if (on && back.layer)
         bgShow(back.bg);
     else

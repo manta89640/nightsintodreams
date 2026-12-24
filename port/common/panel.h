@@ -28,7 +28,8 @@ struct panel {
     struct panel_font font;
 };
 
-/* The sky and the colours, for the dream just loaded; the next panel_draw draws every part. */
+/* The sky and the colours, for the dream just loaded; the next panel_draw draws every part.
+ * Without a dream (NULL), the sky alone. */
 void panel_init(struct panel *p, const struct stage_play *sp, const struct panel_font *font);
 /* Redraws the parts whose value has changed. */
 void panel_draw(struct panel *p, const struct stage_play *sp);

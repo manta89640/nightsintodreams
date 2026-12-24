@@ -296,9 +296,10 @@ void panel_init(struct panel *p, const struct stage_play *sp, const struct panel
     p->colours[LABEL] = RGB(31, 25, 9);
     panel_twinkle(&p->colours[STAR], 0);
     draw_sky(p);
-    for (unsigned i = 0; i < PANEL_PARTS; i++)
+    for (unsigned i = 0; sp && i < PANEL_PARTS; i++)
         p->shown[i] = ~value_of(sp, (enum part)i);
-    panel_draw(p, sp);          /* gives every palette its bank */
+    if (sp)
+        panel_draw(p, sp);          /* gives every palette its bank */
     p->n_changed = 1;
     p->changed[0] = (struct panel_rect){ 0, 0, PANEL_W, PANEL_H };
 }

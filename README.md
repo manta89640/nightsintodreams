@@ -58,7 +58,7 @@ python3 tools/dsi_run.py --bios-dir <dumps> --timeout 400  # boots the check in 
 make dsi-test DSI_BIOS_DIR=<dumps>           # checks the tile screenshot pixel for pixel
 ```
 
-The normal ROM starts you in flight at the Ideya Palace in one of six randomly chosen dreams.
+The normal ROM starts at the title: Start puts you in flight at the Ideya Palace in one of six randomly chosen dreams, and waiting shows a demo.
 You have two minutes to gather blue chips, bring 20 to the Ideya Capture and return to the
 palace with the freed Ideya. Fly through rings to recharge your dash and keep a link going.
 

@@ -54,6 +54,9 @@ void title_tick(struct title *t, uint16_t pressed, bool draws);
 /* The sparks as VDP1 commands, in drawing order. Returns how many. */
 unsigned title_draw(const struct title *t, struct vdp1_cmd *cmds, unsigned max);
 
+/* The picture's dots on a line, for front_shrink: clear where the sparks and the sky show. */
+void title_line(const void *t, unsigned x, unsigned y, unsigned n, uint16_t *line);
+
 /* The sparks' textures: 16x16 dots each, and the colour table of the brightest. */
 enum { TITLE_TEXTURES = 21, TITLE_SPARK_CLUT = 0x3000 };
 bool title_texture(const struct title *t, unsigned i, uint16_t *srca, uint16_t *size);

@@ -37,6 +37,7 @@ static struct stage_files files;
 static struct sky_scroll sky_pos;
 static struct sky_palette sky_pal;
 static unsigned tick;            /* the stage tick about to run */
+static bool demo_over;
 static unsigned paced_ticks, paced_frames;
 static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
 
@@ -158,8 +159,14 @@ static void upload_entry(const struct tex_entry *e)
     vdp1_gx_upload_texture(e->srca, e->size, 8);
 }
 
+bool landview_demo_over(void)
+{
+    return demo_over || tick == DEMO_TICKS;
+}
+
 bool landview_enter(bool live)
 {
+    demo_over = false;
     struct land *l = landtex_land();
     unsigned stage = landtex_vdp2_stage(landtex_stage());
     if (!vram)
@@ -221,8 +228,10 @@ void landview_music(void)
 static bool step(void)
 {
     if (play.live.status > LIVE_FLYING) return false;
-    if (!play.live.status && tick == DEMO_TICKS)
+    if (!play.live.status && tick == DEMO_TICKS) {
         restart_stage(false);
+        demo_over = true;
+    }
     bool draws = play.gs.draw_pass != 0;
     if (draws) {                      /* vdp1_cmdlist_begin: this tick draws */
         begin_models();

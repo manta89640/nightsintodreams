@@ -173,7 +173,7 @@ $(DSI_NITRO)/.stamp: $(EXTRACT)/manifest.txt $(DSI_NITRO)/port/VDP2_13.BIN
 	rsync -a --exclude EXTRA $(EXTRACT)/files/ $(DSI_NITRO)/
 	touch $@
 
-# build/dsi/nights.nds starts live flight in a random normal stage.
+# build/dsi/nights.nds starts at the title.
 dsi: $(DSI_NITRO)/.stamp
 	$(MAKE) -C port/dsi DEVKITPRO=$(DEVKITPRO) NITRO_DIR=$(abspath $(DSI_NITRO))
 

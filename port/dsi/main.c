@@ -1,6 +1,6 @@
 /*
- * The normal ROM starts directly in flight in a random normal stage.
- * Recorded input and the tile viewer are retained in the check ROM.
+ * The normal ROM starts at the title: Start goes to a random normal dream,
+ * leaving it alone to a demo. The tile viewer is retained in the check ROM.
  *
  * Built with BOOT_CHECK (make dsi-check) it first runs the boot check: DSi
  * mode and its 16 MB, the user's game files, a screenshot of the tile viewer
@@ -17,6 +17,8 @@
 #include "common/snd_stage.h"
 #include "flight_view.h"
 #include "frame.h"
+#include "front.h"
+#include "front_view.h"
 #include "hud.h"
 #include "landtex.h"
 #include "music.h"
@@ -64,6 +66,46 @@ static bool load_main_program(void)
     plat_log("%s: %ld bytes, %lu ms\n  (%lu KB/s)\n", MAIN_PROGRAM, got,
              (unsigned long)(us / 1000),
              (unsigned long)(us ? (uint64_t)got * 1000000 / 1024 / us : 0));
+    return true;
+}
+
+/* What runs is one of the game's modes (game_mode_table, 0x06004214): the title, a demo
+ * or a dream, each until it hands over to the next. The dream select is still to come:
+ * Start at the title goes to a random dream, and Select in a dream to another. */
+enum mode { MODE_TITLE, MODE_DEMO, MODE_DREAM };
+
+static bool run_title(enum mode *next)
+{
+    enum front_next to = FRONT_STAYS;
+    if (!front_title_open())
+        return false;
+    while (to == FRONT_STAYS)
+        to = front_title_frame();
+    front_title_close();
+    *next = to == FRONT_TO_DEMO ? MODE_DEMO : MODE_DREAM;
+    return to != FRONT_OFF;
+}
+
+static bool open_dream(unsigned land, bool live)
+{
+    if (!landtex_load(land) || !landview_enter(live))
+        return false;
+    landview_music();
+    landview_pace_reset();
+    front_view_light(0);
+    return true;
+}
+
+static bool run_demo(enum mode *next)
+{
+    if (!open_dream(front_next_demo(), false))
+        return false;
+    while (plat_frame_end() && !landview_demo_over() && !(plat_pad_pressed() & PAD_START)) {
+        music_frame();
+        landview_frame(0, 0, NULL);
+    }
+    music_stop();
+    *next = MODE_TITLE;
     return true;
 }
 
@@ -391,6 +433,24 @@ static bool live_check(void)
     return true;
 }
 
+/* The title left alone, as at boot: its demo from start to end, and the title again. */
+static bool mode_check(void)
+{
+    enum mode mode;
+    uint64_t t0 = plat_time_us();
+    if (!run_title(&mode) || mode != MODE_DEMO)
+        return false;
+    uint64_t t1 = plat_time_us();
+    if (!run_demo(&mode) || mode != MODE_TITLE)
+        return false;
+    uint64_t t2 = plat_time_us();
+    if (!front_check())
+        return false;
+    plat_log("Modes: title %lu ms, demo of %s %lu ms,\ntitle again\n", (unsigned long)((t1 - t0) / 1000),
+             landtex_name(landtex_stage()), (unsigned long)((t2 - t1) / 1000));
+    return true;
+}
+
 static bool self_check(void)
 {
     view_init();
@@ -402,6 +462,8 @@ static bool self_check(void)
         plat_frame_end();
     }
     plat_capture_screen("tiles");
+    if (!mode_check()) return false;
+    front_view_light(0);
     if (!live_check()) return false;
 
     plat_log("\nLandscape: VDP1 cmds (untextured),\nDS polys/verts, render+draw us\n");
@@ -486,6 +548,40 @@ static bool series_check(void)
 }
 #endif
 
+#ifndef BOOT_CHECK
+static bool run_dream(enum mode *next)
+{
+    unsigned land = (unsigned)rand() % LANDTEX_STAGES;
+    if (!open_dream(land, true))
+        return false;
+    while (plat_frame_end()) {
+        uint32_t pressed = plat_pad_pressed();
+        if (pressed & PAD_Z) {
+            music_stop();
+            land = (land + 1 + (unsigned)rand() % (LANDTEX_STAGES - 1)) % LANDTEX_STAGES;
+            if (!open_dream(land, true))
+                return false;
+        }
+        music_frame();
+        landview_frame(plat_pad_held(), pressed, NULL);
+    }
+    *next = MODE_DREAM;
+    return false;
+}
+
+static bool play_game(void)
+{
+    static bool (*const run[])(enum mode *next) = {
+        [MODE_TITLE] = run_title, [MODE_DEMO] = run_demo, [MODE_DREAM] = run_dream,
+    };
+    enum mode mode = MODE_TITLE;
+    while (run[mode](&mode))
+        ;
+    return false;
+}
+
+#endif
+
 int main(void)
 {
     bool ok = plat_init();
@@ -515,29 +611,13 @@ int main(void)
     if (ok) {
         view_init();
         srand((unsigned)time(NULL) ^ (unsigned)plat_time_us());
-        ok = landtex_load((unsigned)rand() % LANDTEX_STAGES) && landview_enter(true);
+        ok = play_game();
     }
 #endif
     if (!ok) plat_log("Can't start.\n");
     plat_set_result(ok);
 
-    if (ok) {
-        landview_music();
-        landview_pace_reset();
-    }
-    while (ok && plat_frame_end()) {
-        uint32_t pressed = plat_pad_pressed();
-        if (pressed & PAD_Z) {
-            music_stop();
-            unsigned next = (landtex_stage() + 1 + (unsigned)rand() % (LANDTEX_STAGES - 1))
-                            % LANDTEX_STAGES;
-            if (!landtex_load(next) || !landview_enter(true))
-                break;
-            landview_music();
-            landview_pace_reset();
-        }
-        music_frame();
-        landview_frame(plat_pad_held(), pressed, NULL);
-    }
+    while (plat_frame_end())
+        ;
     return 0;
 }

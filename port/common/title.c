@@ -222,6 +222,18 @@ void title_tick(struct title *t, uint16_t pressed, bool draws)
     front_fade_tick(&t->fade, draws);
 }
 
+void title_line(const void *picture, unsigned x, unsigned y, unsigned n, uint16_t *line)
+{
+    enum { WORDS = 2, CITY = 1 };        /* NBG2, over NBG1; the first is empty here */
+    const struct title *t = picture;
+    uint16_t over[TITLE_W];
+    front_bg_row(&t->bg, CITY, x, y, n, line);
+    front_bg_row(&t->bg, WORDS, x, y, n, over);
+    for (unsigned i = 0; i < n; i++)
+        if (over[i])
+            line[i] = over[i];
+}
+
 /* func_0604569C: a frame is a list of parts (texture, flips, x, y). */
 unsigned title_draw(const struct title *t, struct vdp1_cmd *cmds, unsigned max)
 {
