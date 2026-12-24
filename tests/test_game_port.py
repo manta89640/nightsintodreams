@@ -1141,9 +1141,10 @@ static void check_highlights(const struct tex_state *t)
 }
 
 static void panel_same(const struct panel *kept, struct panel *fresh, const struct stage_play *sp,
-                       const struct panel_font *font)
+                       const struct panel_art *art)
 {
-    panel_init(fresh, sp, font);
+    panel_init(fresh, sp, art);
+    if (fresh->n_colours == 256) abort();       /* some would not be right */
     for (unsigned i = 0; i < PANEL_W * PANEL_H; i++) {
         unsigned x = i % PANEL_W, y = i / PANEL_W;
         if (kept->colours[kept->dots[y][x]] != fresh->colours[fresh->dots[y][x]]) {
@@ -1248,10 +1249,10 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
     sp->live.status = LIVE_FLYING;
     /* The second screen, kept up part by part (and the first one without its counts). */
     static struct panel panel, fresh;
-    static uint8_t font_dots[256 * 8];
-    const struct panel_font font = { font_dots, 0, 256 };
-    for (unsigned i = 0; i < sizeof font_dots; i++) font_dots[i] = (uint8_t)(i * 37);
-    panel_init(&panel, sp, &font);
+    static struct panel_art art;
+    memset(art.letters, 0x5A, sizeof art.letters);
+    for (unsigned i = 0; i < 16; i++) art.letter_colours[i] = (uint16_t)(i * 0x842);
+    panel_init(&panel, sp, &art);
     sp->live.panel = pattern & 1;
     for (; tick < 7400 && sp->live.status == LIVE_FLYING; ++tick) {
         unsigned keys = PAD_RIGHT;
@@ -1271,7 +1272,7 @@ static void play_live(struct stage_play *sp, struct stage_files *f, int stage, i
         if (tick == 1 && sp->gs.pad1.trig) abort();
         if (!draw) continue;
         panel_draw(&panel, sp);
-        if (tick % 600 == 0 || sp->live.status != LIVE_FLYING) panel_same(&panel, &fresh, sp, &font);
+        if (tick % 600 == 0 || sp->live.status != LIVE_FLYING) panel_same(&panel, &fresh, sp, &art);
         if (draw_zl.count > high) high = draw_zl.count;
         if (!draw_target.n_parts) ++empty;
         if (draw_zl.count >= 757) ++drops;
@@ -1543,7 +1544,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "fade", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel",
+    "spawn", "stage", "wind", "score", "rings", "capture", "objects", "solids", "items", "boosters", "palace", "museum", "live", "scenery", "player_draw", "light", "tex", "sfx", "sfx_near", "panel", "panel_art", "front_shrink",
     "boss", "boss_valley")]
 
 

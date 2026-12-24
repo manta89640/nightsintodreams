@@ -1,5 +1,7 @@
 #include <nds.h>
+#include <stdlib.h>
 
+#include "common/asset.h"
 #include "common/panel.h"
 #include "common/stage.h"
 #include "hud.h"
@@ -8,9 +10,8 @@
 /* 256x192 dots of 8 bits: 48 KB, all of banks H and I. */
 #define DOTS ((uint16_t *)0x06200000)
 
-extern const uint8_t default_font_bin[];      /* libnds's: 256 cells of 8x8 */
-
 static struct panel panel;
+static struct panel_art art;                   /* kept: every dream's is in it */
 static bool open;
 
 /* VRAM takes no byte writes; the parts start and end at even columns. */
@@ -24,10 +25,23 @@ static void send(const struct panel_rect *r)
     }
 }
 
+static void load_art(void)
+{
+    static const char *const names[5] = { "0NIGHTS", "PLTEX.PRS", "SELECTH.PRS", "SELECT.PRS", "SELECT_S.PRS" };
+    struct panel_file f[5] = { { NULL, 0 } };
+    for (unsigned i = 0; i < 5; i++)
+        f[i].p = asset_load(names[i], &f[i].size);
+    struct panel_files files = { .nights = f[0], .pltex = f[1], .selecth = f[2], .select = f[3], .select_s = f[4] };
+    if (!panel_art_read(&art, &files))
+        plat_log("Lower screen: art not read\n");
+    for (unsigned i = 0; i < 5; i++)
+        free((void *)f[i].p);
+}
+
 void hud_open(const struct stage_play *sp)
 {
-    static const struct panel_font font = { default_font_bin, 0, 256 };
     if (!open) {
+        load_art();
         /* The log is still kept for tools/dsi_run.py; its text goes nowhere. */
         static uint16_t nowhere[32 * 32];
         PrintConsole *log = consoleSelect(consoleGetDefault());
@@ -39,7 +53,7 @@ void hud_open(const struct stage_play *sp)
         bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
         open = true;
     }
-    panel_init(&panel, sp, &font);
+    panel_init(&panel, sp, &art);
     swiWaitForVBlank();
     for (unsigned i = 0; i < 256; i++)
         BG_PALETTE_SUB[i] = panel.colours[i];
