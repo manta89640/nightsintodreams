@@ -1,4 +1,5 @@
 /* asm/game/0602FF50.s, 06030098.s, 06031298.s */
+#include "boss.h"
 #include "camera.h"
 
 #include <string.h>
@@ -14,6 +15,9 @@ int16_t math_atan2(int32_t x, int32_t y)
 {
     /* Fold into the first octant, look up atan(y / x), then unfold. */
     uint32_t oct = 0;
+    if (!x && !y) {
+        return 0x3FFF;      /* the game looks this up just before its table */
+    }
     if (x < 0) {
         x = -x;
         oct = 1u;
@@ -525,7 +529,9 @@ int32_t cam_stage_height(struct cam_state *cs, const struct obj_node *target,
         0x060316D4u, 0x060318D0u, 0x06031A14u,
     };
     int32_t want_y = target->b.y;
-    if ((w->stage & 1u) == 0u && (w->stage >> 1) < 6u && w->nights &&
+    if (w->stage & 1u)
+        return boss_cam_height(cs, target, w);
+    if ( (w->stage >> 1) < 6u && w->nights &&
         !(w->stage == 4 && (cs->ctrl_flags & 1u) != 0u)) {
         if (!(w->stage == 10 && target->b.course == 13) &&
             (w->debug_flags & 2u) == 0u && cs->zoom_state == 0u) {
@@ -672,8 +678,8 @@ void cam_follow(struct cam_state *cs, const struct obj_node *target,
     int32_t back_z = cs->aim_z - shl32(cp, 10);
 
     /* Even stages turn toward the target's heading. */
-    cs->yaw = turn_yaw(cs->yaw, (int16_t)(cs->lead_yaw + cs->yaw_offset + cs->focus_yaw),
-                       cs->yaw_speed);
+    int16_t want_yaw = w->stage & 1u ? boss_cam_yaw(cs, target, w) : (int16_t)(cs->lead_yaw + cs->yaw_offset + cs->focus_yaw);
+    cs->yaw = w->stage & 1u && w->stage != 5 ? want_yaw : turn_yaw(cs->yaw, want_yaw, cs->yaw_speed);
     int32_t sy, cy;
     math_sincos(cs->yaw, &sy, &cy);
     cs->sin_yaw = (int16_t)sy;

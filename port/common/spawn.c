@@ -29,6 +29,7 @@ void spawn_init(struct spawn_sys *ss, const uint8_t *nights, uint32_t nights_siz
     memset(ss, 0, sizeof(*ss));
     ss->prg = prg;
     ss->prg_size = prg_size;
+    ss->prg_base = prg_overlay_base(stage);
     ss->bind = bind;
     ss->bind_user = bind_user;
     ss->x_sorted[0].coord = -1;
@@ -46,11 +47,11 @@ void spawn_init(struct spawn_sys *ss, const uint8_t *nights, uint32_t nights_siz
     ss->win_radius = (int32_t)(int16_t)be16(nights + win_off);
     ss->type_table_addr = be32(nights + type_off);
     ss->place_table_addr = be32(nights + place_off);
-    if (ss->place_table_addr < PRG_OVERLAY_BASE || ss->type_table_addr < PRG_OVERLAY_BASE) {
+    if (ss->place_table_addr < ss->prg_base || ss->type_table_addr < ss->prg_base) {
         return;
     }
 
-    uint32_t off = ss->place_table_addr - PRG_OVERLAY_BASE;
+    uint32_t off = ss->place_table_addr - ss->prg_base;
     uint16_t n = 0;
     while (off + 2u <= prg_size && n < SPAWN_MAX_RECORDS) {
         int16_t head = (int16_t)be16(prg + off);
@@ -116,13 +117,13 @@ static void spawn_record(struct spawn_sys *ss, struct obj_sys *objs, uint16_t id
     }
     n->spawn_slot = (uint32_t)idx + 1u; /* 1-based so 0 still means none */
 
-    uint32_t rec_off = (ss->place_table_addr - PRG_OVERLAY_BASE) + (uint32_t)idx * 16u;
+    uint32_t rec_off = (ss->place_table_addr - ss->prg_base) + (uint32_t)idx * 16u;
     if (rec_off + 16u > ss->prg_size) {
         return;
     }
     const uint8_t *rec = ss->prg + rec_off;
     uint8_t tid = rec[0];
-    uint32_t type_off = (ss->type_table_addr - PRG_OVERLAY_BASE) + (uint32_t)tid * 16u;
+    uint32_t type_off = (ss->type_table_addr - ss->prg_base) + (uint32_t)tid * 16u;
     if (type_off + 16u > ss->prg_size) {
         return;
     }

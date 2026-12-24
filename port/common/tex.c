@@ -288,10 +288,14 @@ void tex_animate_chips(struct tex_state *t, uint32_t tick)
 
 void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours[16])
 {
-    if (!t->vram || model >= t->n_model)
-        return;
-    uint32_t dst = t->model[model].colr * 8u;
-    if (dst < 0x10000u || dst + 256u > t->clut_ofs || dst + 256u > TEX_VRAM_SIZE)
+    if (model < t->n_model)
+        tex_set_colours(t, t->model[model].colr, colours);
+}
+
+void tex_set_colours(struct tex_state *t, uint16_t colr, const uint16_t colours[16])
+{
+    uint32_t dst = colr * 8u;
+    if (!t->vram || dst < 0x10000u || dst + 256u > t->clut_ofs || dst + 256u > TEX_VRAM_SIZE)
         return;
     uint8_t raw[32];
     for (int i = 0; i < 16; i++) {
@@ -299,5 +303,5 @@ void tex_set_palette(struct tex_state *t, unsigned model, const uint16_t colours
         raw[2 * i + 1] = (uint8_t)colours[i];
     }
     build_clut(t->vram + dst, raw, t->fade_target, 0, 0);
-    t->changed_palette[t->palette_changes++ % TEX_CHANGES] = t->model[model].colr;
+    t->changed_palette[t->palette_changes++ % TEX_CHANGES] = colr;
 }

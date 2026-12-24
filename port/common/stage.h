@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "boss.h"
 #include "camera.h"
 #include "game.h"
 #include "ground.h"
@@ -221,6 +222,7 @@ struct stage_play {
         int16_t target;      /* 0x060BC4B8 */
         int16_t timer;       /* 0x060BC4BA */
     } mag;
+    struct boss_play boss;   /* the boss stages (boss.c) */
     uint8_t grab_busy;       /* D_060FF12C: a Magnet grabber holds NiGHTS */
 };
 

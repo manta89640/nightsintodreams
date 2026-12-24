@@ -15,6 +15,11 @@
 
 /* Where the game loads PRG1P..PRG6P. */
 #define PRG_OVERLAY_BASE 0x060B0000u
+/* Where the program of a stage goes: the boss stages' are elsewhere. */
+static inline uint32_t prg_overlay_base(uint8_t stage)
+{
+    return stage & 1 ? 0x060C0000u : PRG_OVERLAY_BASE;
+}
 
 struct path_table {
     const uint8_t *prg_buf;    /* PRG*P.BIN */

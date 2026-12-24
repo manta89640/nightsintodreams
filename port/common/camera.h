@@ -73,6 +73,9 @@ struct cam_world {
     uint16_t debug_flags;    /* GBR_DEBUG_FLAGS */
     uint16_t pad_trig;       /* GBR_PAD1_TRIG */
     int32_t look_x, look_y, look_z; /* active_cam_obj pos when ctrl_flags & 4 */
+    /* The boss stages: */
+    const struct obj_body *boss, *boss_look; /* cam_target_obj, D_0602FF4C */
+    int8_t freeze;           /* GBR_FREEZE */
 };
 
 /* func_0602FF50 */
