@@ -9,7 +9,7 @@ are not started in C; what is known of them is below.
 |---|---|---|
 | The title's logic: fade, blink, "press start button", sparks, demo timer, Start | `port/common/title.c`, `front_gfx.c` (fades, animation scripts, random numbers, pad), `front_bg.c` (VDP2 memory, registers, rows of dots) | `tests/test_front_port.py`: 724 pictures and 97,145 sprites the same as the game's, with map, colours, registers, spark textures and fade |
 | The title on the DSi | `port/dsi/front.c` (the screen), `front_view.c` (backgrounds, brightness), `front_gx.c` (VDP1 commands in 3D), `port/common/front_shrink.c` (704x224 to 256x192 by averaging) | `make dsi-check`: two shots looked at by eye; at most 1.9 ms a picture, 0.36 s to draw the whole screen |
-| Title -> demo -> title, title -> dream | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title. **Start -> dream has only been compiled**: nothing presses buttons on the DSi in the checks |
+| Title -> demo -> title, title -> dream | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title (17.9 s, then 63.2 s of Spring Valley; result ok). **Start -> dream has only been compiled**: nothing presses buttons on the DSi in the checks |
 | The game's title, select and play in the emulator, with a pad | `tests/front_sys.py`; pictures with `tools/satframe.c` (704 wide too) | looked at by eye |
 
 Start at the title goes to a random dream, and Select in a dream to another random one, as before.
