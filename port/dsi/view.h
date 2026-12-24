@@ -1,7 +1,8 @@
-/* The DSi viewers: development tools until the game loop is ported. */
+/* DSi stage renderer and diagnostic views. */
 #ifndef PORT_DSI_VIEW_H
 #define PORT_DSI_VIEW_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 void view_init(void);           /* 3D engine on the main screen */
@@ -30,7 +31,7 @@ struct landview_profile {
 };
 void landview_profile(struct landview_profile *p);
 
-void landview_enter(void);      /* the stage's demo, from its start */
+bool landview_enter(bool live); /* live flight or recorded input */
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 void landview_music(void);      /* starts the stage's music; it changes with the stage */
 /* With stats, one tick a call (the boot check); without, as many ticks as

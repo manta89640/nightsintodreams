@@ -11,7 +11,10 @@
 #define VDP1_VRAM_SIZE 0x80000
 
 /* Uploads, between frames: colour tables, then each texture the lists will use. */
-void vdp1_gx_upload_begin(const uint8_t *vram);
+struct tex_state;
+void vdp1_gx_upload_begin(const struct tex_state *textures, int live);
+struct land;
+void vdp1_gx_upload_land(const struct land *land, uint16_t size, uint16_t pmod);
 void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod);
 void vdp1_gx_upload_end(void);
 

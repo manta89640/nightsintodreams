@@ -30,6 +30,7 @@ BIOS_SETUINT = 0x0FFFFF04
 
 START = 0x06004000
 TITLE_INIT = 0x06044DEC         # func_06044DEC, game modes 2/4/10
+DREAM_TEXTURES = 0x0601ECE8     # func_06045D8E, before the movie
 STAGE_LOAD = 0x0602E51E         # func_0602E51E, game mode 13
 GAME_MODE_PLAY = 0x0602F104
 GAME_FRAME = 0x0602F266
@@ -125,6 +126,9 @@ class StageSys(SaturnSys):
         self.wr(DEMO_STATE, 2, 1)
         self.wr(GBR + 0x6B, 1, 1)    # GBR_DEMO_MODE
         self.wr(GBR + 0x15, 1, stage)  # GBR_NEXT_STAGE
+        # The title timer loads the dream name before the movie. Skipping
+        # this shifts all stage sprite IDs by three and both VRAM cursors.
+        self.run(DREAM_TEXTURES)
         self.wr(GBR + 0x00, 1, 13)
         # While the stage loads, each VBlank-OUT runs one frame of the loading
         # scene list (func_06004F24); the player and camera are on it.

@@ -135,37 +135,19 @@ static void spawn_record(struct spawn_sys *ss, struct obj_sys *objs, uint16_t id
         fill_common_model(n, type, rec);
         fill_common_angles(n, rec);
         break;
-    case 1: /* func_0601195C */
-        n->handler_id = 0x0603D108u;
-        n->b.gfx = be32(type + 0u);
-        {
-            uint32_t w0 = be32(type + 4u);
-            n->b.work0[0] = (uint8_t)(w0 >> 24);
-            n->b.work0[1] = (uint8_t)(w0 >> 16);
-            n->b.work0[2] = (uint8_t)(w0 >> 8);
-            n->b.work0[3] = (uint8_t)w0;
-        }
+    case 1: /* func_0601195C: animated billboard */
+    case 2: /* func_06011988: fixed billboard */
+        n->b.gfx = be32(type);
         n->b.color = be16(type + 8u);
-        n->b.frame = 0;
-        n->b.anim_index = 0;
-        n->b.anim_timer = 0;
-        {
-            uint16_t w4 = (uint16_t)((uint32_t)rec[8] << 4);
-            n->b.work0[4] = (uint8_t)(w4 >> 8);
-            n->b.work0[5] = (uint8_t)w4;
+        if (kind == 1) {
+            n->handler_id = 0x0603D108u;
+            memcpy(n->b.work0, type + 4u, 4); /* big-endian animation script address */
+        } else {
+            n->handler_id = 0x0603D170u;
+            n->b.frame = (int16_t)be32(type + 4u);
         }
-        fill_common_pos(n, rec);
-        break;
-    case 2: /* func_06011988 */
-        n->handler_id = 0x0603D170u;
-        n->b.gfx = be32(type + 0u);
-        n->b.frame = (int16_t)be32(type + 4u);
-        n->b.color = be16(type + 8u);
-        {
-            uint16_t w4 = (uint16_t)((uint32_t)rec[8] << 4);
-            n->b.work0[4] = (uint8_t)(w4 >> 8);
-            n->b.work0[5] = (uint8_t)w4;
-        }
+        n->b.work0[4] = rec[8] >> 4;
+        n->b.work0[5] = (uint8_t)(rec[8] << 4);
         fill_common_pos(n, rec);
         break;
     case 3: /* func_060119AC: permanent object */

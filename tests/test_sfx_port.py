@@ -4,7 +4,7 @@
 For each normal stage's attract demo, the game runs in tools/sh2sys as for
 tests/test_game_port.py, with its calls to snd_seq_start (0x0600E4C4) and
 snd_seq_stop (0x0600E4F6) noted: the tick, the call site, the arguments. The
-port plays the same demo (stage_demo_init, stage_demo_tick) with its calls to
+port plays the same demo (stage_demo_init, stage_tick) with its calls to
 sfx_play and sfx_stop noted. Over the ticks the port is exact for (test_game_
 port.py's EXACT_TICKS), the game's calls from the sites the port has (SITES)
 must be the port's calls, tick for tick and in order. The other sites belong to
@@ -115,7 +115,7 @@ int main(int argc, char **argv)
     static struct stage_play sp;
     stage_demo_init(&sp, &f, (uint8_t)atoi(argv[7]), atoi(argv[8]));
     for (tick = 0; tick < atoi(argv[9]); tick++)
-        stage_demo_tick(&sp);
+        stage_tick(&sp);
     return 0;
 }
 """

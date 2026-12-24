@@ -9,7 +9,7 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 include $(DEVKITARM)/ds_rules
 
 ROOT   := $(abspath ../..)
-# The ROM that boots into the game's demos is build/dsi/nights.nds. The builds
+# The live flight ROM is build/dsi/nights.nds. The builds
 # that check the port instead each have a folder of their own, so they never
 # take its place:
 #   BOOT_CHECK=1       build/dsi/check   the boot check tools/dsi_run.py reads

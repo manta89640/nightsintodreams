@@ -1,9 +1,12 @@
 #include <nds.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "common/be.h"
 #include "common/hot.h"
+#include "common/landscape.h"
 #include "common/terrain.h"
+#include "common/tex.h"
 #include "vdp1_gx.h"
 
 /* Saturn screen: 352x224. In one-player mode vdp1_cmdlist_begin sets the local
@@ -18,18 +21,30 @@
 #define LUT_LAND_START 0x7A800
 #define LUT_LAND_END   0x7E800
 
+/* All twelve chip palettes fit above the two mirrored regions. Selecting
+ * a frame changes PLTT_BASE without remapping bank E during rendering. */
+#define LUT_CHIP_START ((LUT_DYN_END - LUT_DYN_START) + (LUT_LAND_END - LUT_LAND_START))
+#define LUT_LIGHT_START (LUT_CHIP_START + CHIP_PALETTES * 256)
+#define LIGHT_COUNT ((65536 - LUT_LIGHT_START) / 32)
+_Static_assert(LIGHT_COUNT > 0 && LIGHT_COUNT <= 255, "invalid palette bank E layout");
+static uint8_t highlights[LUT_CHIP_START/32];
+static struct tex_gains gains[LIGHT_COUNT];
+
 #define TEX_SLOTS 1024
 #define BANK      (128 * 1024)
 #define TEX_VRAM  (2 * BANK)    /* banks A and C, texture slots 0 and 1 */
 
 struct tex_slot {
+    uint16_t u, v;     /* atlas origin, 12.4 texture coordinates */
     uint32_t key;      /* srca << 16 | size; 0 = empty */
     uint32_t param;    /* TEXIMAGE_PARAM without the transparency bit */
 };
 
 static const uint8_t *vram;
+static const struct tex_state *textures;
+static uint16_t chip_colr;
 static struct tex_slot tex[TEX_SLOTS];
-static uint32_t tex_used;      /* bytes of bank A allocated */
+static uint32_t tex_used;      /* bytes allocated across A and C */
 static uint16_t depth;         /* commands drawn this frame: each one nearer */
 
 /* A frame's geometry as a packed command list (GBATEK "DS 3D Geometry
@@ -44,6 +59,8 @@ static unsigned dropped;       /* textures that didn't fit */
 
 static int32_t lut_offset(uint16_t colr)
 {
+    if ((uint16_t)(colr - chip_colr) < 32u)
+        return LUT_CHIP_START + (textures->chip_phase >> 1) * 256 + (colr - chip_colr) * 8;
     uint32_t a = (uint32_t)colr * 8;
     if (a >= LUT_DYN_START && a + 32 <= LUT_DYN_END)
         return (int32_t)(a - LUT_DYN_START);
@@ -73,9 +90,44 @@ static unsigned size_code(unsigned n)   /* DS texture sizes: 8 << code */
     return c;
 }
 
-void vdp1_gx_upload_begin(const uint8_t *image)
+/* Fill the last 7 KiB of E once during stage loading. Prefer low fog
+ * levels and share identical CLUT addresses across model descriptors. */
+static void upload_highlights(const struct tex_state *t)
 {
-    vram = image;
+    unsigned count = 0;
+    for (unsigned fog = 0; fog < 8; ++fog) {
+        for (unsigned id = 218; id <= t->n_model; ++id) {
+            if (id > 306 && id < 369) continue;
+            uint16_t colr = t->model[id-1].colr + 4*fog;
+            int32_t off = lut_offset(colr);
+            if (off < 0 || off >= LUT_CHIP_START || (off & 31) || highlights[off/32]) continue;
+            uint16_t lit[16];
+            tex_highlight(t->vram + 8u*colr, lit, &gains[count]);
+            for (unsigned j = 0; j < 16; ++j)
+                VRAM_E[LUT_LIGHT_START/2 + 16*count + j] = lit[j];
+            highlights[off/32] = ++count;
+            if (count == LIGHT_COUNT) return;
+        }
+    }
+}
+
+static inline uint32_t lit_vertex(const struct tex_gains *gains, uint32_t g)
+{
+    return gains->channel[0][g & 31] | gains->channel[1][(g >> 5) & 31] << 5
+         | gains->channel[2][(g >> 10) & 31] << 10;
+}
+
+/* A five-bit channel is at least 20 if bit 4 and either 2 or 3 are set. */
+static inline unsigned bright_corner(uint32_t g)
+{
+    return g & ((g << 1) | (g << 2)) & 0x4210;
+}
+
+void vdp1_gx_upload_begin(const struct tex_state *t, int live)
+{
+    textures = t;
+    vram = t->vram;
+    chip_colr = t->sprite[CHIP_TEX_ID - 1].colr;
     memset(tex, 0, sizeof tex);
     tex_used = 0;
     dropped = 0;
@@ -86,56 +138,158 @@ void vdp1_gx_upload_begin(const uint8_t *image)
         VRAM_E[n++] = be16(vram + a) & 0x7FFF;
     for (uint32_t a = LUT_LAND_START; a < LUT_LAND_END; a += 2)
         VRAM_E[n++] = be16(vram + a) & 0x7FFF;
+    for (unsigned i = 0; i < CHIP_PALETTES; i++)
+        for (unsigned j = 0; j < 256; j += 2)
+            VRAM_E[n++] = be16(t->chip_pal[i] + j) & 0x7FFF;
+    memset(highlights, 0, sizeof highlights);
+    if (live) upload_highlights(t);
     vramSetBankE(VRAM_E_TEX_PALETTE);
     vramSetBankA(VRAM_A_LCD);
     vramSetBankC(VRAM_C_LCD);
 }
 
-/* Only 4-bpp colour-table textures so far (the terrain's mode). Rows are
- * padded to a power of two with the last texel repeated, so edges sampled
- * in perspective don't show the padding. */
+/* Queue distinct pixel rectangles. Palettes and horizontal/vertical flips
+ * belong to commands, so those variations can share the same rectangle. */
 void vdp1_gx_upload_texture(uint16_t srca, uint16_t size, uint16_t pmod)
 {
     unsigned w = (size >> 8 & 0x3F) * 8, h = size & 0xFF;
-    unsigned mode = pmod >> 3 & 7;
+    if (((pmod >> 3) & 7) != 1 || !w || !h) return;
     uint32_t key = (uint32_t)srca << 16 | size;
-    if (mode != 1 || !w || !h || find(key, false))
-        return;
-    unsigned cw = size_code(w), ch = size_code(h);
-    unsigned tw = 8u << cw, th = 8u << ch;
-    uint32_t bytes = tw * th / 2;
-    if (tex_used < BANK && tex_used + bytes > BANK)
-        tex_used = BANK;                      /* a texture stays in one bank */
-    if (tex_used + bytes > TEX_VRAM) {
+    struct tex_slot *s = find(key, true);
+    if (!s || (uint32_t)srca * 8 + w*h/2 > VDP1_VRAM_SIZE) {
         dropped++;
         return;
     }
-    struct tex_slot *s = find(key, true);
-    if (!s)
-        return;
-
-    static uint8_t row[512];
-    const uint8_t *src = vram + (uint32_t)srca * 8;
-    uint16_t *dst = tex_used < BANK ? (uint16_t *)((uint8_t *)VRAM_A + tex_used)
-                                    : (uint16_t *)((uint8_t *)VRAM_C + tex_used - BANK);
-    for (unsigned y = 0; y < th; y++) {
-        const uint8_t *in = src + (y < h ? y : h - 1) * (w / 2);
-        for (unsigned x = 0; x < tw / 2; x++) {
-            uint8_t b = in[x < w / 2 ? x : w / 2 - 1];
-            if (x >= w / 2)
-                b = (uint8_t)((b & 15) << 4 | (b & 15));       /* repeat the last texel */
-            row[x] = (uint8_t)(b >> 4 | b << 4);           /* VDP1: left texel high */
-        }
-        for (unsigned x = 0; x < tw / 2; x += 2)              /* VRAM: no byte writes */
-            dst[(y * tw / 2 + x) / 2] = (uint16_t)(row[x] | row[x + 1] << 8);
-    }
     s->key = key;
-    s->param = tex_used >> 3 | cw << 20 | ch << 23 | 3u << 26;   /* 16 colours */
-    tex_used += bytes;
+}
+
+/* A stage is loaded between frames. Assemble a page in RAM so neighbouring
+ * cells can share a byte even though VRAM only accepts halfword writes.
+ * Repeat the far edges for samples right on the boundary of a quad. */
+static uint16_t page[BANK/2];
+
+static void put_rect(struct tex_slot *s, unsigned stride, unsigned u, unsigned v)
+{
+    unsigned w = ((s->key >> 8) & 63) * 8, h = s->key & 255;
+    const uint8_t *pixels = vram + (s->key >> 16) * 8;
+    s->u = u << 4;
+    s->v = v << 4;
+    for (unsigned y = 0; y <= h; ++y) {
+        const uint8_t *row = pixels + (y < h ? y : h-1) * (w/2);
+        unsigned at = (v+y)*stride + u;
+        for (unsigned x = 0; x <= w; ++x, ++at) {
+            unsigned k = x < w ? x : w-1;
+            unsigned texel = (row[k/2] >> ((k & 1) ? 0 : 4)) & 15;
+            page[at/4] |= texel << (4*(at & 3));
+        }
+    }
+}
+
+static int tallest_first(const void *a, const void *b)
+{
+    const struct tex_slot *x = *(struct tex_slot *const *)a;
+    const struct tex_slot *y = *(struct tex_slot *const *)b;
+    int dh = (int)(y->key & 255) - (int)(x->key & 255);
+    return dh ? dh : (int)(y->key & 0x3f00) - (int)(x->key & 0x3f00);
+}
+
+/* Leave the land pages in bank A. Fit the tallest remaining sprites and
+ * model textures in bank C first, then use the rest of A. The skyline
+ * records the first available pixel in each column of the current page. */
+static void pack_objects(void)
+{
+    static struct tex_slot *pending[TEX_SLOTS];
+    unsigned count = 0;
+    for (unsigned k = 0; k < TEX_SLOTS; ++k)
+        if (tex[k].key && !tex[k].param) pending[count++] = &tex[k];
+    qsort(pending, count, sizeof(*pending), tallest_first);
+    unsigned offset = tex_used;
+    for (unsigned i = 0; count && i < 3; ++i) {
+        unsigned width = 512 >> i, height = i ? 256 : 512;
+        unsigned bytes = width * height / 2;
+        if (i && offset + bytes > BANK) continue;
+        unsigned base = i ? offset : BANK;
+        uint32_t param = (base >> 3) | size_code(width) << 20 | size_code(height) << 23 | 3u << 26;
+        uint16_t skyline[512] = {0};
+        unsigned left = 0;
+        memset(page, 0, bytes);
+        for (unsigned j = 0; j < count; ++j) {
+            struct tex_slot *s = pending[j];
+            unsigned w = ((s->key >> 8) & 63)*8 + 1, h = (s->key & 255) + 1;
+            unsigned u = 0, v = height;
+            for (unsigned x = 0; x+w <= width;) {
+                /* No span starting before or at the tallest column can
+                 * improve on this one. Skip directly past that column. */
+                unsigned peak = x;
+                for (unsigned k = x+1; k < x+w; ++k)
+                    if (skyline[k] >= skyline[peak]) peak = k;
+                if (skyline[peak] < v) {
+                    u = x;
+                    v = skyline[peak];
+                    if (!v) break;
+                }
+                x = peak + 1;
+            }
+            if (v+h > height) {
+                pending[left++] = s;
+                continue;
+            }
+            s->param = param;
+            put_rect(s, width, u, v);
+            for (unsigned k = u; k < u+w; ++k) skyline[k] = v+h;
+        }
+        if (left < count) {
+            memcpy(i ? (uint8_t *)VRAM_A + offset : (uint8_t *)VRAM_C, page, bytes);
+            if (i) offset += bytes;
+            tex_used += bytes;
+        }
+        count = left;
+    }
+    dropped += count;
+}
+
+/* The terrain's 24x24 tiles need a repeated edge on the right and below.
+ * Fit 25 such cells in 128x128 instead of allocating 32x32 for every tile.
+ * Build one page in RAM since odd cell origins split a byte between tiles
+ * and VRAM requires at least halfword writes. */
+void vdp1_gx_upload_land(const struct land *land, uint16_t size, uint16_t pmod)
+{
+    enum { SIDE = 128, PITCH = LAND_TILE_SIZE + 1, COLS = SIDE / PITCH,
+           CELLS = COLS * COLS, BYTES = SIDE * SIDE / 2 };
+    unsigned cell = 0;
+    for (unsigned i = 0; i < land->n_entries; ++i) {
+        uint16_t srca = be16(land->grd + 16 + 4*i + 2);
+        if (size != 0x0318 || ((pmod >> 3) & 7) != 1) {
+            vdp1_gx_upload_texture(srca, size, pmod);
+            continue;
+        }
+        uint32_t key = (uint32_t)srca << 16 | size;
+        struct tex_slot *s = find(key, true);
+        if (!s || tex_used + BYTES > BANK || (uint32_t)srca*8 + LAND_TILE_BYTES > VDP1_VRAM_SIZE) {
+            ++dropped;
+            continue;
+        }
+        if (s->key) continue;    /* multiple palettes can use one tile */
+        if (!cell) memset(page, 0, BYTES);
+        unsigned u = cell % COLS * PITCH, v = cell / COLS * PITCH;
+        s->key = key;
+        s->param = tex_used >> 3 | 4u << 20 | 4u << 23 | 3u << 26;
+        put_rect(s, SIDE, u, v);
+        if (++cell == CELLS) {
+            memcpy((uint8_t *)VRAM_A + tex_used, page, BYTES);
+            tex_used += BYTES;
+            cell = 0;
+        }
+    }
+    if (cell) {
+        memcpy((uint8_t *)VRAM_A + tex_used, page, BYTES);
+        tex_used += BYTES;
+    }
 }
 
 void vdp1_gx_upload_end(void)
 {
+    pack_objects();
     vramSetBankA(VRAM_A_TEXTURE_SLOT0);
     vramSetBankC(VRAM_C_TEXTURE_SLOT1);
 }
@@ -224,7 +378,8 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         }
     }
 
-    uint32_t tparam = 0, pal = cur_pal;
+    const struct tex_gains *light = NULL;
+    uint32_t tparam = 0, pal = cur_pal, u0 = 0, v0 = 0;
     unsigned w = (size >> 8 & 0x3F) * 8, h = size & 0xFF;
     if (kind == 2) {
         const struct tex_slot *s = find((uint32_t)srca << 16 | size, false);
@@ -232,6 +387,16 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         if (s && off >= 0) {
             tparam = s->param | (pmod & 0x40 ? 0 : 1u << 29);   /* SPD clear: 0 is clear */
             pal = (uint32_t)off >> 4;
+            if (!gouraud && (pmod & 4) && grda >= 0x1A00 && off < LUT_CHIP_START &&
+                (bright_corner(g0) | bright_corner(g1) | bright_corner(g2) | bright_corner(g3))) {
+                unsigned slot = highlights[off/32];
+                if (slot) {
+                    light = &gains[slot-1];
+                    pal = LUT_LIGHT_START/16 + 2*(slot-1);
+                }
+            }
+            u0 = s->u;
+            v0 = s->v;
         } else {
             missing++;
         }
@@ -248,6 +413,9 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
         c2 = gouraud_add(colr, g2); c3 = gouraud_add(colr, g3);
     } else if (kind == 4) {
         c0 = c1 = c2 = c3 = colr & 0x7FFFu;
+    } else if (light) {
+        c0 = lit_vertex(light, g0); c1 = lit_vertex(light, g1);
+        c2 = lit_vertex(light, g2); c3 = lit_vertex(light, g3);
     } else {
         c0 = vertex_colour(g0); c1 = vertex_colour(g1);
         c2 = vertex_colour(g2); c3 = vertex_colour(g3);
@@ -256,7 +424,7 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
     uint32_t *o = wp;
     if (tparam) {
         /* Texture corners A-D, flipped by CMDCTRL bits 4 (H) and 5 (V). */
-        uint32_t u0 = 0, u1 = w << 4, v0 = 0, v1 = h << 4;
+        uint32_t u1 = u0 + (w << 4), v1 = v0 + (h << 4);
         if (ctrl & 0x10) { uint32_t t = u0; u0 = u1; u1 = t; }
         if (ctrl & 0x20) { uint32_t t = v0; v0 = v1; v1 = t; }
         o[0] = PACK(FIFO_COLOR, FIFO_TEX_COORD, FIFO_VERTEX16, FIFO_COLOR);
@@ -278,6 +446,23 @@ static PORT_HOT void quad(uint16_t ctrl, uint16_t pmod, uint16_t colr, uint16_t 
 
 PORT_HOT void vdp1_gx_draw(const struct vdp1_cmd *c, const uint16_t *gouraud)
 {
+    if ((c->ctrl & 15) == 1) {
+        /* Two-corner scaled sprites. VDP1 includes the last pixel, GX
+         * rasterizes up to the far edge. Keep the texture flip bits. */
+        int x0 = c->xa, y0 = c->ya, x1 = c->xc + 1, y1 = c->yc + 1;
+        if ((c->ctrl & 0xF00) == 0xA00) { /* centred model billboard */
+            if (c->xb <= 0 || c->yb <= 0) return;
+            x0 -= c->xb / 2;
+            y0 -= c->yb / 2;
+            x1 = x0 + c->xb;
+            y1 = y0 + c->yb;
+        }
+        if (x1 <= 0 || x0 >= SAT_W || y1 <= 0 || y0 >= SAT_H)
+            return;
+        int16_t xy[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
+        quad((c->ctrl & 0xFFF0u) | 2u, c->pmod, c->colr, c->srca, c->size, xy, gouraud, c->grda);
+        return;
+    }
     quad(c->ctrl, c->pmod, c->colr, c->srca, c->size, &c->xa, gouraud, c->grda);
 }
 

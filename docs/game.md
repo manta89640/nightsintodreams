@@ -90,7 +90,7 @@ While `GBR_PAUSED != 0`, `game_frame` skips input replay, timers, and lists 0..4
 
 What the game does for a normal-stage demo (traced in `tools/sh2sys/stage.py`):
 
-1. The title's demo timer (`func_060458E0`) sets `D_060D9074 = 1`, `GBR_DEMO_MODE = 1` and `GBR_NEXT_STAGE`; an FMV plays, then game mode 13 runs the stage loader `func_0602E51E`.
+1. The title's demo timer (`func_060458E0`) sets `D_060D9074 = 1`, `GBR_DEMO_MODE = 1` and `GBR_NEXT_STAGE`. It loads the dream name (`func_0601ECE8`) before the FMV. Game mode 13 then runs the stage loader `func_0602E51E`.
 2. The loader allocates the camera (handler `func_0602FF50`, then `func_06030344`) on `obj_list_core` and the player (`func_06021E2A`, then `func_060225E0`) on `obj_list_manager`, and runs the lists once. For a normal stage the player starts as the child (player mode 4, `func_060227D8`), input and movement locked.
 3. `lbl_0602E6E4` moves both to `obj_list_load_scene`, loads the stage (`func_0602B5CC`: the DEMO file, PRG overlay, models, landscape), puts the child at the stage's start point (`0x0602C0F0`, table `D_0602C070`) and sets the time limit. Each VBlank-OUT during the load runs one frame of that list (`func_06004F24`), so the camera and child move for as many frames as the CD takes (20 in the emulator, where loads are instant).
 4. Back on `obj_list_core`, game mode 1 plays. A manager (`func_060324F8`, then `func_06032874`) runs the dream's opening: for 128 ticks the child drops in while the camera pulls in, then input opens; 32 ticks later four Ideya come out (`func_06033246`), circle in, knock the child back one after another (ticks 226, 236, 246, 256) and fly off; the camera then watches a Nightmaren object (`func_060344F0`) from a fixed point (`func_060329D6`, camera mode 1, `func_060310C4`) for about 240 ticks. The child then walks to the Ideya Palace and turns into NiGHTS (player mode 0) between ticks 805 and 913, depending on the demo, and flies for the rest of the 3600 ticks.
@@ -106,6 +106,12 @@ flight velocity (`func_06024612`), the chase camera (`func_06030344`) and per-st
 `PRG*P.BIN` stage object placement loader and sliding-window spawner (`func_060111D0`,
 `func_06011538`, `func_0601158C`, `D_060118B4[0..9]`).
 
+The sprite checks compare the chips' and stars' texture descriptors, pixels and fog tables
+in all six stages. They compare the opening draw commands and palette changes for 16 ticks
+per stage and 150 ticks in Forest, covering a full star animation and chip colour cycle.
+A separate test starts an attracted chip and star with known random seeds and checks their
+positions, offsets, phase and rotation against `func_06042D30` until collection.
+
 It also replays each normal-stage demo in both: the game boots, loads the stage and plays it
 with its own frame and all its objects; the port sets the stage up its own way
 (`stage_demo_init`) and runs its frame. The player object, its work blocks, the camera object,
@@ -119,7 +125,7 @@ the Gouraud colours they write, with the game's own light fed to the port (secon
 |---|---:|---:|---|
 | DEMO00 (Alps) | 3600 | 3600 | (exact to the end) |
 | DEMO02 (Snow) | 3600 | 3600 | (exact to the end) |
-| DEMO04 (Forest) | 3487 | 3600 | The state compared stays exact to the end, but from tick 3448 a Forest enemy (`PRG3P 0x060BBDDC`) on NiGHTS' trail moves where a paraloop may start (`func_06018B1E`), so the port forms a paraloop at 3487 that the game doesn't |
+| DEMO04 (Forest) | 3600 | 3600 | (exact to the end) |
 | DEMO06 (Ocean) | 3600 | 3600 | (exact to the end) |
 | DEMO08 (Rubber) | 3600 | 3600 | (exact to the end) |
 | DEMO10 (Magnet) | 3600 | 3600 | (exact to the end) |
@@ -157,7 +163,7 @@ hanging by the hand `func_060289B0`, `func_06028C94`), Magnet's grabber (`PRG6P 
 and throwing him at the ground; cutting the paraloop trail, `func_06018B1E`; its sprite script
 steps, `spr_anim_step`), and NiGHTS hurt (`func_0602543A`, `lbl_0602552A`, the hurt trick
 `func_06024D8C`) with the clock that takes 300 ticks off the time (`func_0601B1A4`,
-`func_0601B2C4`, `func_0601B280`). Not ported: most other stage objects (rings, enemies, currents,
+`func_0601B2C4`, `func_0601B280`). The replay omits other stage objects (rings, most enemies, currents,
 course triggers), the other tricks (`D_06024C60`),
 special camera curve opcodes (`-2..-6` in `func_06031BA4`), the many effects that draw from the
 random numbers (GBR+0x2F0), so an item flying to NiGHTS arrives after a different number of
@@ -176,3 +182,88 @@ priority 50 and `func_0602CB08`'s preset 8, the opening's 13, the palace's 6 for
 (`func_0602B168`, whose second-frame loop jumps back into the first's, so only the first slot
 blinks; `func_0602B1C6` restores them). Not ported: the special draw `func_06029518`
 (`r12+1` bit 1) and Nightmaren #0's movement in its other states.
+
+The DSi draws scaled sprites in list 0 with the player. Spring Valley's scenery advances
+its animation script every tick (`func_0603D108`). Splash Garden's scenery keeps the frame
+from the placement record (`func_0603D170`). Chips and stars advance their animation on
+draw ticks. Attracted items rotate around the player and close in along a cosine curve
+on alternate ticks. Their timing depends on the shared random sequence. In live play
+an attracted pickup plays its collection sound when it reaches the player.
+
+## Live flight
+
+The standard DSi build chooses among Spring Valley, Frozen Bell, Mystic Forest, Splash Garden,
+Soft Museum and Stick Canyon. `stage_start_live` uses the palace placement in the stage overlay
+and the first capture record from `D_0603EB54`. It skips the opening and enters flight with
+7,200 ticks left. Returning a freed Ideya starts the next mare. The fourth return ends the run.
+There is no boss transition. Start retries from the first mare after timeout or clear.
+
+`live_input` translates the platform pad bits into the player layout and saves new presses until
+the next 60 Hz tick. `live_tick` uses the same `stage_tick` simulation as recorded play. Live-only
+interactions are in `port/common/live.c` and stage models are in `port/common/scenery.c`.
+The check build still uses recorded input for the original differential comparisons.
+
+- The palace base starts with a bounding radius. Its gate, pillars and roof start with
+  vertex zero. The draw call for each part determines how to read its vertex list.
+  The Ideya Capture uses seven meshes and interpolates the idle and absorption tracks
+  from `06040094` and `060400B0`.
+- Each dream has a table of placement handlers, model addresses, collision shapes and
+  scale flags. Solid props use the overlay's cylinder and box tests. The placement
+  controls whether flying into them causes a bounce. Floating objects move the mesh
+  and contact surface together. Stick Canyon's two rail families use separate height
+  grids, yaw angles and collision tables.
+- Mystic Forest's poles bend at the grip. Splash Garden draws the launchers, geysers
+  and pulsing props, and cycles two sets of animated materials. Soft Museum's spring
+  cushion reflects one mesh to form the other half and interpolates both halves
+  along the selected bounce track.
+- Soft Museum's cannon checks the approach angle using course distance and height.
+  It pulls NiGHTS into the mouth, swivels, closes the jaw and holds for 20 ticks
+  before firing. The two halves of each squeeze gate share a deformation track.
+  The gate releases after 12 ticks with a forward push that decays over 16 ticks.
+  The overlay's multi-hit platforms and some trap scripts still need work.
+- The port loads the stage's Gouraud colours and animates the palace, star ring
+  and pickup highlights. The DSi uses [brighter palettes](textures.md) to approximate
+  additive shading on textured scenery.
+- A dash or a grab and release breaks a multipart object into 19 spinning pieces
+  and releases eight chips. Mystic Forest's smaller breakables scatter 16 sprites
+  and leave a chip that becomes collectible after 16 movement steps. The Forest
+  placement flags also select fixed grips, solid obstacles and decorative models.
+  Paraloops reveal three winged bonuses that enlarge the loop, attract items or
+  refill dash stock.
+- Rings use the placement's position, rotation and scale, a crossing test against the previous
+  trail sample and the animated material tables at `0603D5F0` and `0603D670`. Star rings track
+  each half independently. The acrobat ring grants 480 ticks of ribbon effects and a simplified
+  L/R trick bonus.
+- Each dream has three enemy types with multipart sprites from its stage overlay.
+  The grabber in Spring Valley, Mystic Forest and Stick Canyon can cut the trail,
+  spring forward, catch the player and be shaken off. In the Forest replay its trail
+  cut prevents a spurious paraloop at tick 3487.
+- Two more enemy families run in live flight. The striker in Mystic Forest, Splash
+  Garden and Soft Museum turns, closes in and swings through an arc. The chaser in
+  Frozen Bell, Soft Museum and Stick Canyon reacts to a fast approach, matches speed
+  and spins to a stop before attacking. Each uses the stage's animation scripts.
+  Neither has its Nightopian interactions yet.
+- The snowman hops and throws five snowballs along the course. A snowball hit uses
+  the normal hurt sequence until the snow trap is implemented. The remaining eight
+  stage and enemy combinations use simple patrols with short animation cycles.
+- Dashing and paralooping remove the enemy from the contact list and award points
+  once. The paraloop pulls the sprite into a shrinking spiral over 64 ticks
+  (`0603C4E2` and `0603C594`). A dash sends it tumbling for one second. Ground
+  rebounds are approximate and the subsequent stun sequence is still missing.
+  An enemy hit can cost the player five seconds.
+- The DSi HUD uses the game's numeral, pickup, link, Ideya and gauge textures. Score, bonus
+  timing, trails, absorption particles and explosions are approximations. The original text
+  layers and the full set of stage-specific effects remain open.
+
+`tests/test_game_port.py` additionally runs five input sequences per stage with no demo buffer.
+It checks input edges, pause, movement, timeout, ring collection, combat, the display-list budget
+and texture coverage by address and size. It compares each stage's Gouraud tables with
+`060114EC` and checks 64 ticks of animated colours against `0603D48E`. It tests cylinder
+and box impacts, both rail grids, moving meshes, breakable objects, cannon and gate
+timing and hidden bonuses. It checks a model and its materials from each dream, counts
+all 16 sprites in each tested hoop and compares ten palace, Capture, cannon and gate
+poses vertex by vertex with the SH-2 draw routines. Nine controlled encounters check the attacks and an interrupted grab
+in each relevant stage. Four spiral trajectories are compared against the SH-2 routines
+for a total of 256 ticks. A separate test places the player at each capture with 20 chips and
+checks the absorption timer and all four palace returns per stage. The Saturn replay comparisons
+run separately.

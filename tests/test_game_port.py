@@ -20,6 +20,9 @@ stage data:
      each demo is only exact up to the first tick where one of them changes
      the player or camera in a way not ported; EXACT_TICKS records how far
      that is, and the test fails if a demo gets less far.
+
+Live flight uses separate regression checks for input, all four mares,
+the timer, texture coverage and combat on each stage.
 """
 import argparse
 import os
@@ -128,6 +131,7 @@ HARNESS_C = r"""
 #include "camera.h"
 #include "mtx.h"
 #include "stage.h"
+#include "../platform/platform.h"
 #include "be.h"
 
 const uint8_t *land_patch(const struct land *l, unsigned g, unsigned row, unsigned col)
@@ -328,6 +332,22 @@ static void cmd_paths(const char *prg_path, int stage)
 }
 
 /* ---- Test 5: Math, Velocity, Camera ---- */
+static void cmd_spiral(void)
+{
+    int x, y, z, yaw, turn;
+    while (scanf("%d%d%d%d%d", &x, &y, &z, &yaw, &turn) == 5) {
+        struct obj_body loop = { .x = 21 << 16, .y = 37 << 16, .z = 51 << 16,
+                                 .rot_y = yaw, .color = turn };
+        struct obj_body b = { .x = x, .y = y, .z = z, .rot_x = 256 };
+        enemy_spiral_start(&b, &loop);
+        for (int tick = 0; tick < 64; ++tick) {
+            if (!enemy_spiral_step(&b)) abort();
+            printf("%d %d %d %d %d %d\n", b.x, b.y, b.z, b.rot_z, b.rot_x, b.course_pos);
+        }
+        if (enemy_spiral_step(&b)) abort();
+    }
+}
+
 static void cmd_math(void)
 {
     char line[256];
@@ -567,7 +587,627 @@ static void print_state(const struct stage_play *sp, const char *tag)
     printf("\n");
 }
 
-static void cmd_stage(char **a)
+/* Texture descriptors, pixels and all eight fog levels. */
+static void print_sprite_textures(const struct tex_state *tex, unsigned first, unsigned last)
+{
+    if (tex->n_sprite < last) abort();
+    for (unsigned id = first; id <= last; id++) {
+        const struct tex_entry *e = &tex->sprite[id - 1];
+        unsigned bytes = (e->size >> 8) * (e->size & 255u) * 4u;
+        printf("%u %u %u %u %u\n", e->srca, e->size, e->colr,
+               crc32(draw_vram + e->srca * 8, bytes), crc32(draw_vram + e->colr * 8, 256));
+    }
+}
+
+static void print_billboards(const struct stage_play *sp, int tick)
+{
+    if ((tick & 3) == 0) {
+        unsigned addr = sp->tex.sprite[CHIP_TEX_ID - 1].colr * 8;
+        printf("%d %u\n", tick, crc32(draw_vram + addr, 256));
+    }
+    for (unsigned i = 0; i < draw_zl.count; i++) {
+        const struct vdp1_cmd *c = &draw_cmds[i];
+        if ((c->ctrl & 15) == 1)
+            printf("%d %u %u %u %u %u %u %u %u %u %u\n", tick, c->ctrl, c->pmod, c->colr,
+                   c->srca, c->size, (uint16_t)c->xa, (uint16_t)c->ya, (uint16_t)c->xc,
+                   (uint16_t)c->yc, ((uint32_t)c->z_bucket << 16) | c->fine_z);
+    }
+}
+
+/* Attract an item in isolation so unrelated effects cannot consume RNG draws. */
+static void print_flight(struct stage_play *sp, int star)
+{
+    struct obj_sys *sys = &sp->gs.objs;
+    struct obj_body *pl = &sp->pl_obj->b;
+    sp->gs.draw_pass = 0;
+    sp->rng = 0x1234567;
+    pl->work0[6] = star;
+    pl->work0[7] = 1;
+    pl->x = 0x10000;
+    pl->y = 0x20000;
+    pl->z = 0x30000;
+    int failed;
+    struct obj_node *item = obj_alloc(sys, OBJ_LIST_STAGE, &failed);
+    if (failed) abort();
+    item->handler_id = star ? 0x06042B50u : 0x06042850u;
+    sp->spawn.bind(item, 0, sp);
+    item->b.x = 0x12ABCD;
+    item->b.y = -0x1A4321;
+    item->b.z = 0x37A29;
+    item->handler(sys, item, sp); /* init */
+    item->handler(sys, item, sp); /* attract */
+    int idx = sys->lists[OBJ_LIST_EFFECT].tail_idx;
+    if (idx < 0 || sys->pool[idx].handler_id != 0x06042D30u) abort();
+    struct obj_node *fly = &sys->pool[idx];
+    struct obj_body *b = &fly->b;
+    for (int i = 0; i < 40 && (b->work64 >> 16) <= 0x4000; i++) {
+        pl->x += 0x1234;
+        fly->handler(sys, fly, sp);
+        printf("%u %u %u %u %d %d %d %d %d %d %d\n", sp->rng, b->work0[0],
+               (uint16_t)b->rot_y, b->gfx, b->work64, b->x, b->y, b->z, b->vx, b->vy, b->vz);
+    }
+    fly->handler(sys, fly, sp);
+    if (sys->lists[OBJ_LIST_EFFECT].tail_idx == idx || sp->stars_held != star ||
+        sp->chips_held != 1 - star) abort();
+}
+
+/* Just like the DS texture cache, distinguish rectangles sharing a
+ * source address. Splash Garden's animated materials have such aliases. */
+static uint16_t uploaded[65536][4];
+static int texture_uploaded(uint16_t srca, uint16_t size)
+{
+    for (unsigned i = 0; i < 4; i++)
+        if (uploaded[srca][i] == size) return size != 0;
+    return 0;
+}
+
+static void remember_texture(const struct tex_entry *e)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        uint16_t *p = &uploaded[e->srca][i];
+        if (!*p || *p == e->size) {
+            *p = e->size;
+            return;
+        }
+    }
+    abort();
+}
+
+static void require_uploaded(const struct tex_entry *e)
+{
+    if (!texture_uploaded(e->srca, e->size)) abort();
+}
+
+/* Put the player in range of each scripted attack, independently of
+ * steering and draw cadence. Check the wind-up, hit tick and knockback. */
+static void test_enemy_attack(struct stage_play *sp, const struct stage_files *f,
+                              int stage, unsigned id, int chase)
+{
+    if (!stage_start_live(sp, f, stage)) abort();
+    struct obj_sys *sys = &sp->gs.objs;
+    struct obj_body *pl = &sp->pl_obj->b;
+    struct obj_node *o = obj_alloc(sys, OBJ_LIST_STAGE, NULL);
+    o->handler_id = PRG_OVERLAY_BASE + id;
+    sp->spawn.bind(o, 0, sp);
+    struct obj_body *b = &o->b;
+    b->course = pl->course;
+    b->x = pl->x;
+    b->y = pl->y;
+    b->z = pl->z;
+    pl->work64 = 0;
+    pl->vx = 4 << 16;
+    pl->vy = -65536;
+    sp->gs.draw_pass = 0;
+    o->handler(sys, o, sp);
+    int hit_tick = chase ? 34 : 230;
+    for (int t = 1; t <= hit_tick; ++t) {
+        sp->touch.count = 0;
+        b->course_pos = pl->course_pos + ((chase && t > 1) ? -65536 : 65536);
+        b->y = pl->y + 65536;
+        o->handler(sys, o, sp);
+        if (!stage_sprite_frame(sp, b->gfx, b->frame, require_uploaded)) abort();
+        if (chase && t == 1 && (b->work0[4] != 4 || b->vx != 5 << 16)) abort();
+        if (chase && t == 2 && (b->work0[4] != 8 || b->frame != 0)) abort();
+        if (!chase && t == 180 && b->work0[4] != 24) abort();
+        if (!chase && t == 210 && b->work0[4] != 4) abort();
+        if ((sp->live.invulnerable != 0) != (t == hit_tick)) abort();
+    }
+    if (sp->pl_obj->handler_id != 0x0602543A || pl->vx != (chase ? -0x50000 : -0x40000) ||
+        pl->vy != (chase ? 0x50000 : 0x40000)) abort();
+}
+
+static void test_grabber(struct stage_play *sp, const struct stage_files *f, int stage, unsigned id)
+{
+    if (!stage_start_live(sp, f, stage)) abort();
+    struct obj_sys *sys = &sp->gs.objs;
+    struct obj_body *pl = &sp->pl_obj->b;
+    struct obj_node *o = obj_alloc(sys, OBJ_LIST_STAGE, NULL);
+    o->handler_id = PRG_OVERLAY_BASE + id;
+    o->spawn_slot = 1;
+    sp->spawn.slots[0].state = 2;
+    sp->spawn.bind(o, 0, sp);
+    struct obj_body *b = &o->b;
+    b->course = pl->course;
+    b->x = pl->x;
+    b->y = pl->y + (10 << 16);
+    b->z = pl->z;
+    b->course_pos = pl->course_pos + 65536;
+    pl->work64 = 0;
+    sp->gs.draw_pass = 0;
+    o->handler(sys, o, sp);
+    for (int t = 1; t <= 10; ++t) {
+        sp->touch.count = 0;
+        o->handler(sys, o, sp);
+        if (!stage_sprite_frame(sp, b->gfx, b->frame, require_uploaded)) abort();
+        if (b->work0[4] != (t <= 8 ? 3 : t == 9 ? 2 : 4)) abort();
+    }
+    /* A paraloop interrupts the grab and leaves exactly one scoring effect. */
+    struct obj_node loop = {0};
+    loop.b = *b;
+    loop.b.x -= 20 << 16;
+    loop.b.vz = 32;
+    sp->paraloop = &loop;
+    sp->paraloop_live = -1;
+    live_tick(sp);
+    if (sp->live.enemies != 1 || sp->live.score != 200 || o->handler_id != 0x0603C594) abort();
+    sp->paraloop_live = 0;
+    sp->paraloop = NULL;
+    int count = sys->count;
+    for (int t = 0; t < 65; ++t) o->handler(sys, o, sp);
+    if (sys->count != count-1 || sp->live.score != 200) abort();
+}
+
+/* Isolate the objective transitions from steering. Visit each capture with
+ * 20 chips, run its absorption timer, and return the Ideya to the palace. */
+static void test_live_mares(struct stage_play *sp, const struct stage_files *f, int stage)
+{
+    if (!stage_start_live(sp, f, stage) || sp->live.score || sp->mare ||
+        sp->live.status != LIVE_FLYING || sp->gs.time_left != 7200) abort();
+    /* A press and release between simulation ticks must survive once. */
+    live_input(sp, PAD_L, PAD_L);
+    live_input(sp, 0, 0);
+    live_tick(sp);
+    if (sp->gs.pad1.trig != 0x1000 || sp->gs.pad1.held != 0x1000) abort();
+    live_tick(sp);
+    if (sp->gs.pad1.trig || sp->gs.pad1.held) abort();
+    live_tick(sp);
+    live_tick(sp);
+    struct obj_sys *sys = &sp->gs.objs;
+    struct obj_body *pl = &sp->pl_obj->b;
+    struct obj_node *palace = sp->palace;
+    if (!palace) abort();
+    for (int mare = 0; mare < 4; ++mare) {
+        if (sp->mare != mare || sp->chips_needed != 20 || sp->dualized >= 0) abort();
+        int i = sys->lists[OBJ_LIST_EFFECT].head_idx;
+        while (i >= 0 && sys->pool[i].handler_id != 0x0603F238) i = sys->pool[i].next_idx;
+        if (i < 0) abort();
+        struct obj_node *cap = &sys->pool[i];
+        pl->course_pos = cap->b.course_pos;
+        pl->course = cap->b.course;
+        pl->x = cap->b.x;
+        pl->y = cap->b.y - 192 * 65536;
+        pl->z = cap->b.z;
+        pl->work64 = 0;
+        sp->chips_held = 20;
+        cap->handler(sys, cap, sp);
+        if (cap->handler_id != 0x0603F5CC) abort();
+        for (int t = 0; t < 20; ++t) cap->handler(sys, cap, sp);
+        if (sp->chips_held || sp->chips_needed || sp->dualized != 1) abort();
+        pl->course_pos = palace->b.course_pos;
+        pl->course = palace->b.course;
+        pl->x = palace->b.x;
+        pl->y = palace->b.y - 80 * 65536;
+        pl->z = palace->b.z;
+        pl->work64 = 0;
+        palace->handler(sys, palace, sp);
+        if (sp->gs.time_left != 7200) abort();
+    }
+    if (sp->live.status != LIVE_CLEAR || sp->live.score != 4000) abort();
+    live_tick(sp);
+    if (sp->gs.time_left != 7200) abort();
+}
+
+/* A missing placement can leave a perfectly valid, shorter command list.
+ * Face one known prop per overlay towards the camera and check its material. */
+static void test_stage_props(struct stage_play *sp, int stage)
+{
+    static const struct { uint16_t init, first, last; } cases[] = {
+        {0xA954, 388, 407}, {0xDCDC, 420, 450}, {0xD234, 450, 450},
+        {0xD880, 385, 386}, {0xDFE8, 387, 393}, {0xAA44, 385, 385},
+    };
+    int k = stage / 2;
+    struct obj_node prop = { .handler_id = PRG_OVERLAY_BASE + cases[k].init,
+                             .b = { .z = 448 << 16, .rot_y = 0x2100 } };
+    struct mtx_stack saved = sp->ms;
+    mtx_init(&sp->ms);
+    draw_begin();
+    live_scenery(sp, &prop);
+    unsigned matches = 0;
+    for (unsigned i = 0; i < draw_zl.count; i++) {
+        const struct vdp1_cmd *c = &draw_cmds[i];
+        if ((c->ctrl & 15) == 4) continue;
+        for (unsigned id = cases[k].first; id <= cases[k].last; id++) {
+            const struct tex_entry *e = &sp->tex.model[id-1];
+            if (e->srca == c->srca && e->size == c->size) {
+                require_uploaded(e);
+                matches++;
+                break;
+            }
+        }
+    }
+    if (!matches || sp->ms.depth) abort();
+    if (stage != 0 && stage != 6) {
+        draw_begin();
+        prop.handler_id = 0x060440B8;
+        prop.b.work0[4] = 1;
+        live_scenery(sp, &prop);
+        if (sp->ms.depth || draw_zl.count != 16) abort();
+        for (unsigned i = 0; i < draw_zl.count; i++)
+            if (!texture_uploaded(draw_cmds[i].srca, draw_cmds[i].size)) abort();
+    }
+    sp->ms = saved;
+    stage_render_ctx(sp, &draw_ctx);
+}
+
+static struct obj_node *spawn_prop(struct stage_play *sp, uint32_t id)
+{
+    int failed;
+    struct obj_node *o = obj_alloc(&sp->gs.objs, OBJ_LIST_STAGE, &failed);
+    if (failed) abort();
+    o->handler_id = id;
+    o->b.z = 448 << 16;
+    o->b.work0[4] = 1;
+    sp->spawn.bind(o, 0, sp->spawn.bind_user);
+    if (!o->handler) abort();
+    return o;
+}
+
+static uint32_t scenery_pose(struct stage_play *sp, const struct obj_node *o)
+{
+    draw_begin();
+    live_scenery(sp, o);
+    if (!draw_zl.count || sp->ms.depth) abort();
+    return crc32((const uint8_t *)draw_cmds, draw_zl.count * sizeof(*draw_cmds));
+}
+
+static void check_scenery_events(struct stage_play *sp, int stage)
+{
+    struct obj_sys *sys = &sp->gs.objs;
+    struct obj_body *pl = &sp->pl_obj->b;
+    struct obj_node *o = spawn_prop(sp, 0x0604332C);
+    o->b.gouraud = 0x1FC2;
+    draw_begin();
+    live_scenery(sp, o);
+    if (!draw_zl.count || sp->ms.depth) abort();
+    for (unsigned i = 0; i < draw_zl.count; i++) {
+        const struct vdp1_cmd *c = &draw_cmds[i];
+        if (c->grda < 0x1FC2 || c->grda >= 0x1FC2+44 || !(c->pmod & 4)) abort();
+        if (!texture_uploaded(c->srca, c->size)) abort();
+    }
+    pl->x = pl->y = 0;
+    pl->z = o->b.z;
+    int n = sys->count;
+    o->handler(sys, o, sp);
+    if (sys->count != n || !sp->touch.count || sp->touch.pt[sp->touch.count-1].radius != 90) abort();
+    sp->touch.count = 0;
+    o->b.draw_flags = 0x14; /* dash through the registered sphere */
+    o->handler(sys, o, sp);
+    if (sys->count != n+26) abort(); /* 19 pieces and eight chips */
+    int pieces = 0, chips = 0;
+    draw_begin();
+    for (int j = sys->lists[OBJ_LIST_EFFECT].head_idx; j >= 0; ) {
+        struct obj_node *f = &sys->pool[j];
+        j = f->next_idx;
+        if (f->handler_id == 0x06042D30) chips++;
+        if (f->handler_id != 0x060436C0) continue;
+        if (f->b.frame != pieces++ || f->b.work64 != 65536) abort();
+        sp->gs.draw_pass = 1;
+        f->handler(sys, f, sp);
+        sp->gs.draw_pass = 0;
+        f->handler(sys, f, sp);
+        if (f->b.y != pl->vy - 0x78000 || f->b.work64 != 65536 + f->b.work68) abort();
+        for (int i = 1; i <= 60; i++) f->handler(sys, f, sp);
+    }
+    if (!draw_zl.count || sp->ms.depth || pieces != 19 || chips != 8 || sys->count != n+7) abort();
+
+    struct obj_node loop = { .b = { .z = 448 << 16, .vz = 32 } };
+    sp->paraloop = &loop;
+    for (unsigned i = 0; i < 3; ++i) {
+        o = spawn_prop(sp, 0x06042E48 + i*20);
+        sp->paraloop_live = 0;
+        o->handler(sys, o, sp);
+        draw_begin();
+        live_scenery(sp, o);
+        if (draw_zl.count) abort();
+        sp->paraloop_live = -1;
+        for (int tick = 0; tick < 24; ++tick) o->handler(sys, o, sp);
+        if (o->b.vx != 65536 || o->b.vy != 65536) abort();
+        draw_begin();
+        live_scenery(sp, o);
+        if (!draw_zl.count || sp->ms.depth) abort();
+        for (unsigned j = 0; j < draw_zl.count; ++j)
+            if ((draw_cmds[j].ctrl & 15) != 4 &&
+                !texture_uploaded(draw_cmds[j].srca, draw_cmds[j].size)) abort();
+        n = sys->count;
+        o->handler(sys, o, sp);
+        if (sys->count != n-1) abort();
+    }
+    if (sp->dash_stock != 99 || sp->live.attract_ticks != 300 || sp->paraloop_bigger != 600) abort();
+    sp->paraloop = NULL;
+    sp->paraloop_live = 0;
+
+    if (stage == 0 || stage == 2) {
+        /* Scaled cylinder and unit box. A pass without contact caches
+         * the safe position. A side impact restores it and reflects pitch. */
+        o = spawn_prop(sp, stage ? 0x060BDEB2 : 0x060BACE6);
+        o->b.rot_x = 0x1000;
+        pl->x = 180 << 16;
+        pl->course_pos = 32 << 16;
+        pl->work0[4] = 0x11;
+        pl->work0[5] = 0;
+        o->handler(sys, o, sp);
+        pl->course_pos += 65536;
+        sp->trail[255].x = pl->x;
+        sp->trail[255].y = pl->y;
+        sp->trail[255].z = pl->z;
+        pl->x = 30 << 16;
+        o->handler(sys, o, sp);
+        if (pl->course_pos != (32 << 16) || pl->rot_z != -0x1100 ||
+            sp->pl.pitch_ang != -0x1100 || sp->pl.inertia_ang != -0x1100) abort();
+    }
+    if (stage == 2 || stage == 4 || stage == 10) {
+        o = spawn_prop(sp, stage == 2 ? 0x060BDF54 : stage == 4 ? 0x060BD924 : 0x060BAD10);
+        o->b.frame = 64;
+        sp->gs.draw_pass = 0;
+        for (int i = 0; i < 32; ++i) o->handler(sys, o, sp);
+        if (o->b.y != (16 << 16)) abort();
+        for (int i = 0; i < 64; ++i) o->handler(sys, o, sp);
+        if (o->b.y != -(16 << 16)) abort();
+    }
+    if (stage == 4) {
+        o = spawn_prop(sp, 0x060BD234);
+        o->b.draw_flags = 0x14;
+        o->handler(sys, o, sp);
+        struct obj_node *burst = &sys->pool[sys->lists[OBJ_LIST_EFFECT].tail_idx];
+        if (burst->handler_id != 0x060BD4CC) abort();
+        sp->gs.draw_pass = 1;
+        draw_begin();
+        burst->handler(sys, burst, sp);
+        if (draw_zl.count != 16 || sp->ms.depth) abort();
+        for (int j = 0; j < 16; ++j)
+            if (!texture_uploaded(draw_cmds[j].srca, draw_cmds[j].size)) abort();
+        sp->gs.draw_pass = 0;
+        for (int i = 0; i < 30; ++i) burst->handler(sys, burst, sp);
+        sp->gs.draw_pass = 1;
+        n = sys->count;
+        burst->handler(sys, burst, sp);
+        if (sys->count != n-1) abort();
+        o = spawn_prop(sp, 0x060B0DF0);
+        o->handler(sys, o, sp);
+        if (o->handler_id != 0x060B0F10) abort();
+        o->b.x = 0;
+        o->b.z = 448 << 16;
+        o->b.y = 320 << 16;
+        o->b.rot_y = 0;
+        struct obj_node *grip = &sys->pool[be16(o->b.work0+12)];
+        grip->b.y = 0;
+        uint32_t straight = scenery_pose(sp, o);
+        grip->b.work16 = 80;
+        if (scenery_pose(sp, o) == straight) abort();
+        grip->b.work16 = 0;
+        if (scenery_pose(sp, o) != straight) abort();
+    }
+    if (stage == 6) {
+        o = spawn_prop(sp, 0x060BD574);
+        o->b.work64 = 0;
+        uint32_t rest = scenery_pose(sp, o);
+        sp->gs.draw_pass = 0;
+        for (int i = 0; i < 16; ++i) o->handler(sys, o, sp);
+        if (o->b.work64 != 0x4000 || scenery_pose(sp, o) == rest) abort();
+    }
+    if (stage == 8) {
+        o = spawn_prop(sp, 0x060BDFA0);
+        o->b.course = pl->course = 7;
+        o->b.course_pos = 0x8A20000;
+        o->b.y = 256 << 16;
+        o->handler(sys, o, sp);
+        pl->course_pos = o->b.course_pos - (32 << 16);
+        pl->y = 150 << 16;
+        pl->vx = pl->vy = 0;
+        o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_IDLE) abort(); /* outside the capture wedge */
+        pl->course_pos = o->b.course_pos - (32 << 16);
+        pl->y = 65 << 16;
+        o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_PULL || !(sp->pl.flags & PLAYER_MOVE_LOCK)) abort();
+        sp->gs.draw_pass = 0;
+        for (int i = 0; i < 16; ++i) o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_TURN || pl->y != 200 << 16 ||
+            pl->course_pos != o->b.course_pos) abort();
+        for (int i = 0; i < 16; ++i) o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_WAIT || o->b.frame || be16(o->b.work0+2)) abort();
+        uint32_t closed = scenery_pose(sp, o);
+        for (int i = 0; i < 19; ++i) o->handler(sys, o, sp);
+        if (!(sp->pl.flags & PLAYER_MOVE_LOCK)) abort();
+        o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_FIRE || sp->pl.flags & PLAYER_MOVE_LOCK ||
+            sp->pl.dash_timer != 30 || pl->rot_z != -0x3000) abort();
+        for (int i = 0; i < 8; ++i) o->handler(sys, o, sp);
+        if (scenery_pose(sp, o) == closed) abort();
+        for (int i = 0; i < 32 && o->handler_id == CANNON_FIRE; ++i) o->handler(sys, o, sp);
+        if (o->handler_id != CANNON_IDLE) abort();
+
+        o = spawn_prop(sp, GATE_IDLE);
+        o->b.course_pos = pl->course_pos + (4 << 16);
+        uint32_t open = scenery_pose(sp, o);
+        o->handler(sys, o, sp);
+        if (o->handler_id != GATE_HOLD || !(sp->pl.flags & PLAYER_MOVE_LOCK)) abort();
+        for (int i = 0; i < 11; ++i) {
+            sp->gs.draw_pass = i & 1;
+            o->handler(sys, o, sp);
+        }
+        if (!(sp->pl.flags & PLAYER_MOVE_LOCK) || scenery_pose(sp, o) == open) abort();
+        o->handler(sys, o, sp);
+        if (sp->pl.flags & PLAYER_MOVE_LOCK || o->handler_id != GATE_RELEASE) abort();
+        struct obj_node *push = &sys->pool[sys->lists[OBJ_LIST_EFFECT].tail_idx];
+        if (push->handler_id != 0x060BDF0E) abort();
+        int32_t start = pl->course_pos;
+        for (int i = 0; i < 16; ++i) push->handler(sys, push, sp);
+        if (pl->course_pos - start != 272 << 16) abort();
+        o = spawn_prop(sp, 0x060BD1E4);
+        o->handler(sys, o, sp);
+        if (o->handler_id != 0x060BD200) abort();
+        o->b.rot_y = 0x2100;
+        uint32_t rest = scenery_pose(sp, o);
+        o->handler_id = 0x060BD498;
+        o->b.gfx = 0x18000;
+        uint32_t compressed = scenery_pose(sp, o);
+        o->b.work0[8] = 1;
+        if (rest == compressed || scenery_pose(sp, o) == compressed) abort();
+    }
+    if (stage == 10) {
+        o = spawn_prop(sp, 0x060BB4C6);
+        if (o->b.rot_y != 0x5555 || be32(o->b.work0+8) != 0x060BB790 ||
+            (o->b.y & 0xFFFFFF) != 0xA00000) abort();
+        o = spawn_prop(sp, 0x060BB514);
+        if (o->b.rot_y != 0x4000 || be32(o->b.work0+8) != 0x060BB7AC ||
+            (o->b.y & 0x7FFFFF) != 0x280000) abort();
+    }
+}
+
+/* At a shade of 24, the Saturn adds exactly eight levels. The DSi's
+ * brighter palette must reproduce that result without any modulation. */
+static void check_highlights(const struct tex_state *t)
+{
+    for (unsigned id = 218; id <= t->n_model; ++id) {
+        unsigned addr = 8u * t->model[id-1].colr;
+        if (addr + 32 > TEX_VRAM_SIZE) continue;
+        uint16_t lit[16];
+        struct tex_gains gains;
+        tex_highlight(t->vram + addr, lit, &gains);
+        for (unsigned c = 0; c < 3; ++c) {
+            if (gains.channel[c][24] != 31) abort();
+            for (int j = 1; j < 32; j++)
+                if (gains.channel[c][j] < gains.channel[c][j-1]) abort();
+            for (unsigned j = 0; j < 16; ++j) {
+                unsigned v = (be16(t->vram + addr + j*2) >> (c*5)) & 31;
+                if (((lit[j] >> (c*5)) & 31u) != (v > 23 ? 31 : v+8)) abort();
+            }
+        }
+    }
+}
+
+static void play_live(struct stage_play *sp, struct stage_files *f, int stage, int pattern)
+{
+    if (!stage_start_live(sp, f, stage)) abort();
+    if (sp->gs.demo.mode || sp->gs.demo.buf || sp->gs.demo_mode || sp->cw.demo_mode ||
+        sp->pl.mode != PLAYER_MODE_FLIGHT || sp->gs.time_left != 7200) abort();
+    stage_render_ctx(sp, &draw_ctx);
+    sp->draw = &draw_target;
+    live_textures(sp, remember_texture);
+    for (unsigned i = 0; i < sp->tex.boot_frames; i++)
+        remember_texture(&(struct tex_entry){.srca=sp->tex.frames[i], .size=sp->tex.frame_size[i]});
+    for (unsigned i = ITEM_TEX_FIRST; i <= ITEM_TEX_LAST; ++i) remember_texture(&sp->tex.sprite[i-1]);
+    if (stage == 0) for (int i = 0x181; i <= 0x18A; ++i) remember_texture(&sp->tex.sprite[i-1]);
+    if (stage == 6) for (int i = 0x218; i <= 0x220; ++i) remember_texture(&sp->tex.sprite[i-1]);
+    if (!pattern) {
+        check_highlights(&sp->tex);
+        test_stage_props(sp, stage);
+        mtx_init(&sp->ms);
+        check_scenery_events(sp, stage);
+        if (!stage_start_live(sp, f, stage)) abort();
+        stage_render_ctx(sp, &draw_ctx);
+        sp->draw = &draw_target;
+    }
+    int32_t start = sp->pl_obj->b.course_pos;
+    unsigned prev = 0, high = 0, empty = 0, drops = 0;
+    unsigned tick = 0;
+    sp->live.status = LIVE_PAUSED;
+    live_tick(sp);
+    if (sp->gs.time_left != 7200 || sp->gs.play_time) abort();
+    sp->live.status = LIVE_FLYING;
+    for (; tick < 7400 && sp->live.status == LIVE_FLYING; ++tick) {
+        unsigned keys = PAD_RIGHT;
+        if (tick % 150 < 45) keys |= PAD_A;
+        if (pattern == 1) keys |= tick % 240 < 120 ? PAD_UP : PAD_DOWN;
+        if (pattern == 2) keys = tick % 480 < 240 ? PAD_LEFT | PAD_L : PAD_RIGHT | PAD_R;
+        if (pattern == 3) keys = 0;
+        if (pattern == 4) keys = ((tick/35)%2 ? PAD_UP : PAD_DOWN) | PAD_LEFT | PAD_B;
+        live_input(sp, keys, keys & ~prev);
+        prev = keys;
+        draw_begin();
+        draw_zl.budget = 758;
+        draw_ctx.tick_count = sp->gs.tick_count;
+        int draw = sp->gs.draw_pass;
+        live_tick(sp);
+        if (tick == 0 && pattern == 0 && (sp->gs.pad1.trig != 0x48 || !sp->pl.dash_timer)) abort();
+        if (tick == 1 && sp->gs.pad1.trig) abort();
+        if (!draw) continue;
+        if (draw_zl.count > high) high = draw_zl.count;
+        if (!draw_target.n_parts) ++empty;
+        if (draw_zl.count >= 757) ++drops;
+        for (unsigned k = 0; k < draw_zl.count; k++) {
+            struct vdp1_cmd *c = &draw_cmds[k];
+            if ((c->ctrl & 15) != 4 && !texture_uploaded(c->srca, c->size)) {
+                fprintf(stderr, "tick %u missing %04x ctrl %04x\n", tick, c->srca, c->ctrl);
+                abort();
+            }
+        }
+        if (tick == 181 && pattern == 0 && start == sp->pl_obj->b.course_pos) abort();
+    }
+    if (empty || drops || !high || sp->gs.demo.mode || sp->gs.demo.buf) abort();
+    if (pattern == 3 && (tick != 7200 || sp->live.status != LIVE_TIMEOUT || sp->live.score)) abort();
+    if (pattern == 0 && (tick <= 3600 || !sp->live.rings || !sp->live.score ||
+                         start == sp->pl_obj->b.course_pos)) abort();
+    printf("stage %d pattern %d t%u status%d score%u chips%d stars%d rings%u kills%u max%u empty%u drops%u\n",
+           stage, pattern, tick, sp->live.status, sp->live.score, sp->chips_held, sp->stars_held,
+           sp->live.rings, sp->live.enemies, high, empty, drops);
+    if (pattern == 3) {
+        static const unsigned grab[] = {0x9390, 0, 0xBDDC, 0, 0, 0x8B4C};
+        static const unsigned strike[] = {0, 0, 0xB71C, 0xC5A4, 0xB540, 0};
+        static const unsigned chase[] = {0, 0xC7AE, 0, 0, 0xBC56, 0x942E};
+        if (grab[stage/2]) test_grabber(sp, f, stage, grab[stage/2]);
+        if (strike[stage/2]) test_enemy_attack(sp, f, stage, strike[stage/2], 0);
+        if (chase[stage/2]) test_enemy_attack(sp, f, stage, chase[stage/2], 1);
+        test_live_mares(sp, f, stage);
+    }
+}
+
+static void print_scenery(struct stage_play *sp)
+{
+    draw_ctx.far_clip = draw_ctx.far_clip_obj = 0x03000000;
+    for (int i = 0; i < 5; i++) {
+        draw_begin();
+        mtx_init(&sp->ms);
+        struct obj_body b = {
+            .y = (i < 2 ? 100 : 152) << 16, .z = 448 << 16,
+            .rot_y = i * 0x2100, .anim_timer = i & 1,
+        };
+        if (sp->gs.stage == 8) {
+            struct obj_node prop = { .b = b, .handler_id = i < 3 ? CANNON_FIRE : GATE_RELEASE };
+            prop.b.y = 64 << 16;
+            prop.b.rot_x = -0x1000;
+            prop.b.frame = (i-2)*0x1800;
+            prop.b.gfx = (i+1)*0xC000;
+            prop.b.work0[4] = 1;
+            live_scenery(sp, &prop);
+        } else if (i < 2) {
+            live_palace(sp, &b);
+        } else {
+            b.gfx = i == 2 ? 0 : i == 3 ? 0x14678 : 0x34567;
+            live_capture(sp, &b, i == 4, 1);
+        }
+        if (sp->ms.depth || !draw_zl.count) abort();
+        printf("%u\n", draw_zl.count);
+        for (unsigned j = 0; j < draw_zl.count; j++) {
+            const struct vdp1_cmd *c = &draw_cmds[j];
+            printf("%d %d %d %d %d %d %d %d\n", c->xa, c->ya, c->xb, c->yb,
+                   c->xc, c->yc, c->xd, c->yd);
+        }
+    }
+}
+
+static void cmd_stage(char **a, const char *mode)
 {
     struct stage_files f;
     memset(&f, 0, sizeof(f));
@@ -577,20 +1217,57 @@ static void cmd_stage(char **a)
     f.grd = grd_buf;
     f.grd_mut = grd_buf;
     f.plmot = slurp(a[3], &f.plmot_size);
-    f.demo = slurp(a[4], &f.demo_size);
+    if (strcmp(mode, "live") != 0) f.demo = slurp(a[4], &f.demo_size);
     f.rd_hdr = slurp(a[5], &f.rd_hdr_size);
     f.pcomh = slurp(a[6], &f.pcomh_size);
     f.pltex = slurp(a[7], &f.pltex_size);
+    f.pcom = slurp(a[8], &f.pcom_size);
+    f.rd = slurp(a[9], &f.rd_size);
     f.vdp1_vram = draw_vram;
-    int stage = atoi(a[8]), loading = atoi(a[9]), ticks = atoi(a[10]);
+    int stage = atoi(a[10]), loading = atoi(a[11]);
     static struct stage_play sp;
+    if (strcmp(mode, "live") == 0) {
+        play_live(&sp, &f, stage, atoi(a[12]));
+        return;
+    }
+    if (strcmp(mode, "shading") == 0) {
+        if (!stage_start_live(&sp, &f, stage)) abort();
+        memset(draw_vram, 0, sizeof draw_vram);
+        tex_load_shading(&sp.tex, stage);
+        fwrite(draw_vram, 1, sizeof draw_vram, stdout);
+        if (!stage) {
+            for (unsigned tick = 1; tick <= 64; tick++) {
+                tex_animate_shading(&sp.tex, tick, 0);
+                fwrite(draw_vram + 0xD818, 1, 32, stdout);
+            }
+        }
+        return;
+    }
     stage_demo_init(&sp, &f, (uint8_t)stage, loading);
+    if (strcmp(mode, "flight") == 0) {
+        print_flight(&sp, atoi(a[12]));
+        return;
+    }
+    int items = strcmp(mode, "items") == 0;
+    stage_render_ctx(&sp, &draw_ctx);
     sp.draw = &draw_target;
-    print_state(&sp, "S");
+    if (strcmp(mode, "scenery") == 0) {
+        print_scenery(&sp);
+        return;
+    }
+    if (items) {
+        print_sprite_textures(&sp.tex, ITEM_TEX_FIRST, ITEM_TEX_LAST);
+        if (stage == 0) print_sprite_textures(&sp.tex, 0x181, 0x18A);
+        if (stage == 6) print_sprite_textures(&sp.tex, 0x218, 0x220);
+    } else {
+        print_state(&sp, "S");
+    }
+    int ticks = atoi(a[12]);
     for (int t = 0; t < ticks; t++) {
         draw_begin();
-        stage_demo_tick(&sp);
-        print_state(&sp, "T");
+        stage_tick(&sp);
+        if (items) print_billboards(&sp, t);
+        else print_state(&sp, "T");
     }
 }
 
@@ -687,8 +1364,12 @@ int main(int argc, char **argv)
         cmd_paths(argv[2], atoi(argv[3]));
     } else if (strcmp(argv[1], "math") == 0) {
         cmd_math();
-    } else if (strcmp(argv[1], "stage") == 0 && argc >= 11) {
-        cmd_stage(argv + 2);
+    } else if (strcmp(argv[1], "spiral") == 0) {
+        cmd_spiral();
+    } else if (argc >= 15 && (strcmp(argv[1], "stage") == 0 || strcmp(argv[1], "items") == 0 ||
+                              strcmp(argv[1], "scenery") == 0 || strcmp(argv[1], "shading") == 0 ||
+                              strcmp(argv[1], "flight") == 0 || strcmp(argv[1], "live") == 0)) {
+        cmd_stage(argv + 2, argv[1]);
     } else if (strcmp(argv[1], "ground") == 0 && argc >= 5) {
         cmd_ground(argv[2], argv[3], atoi(argv[4]));
     } else if (strcmp(argv[1], "spawn") == 0 && argc >= 5) {
@@ -704,7 +1385,7 @@ int main(int argc, char **argv)
 # The port's game code the harnesses build (test_sfx_port uses it too).
 PORT_SOURCES = [os.path.join(PORT_COMMON, n + ".c") for n in (
     "obj", "game", "anim", "player", "camera", "mtx", "model", "sprite", "ground", "terrain",
-    "spawn", "stage", "player_draw", "light", "tex", "sfx")]
+    "spawn", "stage", "live", "scenery", "player_draw", "light", "tex", "sfx")]
 
 
 def build_harness(tmpdir):
@@ -1415,6 +2096,227 @@ def _first_diff(game, c_parts, fields):
     return None
 
 
+def stage_files(stage):
+    from sh2sys import demo_trace
+    return [os.path.join(FILES_DIR, "0NIGHTS"),
+            os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
+            os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
+            os.path.join(PRS_DIR, "PLMOT.BIN"),
+            os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
+            os.path.join(PRS_DIR, "RD%dPH.BIN" % (stage // 2 + 1)),
+            os.path.join(PRS_DIR, "PCOMH.BIN"),
+            os.path.join(PRS_DIR, "PLTEX.BIN"),
+            os.path.join(PRS_DIR, "PCOM.BIN"),
+            os.path.join(PRS_DIR, "RD%dP.BIN" % (stage // 2 + 1))]
+
+
+def test_stage_shading(exe):
+    """Compare every Gouraud table, including chained and high addresses."""
+    import test_model_port as m
+    for stage in GRD_STEMS:
+        files = stage_files(stage)
+        e = m.new_emulator()
+        for addr, idx in [(0x06080000, 6), (0x06098000, 5), (0x060B0000, 1)]:
+            with open(files[idx], "rb") as f:
+                e.write(addr, f.read())
+        e.w8(m.ADDR_GBR + 20, stage)
+        e.call(0x060114EC)
+        actual = subprocess.check_output([exe, "shading", *files, str(stage), "20", "0"])
+        expected = bytearray(e.sys.vdp1)
+        if stage == 0:
+            from sh2sys.saturn import SENTINEL
+            o = m.ADDR_OBJ_SCRATCH
+            e.write(o, bytes(80))
+            for _ in range(64):
+                e.w32(m.ADDR_GBR - 0x400, SENTINEL)
+                e.call(0x0603D48E, r1=o)
+                expected.extend(e.sys.vdp1[0xD818:0xD838])
+        assert actual == expected, stage
+
+
+def test_scenery(exe, stage):
+    """Compare projected vertices in submission order, before shading and Z sort."""
+    import test_model_port as m
+    from sh2sys.saturn import SENTINEL
+
+    files = stage_files(stage)
+    lines = iter(subprocess.check_output([exe, "scenery", *files, str(stage), "20", "0"],
+                                         text=True).splitlines())
+    e = m.new_emulator()
+    for addr, idx in [(0x06080000, 6), (0x06098000, 5), (0x060B0000, 1)]:
+        with open(files[idx], "rb") as f:
+            e.write(addr, f.read())
+    m.emu_set_aspect(e, 0)
+    e.w16(m.ADDR_GBR + 190, 256)
+    e.w32(m.ADDR_GBR + 784, 0x03000000)
+    e.w32(m.ADDR_GBR + 788, 0x03000000)
+    e.w8(m.ADDR_GBR + 110, 1)
+    o = m.ADDR_OBJ_SCRATCH
+    for i in range(5):
+        m.emu_begin_list0(e, 758)
+        e.call(m.ADDR_MTX_INIT)
+        e.write(o, bytes(80))
+        e.w32(o + 52, (100 if i < 2 else 152) << 16)
+        e.w32(o + 56, 448 << 16)
+        e.w16(o + 24, i * 0x2100)
+        e.w32(o + 4, 65536)
+        e.w16(o + 16, 256)
+        # Both draw blocks return through the handler's saved PR.
+        e.w32(m.ADDR_GBR - 0x400, SENTINEL)
+        if stage == 8:
+            cannon = i < 3
+            e.w32(o + 52, 64 << 16)
+            e.w16(o + 22, -0x1000)
+            e.w16(o + 20, (i-2)*0x1800)
+            e.w32(o + 16, 0x06098868 if cannon else 0x060AE9EC)
+            e.w32(o + 12, 0x06098980)
+            e.w32(o + 44, (i+1)*0xC000)
+            e.call(0x06041D08, r1=o, r6=0x060BE350 if cannon else 0x060BDF48,
+                   r13=0x06098994 if cannon else 0x060AEA00, r14=2 if cannon else 1,
+                   r4=0x060F5C24 if cannon else 0x060F5744)
+            e.w32(m.ADDR_GBR - 0x400, SENTINEL)
+            e.call(0x060BE0DC if cannon else 0x060BDDBA, r1=o)
+        elif i < 2:
+            e.w8(o + 15, i)
+            e.call(0x0603E098, r1=o)  # Palace, after the palette update
+        else:
+            phase = (0, 0x14678, 0x34567)[i - 2] + (0xFFF if i == 4 else 0xCCC)
+            e.w8(o + 10, 7)
+            e.w16(o + 12, -170)
+            e.w32(o + 44, phase)
+            e.call(e.r32(0x0603F3D0), r0=phase >> 1)  # math_sin
+            e.w32(o, -e.sys.r[10] * 32)
+            e.call(0x0603F1EC, r1=o, r6=0x060400B0 if i == 4 else 0x06040094,
+                   r13=0x060886CC, r14=7, r4=0x060F48F8)
+            e.call(0x0603FCD4, r1=o)
+        start = m.ADDR_LIST0_BASE + 3 * 32
+        count = (e.r32(m.ADDR_GBR + 92) - start) // 32
+        actual = int(next(lines))
+        assert count == actual, (i, count, actual)
+        for j in range(count):
+            expected = tuple(_s16(e.r16(start + j * 32 + k)) for k in range(12, 28, 2))
+            got = tuple(map(int, next(lines).split()))
+            assert expected == got, (i, j, expected, got)
+
+
+def test_live_flight(exe):
+    """Exercise all stages with no replay, past the one-minute demo limit."""
+    defeats = 0
+    for stage, *_ in NORMAL_STAGES:
+        for pattern in range(5):
+            cmd = [exe, "live", *stage_files(stage), str(stage), "20", str(pattern)]
+            line = subprocess.check_output(cmd, text=True)
+            defeats += int(line.split("kills")[1].split()[0])
+    assert defeats, "no enemies defeated in live flight"
+
+
+def test_enemy_spiral(exe, nights_bytes):
+    """Check all 64 ticks of a paraloop catch in both directions."""
+    s = make_sys(nights_bytes)
+    enemy, loop = 0x060F4100, 0x060F4000
+    s.wr(0x060F3090, 4, loop)
+    for i, v in enumerate((21, 37, 51)):
+        s.wr(loop+48+i*4, 4, v << 16)
+    cases = [(0x394321, 0x515689, -0x1A231, 0, -1),
+             (-0x257124, 0x218764, 0x456372, 0x1E00, 1),
+             (0x218763, -0x228742, 0x723451, -0x2000, -1),
+             (0x046531, 0x194857, 0x567812, 0x4000, 1)]
+    data = "".join("%d %d %d %d %d\n" % case for case in cases)
+    lines = subprocess.check_output([exe, "spiral"], input=data, text=True).splitlines()
+    assert len(lines) == len(cases)*64
+    for j, (x, y, z, yaw, turn) in enumerate(cases):
+        s.wr(loop+24, 2, yaw & 0xFFFF)
+        s.wr(loop+18, 2, turn & 0xFFFF)
+        s.wr(enemy+22, 2, 256)
+        s.wr(enemy+26, 2, 0)
+        for i, v in enumerate((x, y, z)):
+            s.wr(enemy+48+i*4, 4, v & 0xFFFFFFFF)
+        s.call(0x0603C4E2, r1=enemy)
+        for tick in range(64):
+            s.call(0x0603C594, r1=enemy)
+            expected = (*(_s32(s.rd(enemy+i, 4)) for i in (48, 52, 56)),
+                        _s16(s.rd(enemy+26, 2)), s.rd(enemy+22, 2), s.rd(enemy+60, 4))
+            got = tuple(map(int, lines[64*j + tick].split()))
+            assert expected == got, (j, tick, expected, got)
+
+
+def test_item_flight(exe, nights_bytes):
+    """Check both branches of the axis selection and every step of the spiral."""
+    player, item = 0x060F4000, 0x060F4100
+    for star, init in enumerate((0x06042A90, 0x06042CC8)):
+        out = subprocess.check_output([exe, "flight"] + stage_files(0) + ["0", "20", str(star)],
+                                      text=True).splitlines()
+        s = make_sys(nights_bytes)
+        s.call(ADDR_OBJ_INIT)
+        s.wr(ADDR_PLAYER_OBJ_PTR, 4, player)
+        s.wr(ADDR_GBR + 752, 4, 0x1234567)
+        s.wr(player + 6, 1, star)
+        for i, coord in enumerate((0x12ABCD, -0x1A4321, 0x37A29)):
+            s.wr(player + 48 + i * 4, 4, (i + 1) << 16)
+            s.wr(item + 48 + i * 4, 4, coord & 0xFFFFFFFF)
+        s.call(0x060429E0, r1=item, r2=init, r3=0x1FF)
+        fly = s.r[3]
+        expected = []
+        while s.rd(fly + 64, 2) <= 0x4000:
+            assert len(expected) < 40
+            s.wr(player + 48, 4, s.rd(player + 48, 4) + 0x1234)
+            s.call(0x06042D30 if expected else init, r1=fly)
+            expected.append((s.rd(ADDR_GBR + 752, 4), s.rd(fly, 1), s.rd(fly + 24, 2),
+                             s.rd(fly + 44, 4),
+                             *(_s32(s.rd(fly + off, 4)) for off in (64, 48, 52, 56, 32, 36, 40))))
+        assert [tuple(map(int, line.split())) for line in out] == expected, f"flight {star}"
+
+
+def test_billboards(exe, stage):
+    """Compare pickup and scenery textures and the scaled VDP1 commands
+    through a full 18-frame star cycle in Forest, where both items are
+    visible at the start. No random flight or other chip effects here."""
+    import zlib
+    from sh2sys.stage import StageSys, TAP
+    s = StageSys(stage)
+    ticks = 150 if stage == 4 else 16
+    out = subprocess.check_output(
+        [exe, "items"] + stage_files(stage) + [str(stage), str(s.loading_frames), str(ticks)],
+        text=True).splitlines()
+    got = [tuple(map(int, line.split())) for line in out]
+    expected = []
+    ids = list(range(99, 113))
+    if stage == 0:
+        ids.extend(range(0x181, 0x18B))
+    if stage == 6:
+        ids.extend(range(0x218, 0x221))
+    for tex_id in ids:
+        entry = 0x060EE800 + 8 * (tex_id - 1)
+        src, size, colr = (s.rd(entry + offset, 2) for offset in (0, 2, 4))
+        n = (size >> 8) * (size & 255) * 4
+        pixels = s.vdp1[src * 8:src * 8 + n]
+        palette = s.vdp1[colr * 8:colr * 8 + 256]
+        expected.append((src, size, colr, zlib.crc32(pixels), zlib.crc32(palette)))
+
+    palette_addr = s.rd(0x060EEB60 + 4, 2) * 8
+    commands = []
+
+    def insert(s):
+        # vdp1_zsort_insert: r1 object, r3 command, r6 unshifted depth
+        if s.rd(s.r[1] - 4, 4) in (0x06042868, 0x06042B70, 0x0603D108, 0x0603D170):
+            words = tuple(s.rd(s.r[3] + i, 2) for i in (0, 4, 6, 8, 10, 12, 14, 20, 22))
+            commands.append((s.ticks, *words, s.r[6] >> 3))
+        return TAP
+
+    def on_tick(s, tick):
+        if tick % 4 == 0:
+            expected.append((tick, zlib.crc32(s.vdp1[palette_addr:palette_addr + 256])))
+        expected.extend(commands)
+        commands.clear()
+
+    s.hooks[0x0601F1EC] = insert
+    s.play(on_tick, ticks)
+    assert len(got) == len(expected), f"stage {stage} items: {len(got)} records, expected {len(expected)}"
+    for i, (a, b) in enumerate(zip(got, expected)):
+        assert a == b, f"stage {stage} item record {i}: port {a}, SH-2 {b}"
+    return sum(len(row) == 11 for row in expected)
+
+
 def replay_one(exe, stage, ticks):
     """Runs the demo in the game (tools/sh2sys, cached) and in the port from
     the same start. Returns (ticks matched, ticks compared, first divergence
@@ -1424,17 +2326,11 @@ def replay_one(exe, stage, ticks):
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     from sh2sys import demo_trace
     start, recs = demo_trace.record(stage, ticks)
-    files = [os.path.join(FILES_DIR, "0NIGHTS"),
-             os.path.join(PRS_DIR, NORMAL_STAGE_PRG[stage]),
-             os.path.join(PRS_DIR, "GRD%s.BIN" % GRD_STEMS[stage]),
-             os.path.join(PRS_DIR, "PLMOT.BIN"),
-             os.path.join(PRS_DIR, demo_trace.DEMO_FILES[stage] + ".BIN"),
-             os.path.join(PRS_DIR, "RD%dPH.BIN" % (stage // 2 + 1)),
-             os.path.join(PRS_DIR, "PCOMH.BIN"),
-             os.path.join(PRS_DIR, "PLTEX.BIN")]
+    files = stage_files(stage)
     out = subprocess.check_output(
         [exe, "stage"] + files + [str(stage), str(start["loading_frames"]), str(len(recs))],
         text=True).splitlines()
+    assert len(out) == len(recs) + 1, f"stage {stage} replay output truncated"
     result = []
     for fields in (STATE_FIELDS, DRAW_FIELDS):
         matched, div = 0, None
@@ -1450,23 +2346,11 @@ def replay_one(exe, stage, ticks):
     return matched, len(recs), div, d_matched, d_div
 
 
-# Ticks each demo is exact for, and why the next isn't:
-#  - DEMO00 (Alps): exact to the end.
-#  - DEMO02 (Snow): exact to the end.
-#  - DEMO04 (Forest) tick 3487: the state compared here stays exact to the end,
-#    but from tick 3448 a Forest enemy (PRG3P 0x060BBDDC, not ported) on
-#    NiGHTS' trail moves where a paraloop may start (func_06018B1E), so the
-#    port forms a paraloop at 3487 that the game doesn't (test_sfx_port runs
-#    to this floor).
-#  - DEMO06 (Ocean): exact to the end.
-#  - DEMO08 (Rubber): exact to the end.
-#  - DEMO10 (Magnet): exact to the end.
-EXACT_TICKS = {0: 3600, 2: 3600, 4: 3487, 6: 3600, 8: 3600, 10: 3600}
-
-# Ticks the player's draw (lights, texture table, morph buffers, parts drawn,
-# Gouraud colours) is exact for: every demo now matches at least as far as its
-# state does, all to the end.
-EXACT_DRAW_TICKS = {0: 3600, 2: 3600, 4: 3600, 6: 3600, 8: 3600, 10: 3600}
+# Both the simulation state and the player draw match the full replays.
+# The Forest grabber cuts the trail at tick 3448, preventing a spurious
+# paraloop at 3487 (also checked through test_sfx_port's call trace).
+EXACT_TICKS = {stage: 3600 for stage, *_ in NORMAL_STAGES}
+EXACT_DRAW_TICKS = EXACT_TICKS.copy()
 
 
 def test_demo_replay(exe, ticks, jobs):
@@ -1510,6 +2394,22 @@ def main():
         print(f"  [PASS] ground heights and surface (func_0601030C, func_06010BA0): {n_ground} points exact")
         n_sp_steps, n_sp_objs = test_spawn(exe, nights_bytes)
         print(f"  [PASS] stage spawner (func_060111D0, func_06011538/158C): {n_sp_steps} steps ({n_sp_objs} stage objs) exact")
+
+        test_enemy_spiral(exe, nights_bytes)
+        print("  [PASS] enemy paraloop spirals (func_0603C4E2, func_0603C594) exact over 256 ticks")
+        test_stage_shading(exe)
+        print("  [PASS] all six stage Gouraud uploads match func_060114EC")
+        test_scenery(exe, 4)
+        test_scenery(exe, 8)
+        print("  [PASS] palace, Capture, cannon and gate vertices exact in ten poses")
+        test_live_flight(exe)
+        print("  [PASS] 30 live flights, 9 scripted enemy encounters and all 24 mare transitions")
+        test_item_flight(exe, nights_bytes)
+        print("  [PASS] attracted chip and star flight (func_06042D30) with matched seeds")
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+            commands = sum(pool.map(test_billboards, [exe] * len(GRD_STEMS), GRD_STEMS))
+        print(f"  [PASS] billboards: pickup textures, chip palettes and {commands} commands across 6 stages exact")
 
         for stage, (matched, total, div, d_matched, d_div) in test_demo_replay(exe, args.replay_ticks, args.jobs):
             name = [n for st, n, _p, _d in NORMAL_STAGES if st == stage][0]

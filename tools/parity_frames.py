@@ -255,7 +255,7 @@ def main():
             shots = os.path.join(CACHE, "dsi_s%02d" % st)
             os.makedirs(shots, exist_ok=True)
             print("the DSi build: stage", st)
-            # its own folder (build/dsi/series), so the ROM that boots into the demos stays as it is;
+            # its own folder (build/dsi/series), so the live flight ROM stays as it is;
             # main.c is what the landscape is compiled into
             series = os.path.join(ROOT, "build", "dsi", "series")
             main_o = os.path.join(series, "obj", "port", "dsi", "main.o")

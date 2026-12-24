@@ -14,7 +14,7 @@ static unsigned current;
 static bool transparent0;          /* GTXMAGNE draws with SPD=0: pixel 0 shows through */
 
 /* VDP1 packs the left pixel in the high nibble, the DS in the low one. */
-static void upload(void)
+void landtex_upload(void)
 {
     static u32 tex[TEX_BYTES / 4];
     u8 *t = (u8 *)tex;
@@ -57,14 +57,12 @@ bool landtex_load(unsigned stage)
     if (!land_load(&land, names[current]))
         return false;
     transparent0 = current == 2;
-    upload();
     return true;
 }
 
 unsigned landtex_stage(void) { return current; }
 const char *landtex_name(unsigned stage) { return names[stage % LANDTEX_STAGES]; }
 struct land *landtex_land(void) { return &land; }
-void landtex_upload(void) { upload(); }
 unsigned landtex_vdp2_stage(unsigned stage) { return game_stage[stage % LANDTEX_STAGES]; }
 
 bool landtex_bind(unsigned entry, unsigned fog)

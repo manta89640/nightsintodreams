@@ -1,7 +1,6 @@
 /*
- * Entry point until the game loop is ported. The ROM boots into the stages'
- * demos (landview.c): Select changes stage, A starts the demo over, Start
- * switches to the tile viewer and back.
+ * The normal ROM starts directly in flight in a random normal stage.
+ * Recorded input and the tile viewer are retained in the check ROM.
  *
  * Built with BOOT_CHECK (make dsi-check) it first runs the boot check: DSi
  * mode and its 16 MB, the user's game files, a screenshot of the tile viewer
@@ -11,6 +10,7 @@
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "platform/platform.h"
 #include "common/sdiv.h"
@@ -277,11 +277,11 @@ static bool divider_check(void)
 #define PACE_VBLANKS 120
 #endif
 
-static bool pace_run(unsigned land, unsigned from_tick, const char *name)
+static bool pace_run(unsigned land, unsigned from_tick, const char *name, bool live)
 {
     enum { FRAMES = PACE_VBLANKS };
-    landtex_load(land);
-    landview_enter();
+    if (!landtex_load(land) || !landview_enter(live))
+        return false;
     landview_advance(from_tick);
     landview_music();
     landview_pace_reset();
@@ -293,7 +293,8 @@ static bool pace_run(unsigned land, unsigned from_tick, const char *name)
         uint64_t a = plat_time_us();
         plat_frame_end();
         music_frame();          /* the music renders on a thread of its own: its time is in its stats */
-        landview_frame(0, 0, NULL);
+        uint32_t keys = live ? PAD_RIGHT | (i % 150 < 45 ? PAD_A : 0) : 0;
+        landview_frame(keys, i % 150 == 0 ? keys : 0, NULL);
         uint64_t loop = plat_time_us() - a;
         if (loop > worst)
             worst = loop;
@@ -348,8 +349,34 @@ static bool pace_check(void)
     bool ok = true;
 
     for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; i++)
-        ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name);
+        ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name, false);
+    ok &= pace_run(0, 0, "Live", true);
     return ok;
+}
+
+/* Run the same live stage setup used at boot, with steering and dash input. */
+static bool live_check(void)
+{
+    for (unsigned s = 0; s < LANDTEX_STAGES; ++s) {
+        if (!landtex_load(s) || !landview_enter(true))
+            return false;
+        struct landview_stats st;
+        char label[12];
+        for (unsigned i = 0; i < 180; ++i) {
+            landview_frame(PAD_RIGHT | (i < 45 ? PAD_A : 0), i == 0 ? PAD_A : 0, &st);
+            if (st.missing) {
+                plat_log("Live %u: %u missing at %u\n", s, st.missing, i);
+                return false;
+            }
+            if (s == 0 && i == 15) plat_capture_screen("takeoff");
+            if (i == 179) {
+                snprintf(label, sizeof label, "play_%s", landtex_name(s));
+                plat_capture_screen(label);
+                plat_log("%s %u commands\n", label, st.commands);
+            }
+        }
+    }
+    return true;
 }
 
 static bool self_check(void)
@@ -363,14 +390,14 @@ static bool self_check(void)
         plat_frame_end();
     }
     plat_capture_screen("tiles");
+    if (!live_check()) return false;
 
     plat_log("\nLandscape: VDP1 cmds (untextured),\nDS polys/verts, render+draw us\n");
     for (unsigned s = 0; s < LANDTEX_STAGES; s++) {
         struct landview_stats st;
         char label[12];
-        if (!landtex_load(s))
+        if (!landtex_load(s) || !landview_enter(false))
             return false;
-        landview_enter();
         landview_advance(CAPTURE_TICK - SETTLE_FRAMES);
         for (int i = 0; i < SETTLE_FRAMES; i++) {
             landview_frame(0, 0, &st);
@@ -380,6 +407,8 @@ static bool self_check(void)
         plat_capture_screen(label);
         plat_log("%-5s %3u(%u) %3u/%4u %5u+%u\n", landtex_name(s), st.commands, st.missing,
                  st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
+        if (st.missing)
+            return false;
         /* and in flight, which the profile below is of */
         landview_advance(FLIGHT_TICK - CAPTURE_TICK - SETTLE_FRAMES);
         for (int i = 0; i < SETTLE_FRAMES; i++) {
@@ -390,6 +419,8 @@ static bool self_check(void)
         plat_capture_screen(label);
         plat_log(" flight %3u(%u) %3u/%4u %5u+%u\n", st.commands, st.missing,
                  st.ds_polygons, st.ds_vertices, st.render_us, st.draw_us);
+        if (st.missing)
+            return false;
         struct landview_profile pr;
         landview_profile(&pr);
         /* ARM9 cycles (4 bus cycles) per quad / per body command */
@@ -404,8 +435,8 @@ static bool self_check(void)
                  pr.phase[4] * 4 / (pr.verts ? pr.verts : 1), pr.cand_quads,
                  pr.phase[5] * 4 / (pr.cand_quads ? pr.cand_quads : 1));
     }
-    landtex_load(0);
-    landview_enter();
+    if (!landtex_load(0) || !landview_enter(false))
+        return false;
     return divider_check() && sound_check() && music_check() && pace_check();
 }
 
@@ -421,9 +452,8 @@ static bool self_check(void)
 static bool series_check(void)
 {
     view_init();
-    if (!landtex_load(CAPTURE_SERIES))
+    if (!landtex_load(CAPTURE_SERIES) || !landview_enter(false))
         return false;
-    landview_enter();
     unsigned done = 0;
     for (unsigned k = 0; k < SERIES_FRAMES; k++) {
         unsigned upto = SERIES_FIRST + 1 + k * SERIES_STEP;     /* ticks run by then */
@@ -472,36 +502,30 @@ int main(void)
 #else
     if (ok) {
         view_init();
-        ok = landtex_load(0);
-        if (ok)
-            landview_enter();
+        srand((unsigned)time(NULL) ^ (unsigned)plat_time_us());
+        ok = landtex_load((unsigned)rand() % LANDTEX_STAGES) && landview_enter(true);
     }
 #endif
-    plat_log("\n%s\n", ok ? "Select: next stage\nA: the demo from its start\nStart: tiles" : "Can't start.");
+    if (!ok) plat_log("Can't start.\n");
     plat_set_result(ok);
 
-    bool land = true;
     if (ok) {
         landview_music();
         landview_pace_reset();
     }
     while (ok && plat_frame_end()) {
-        if (plat_pad_pressed() & PAD_START) {
-            land = !land;
+        uint32_t pressed = plat_pad_pressed();
+        if (pressed & PAD_Z) {
             music_stop();
-            if (land) {
-                landview_enter();
-                landview_music();
-                landview_pace_reset();
-            } else {
-                tileview_enter();
-            }
+            unsigned next = (landtex_stage() + 1 + (unsigned)rand() % (LANDTEX_STAGES - 1))
+                            % LANDTEX_STAGES;
+            if (!landtex_load(next) || !landview_enter(true))
+                break;
+            landview_music();
+            landview_pace_reset();
         }
         music_frame();
-        if (land)
-            landview_frame(plat_pad_held(), plat_pad_pressed(), NULL);
-        else
-            tileview_frame(plat_pad_pressed());
+        landview_frame(plat_pad_held(), pressed, NULL);
     }
     return 0;
 }

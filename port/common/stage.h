@@ -1,4 +1,4 @@
-/* A normal stage set up for an attract-mode demo, as the stage loader
+/* A normal stage for live flight or recorded input, as the stage loader
  * (game mode 13, func_0602E51E and lbl_0602E6E4) leaves it, and its 60 Hz
  * ticks (game_frame) with the objects this port has: the camera, the player,
  * and the dream's opening sequence and trail manager's effects on them.
@@ -13,6 +13,7 @@
 #include "ground.h"
 #include "landscape.h"
 #include "light.h"
+#include "live.h"
 #include "tex.h"
 #include "mtx.h"
 #include "obj.h"
@@ -20,6 +21,10 @@
 #include "player_draw.h"
 #include "spawn.h"
 #include "terrain.h"
+
+/* One-based sprite texture IDs in the star and chip frame tables. */
+#define ITEM_TEX_FIRST 99
+#define ITEM_TEX_LAST 112
 
 /* The game files a stage needs, as loaded. */
 struct stage_files {
@@ -30,6 +35,10 @@ struct stage_files {
     const uint8_t *grd;      /* GRD*.BIN, at 0x00200000 */
     uint8_t *grd_mut;        /* writable copy of GRD*.BIN for stages that deform it (Rubber) */
     uint32_t grd_size;
+    const uint8_t *rd;       /* RD*P.BIN, at 0x00200010 during texture loading */
+    uint32_t rd_size;
+    const uint8_t *pcom;     /* PCOM.BIN, at 0x00270000 during texture loading */
+    uint32_t pcom_size;
     const uint8_t *rd_hdr;   /* RD*PH.BIN, at 0x06098000 */
     uint32_t rd_hdr_size;
     const uint8_t *pcomh;    /* PCOMH.BIN, at 0x06080000 */
@@ -52,6 +61,7 @@ struct trail_point {
 
 struct stage_play {
     struct game_state gs;
+    struct live_state live;
     struct player_state pl;
     struct cam_state cam;
     struct path_table path;
@@ -63,7 +73,7 @@ struct stage_play {
     struct mtx_stack ms;
     struct gmem mem;         /* the model data and morph buffers at their game addresses */
     struct anim_morph morph; /* NiGHTS' morph buffers, shared by both NiGHTS */
-    /* Set by the caller to draw the player and the palace's NiGHTS on draw ticks. */
+    /* Set by the caller to draw the bodies and stage sprites on draw ticks. */
     struct player_draw_target *draw;
     struct light_mgr light;  /* func_0604E2B8 */
     struct tex_state tex;    /* textures in VDP1 VRAM and their tables */
@@ -128,7 +138,7 @@ struct stage_play {
     uint8_t stars_held;      /* play_state[6]: yellow stars collected */
     uint8_t dash_stock;      /* play_state[7]: boost bars available */
     uint8_t chips_held;      /* play_state[8]: blue chips held */
-    int32_t chips_needed;    /* chips_needed: blue chips left to break Capture #0 */
+    int32_t chips_needed;    /* chips_needed: blue chips left for this mare */
     int32_t push_vx;         /* GBR_PUSH_VX (0x240) */
     int32_t push_vy;         /* GBR_PUSH_VY (0x244) */
     struct touch_list touch; /* D_060FB7F8 */
@@ -175,7 +185,14 @@ struct stage_play {
 void stage_demo_init(struct stage_play *sp, const struct stage_files *f,
                      uint8_t stage, int loading_frames);
 
+/* Set the projection, fog and texture table for the stage's draw target. */
+void stage_render_ctx(const struct stage_play *sp, struct model_render_ctx *ctx);
+
+/* Validate a stage sprite frame and optionally visit its textures. */
+const uint8_t *stage_sprite_frame(const struct stage_play *sp, uint32_t gfx, unsigned frame,
+                                  void (*visit)(const struct tex_entry *));
+
 /* One 60 Hz tick (game_frame). */
-void stage_demo_tick(struct stage_play *sp);
+void stage_tick(struct stage_play *sp);
 
 #endif

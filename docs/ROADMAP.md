@@ -89,9 +89,9 @@ Next:
       1702–2729 vertices per frame, under a third of the DS's 2048 / 6144 for the terrain.
 - [x] Exact terrain on the DSi: `terrain.c` builds the game's VDP1 list and `port/dsi/vdp1_gx.c`
       draws VDP1 command lists on the DS 3D engine (painter's order, colour tables mirrored into
-      the texture palette bank, textures converted once per stage). The viewer plays each
-      stage's attract demo through the port's game code (`stage_demo_tick`: the child, its
-      camera, the opening; exact for 362 ticks, [game.md](game.md)), so the camera is the game's.
+      the texture palette bank, textures converted once per stage). The check ROM plays each
+      stage's attract demo through the port's game code. See [game.md](game.md) for the
+      player and camera comparisons against the original game.
       240–340 commands at demo tick 300, 6–11 ms to build the list, 2–3 ms to draw it.
 - [x] How much VDP2 VRAM each stage uses and what fits the DS 2D engines ([vdp2.md](vdp2.md))
 - [x] Sky layer (NBG0) behind the landscape: `port/common/vdp2.c` decodes a VDP2 layer (cell
@@ -153,11 +153,25 @@ characters' models.
 
 What the pairs show still differs, largest first:
 
-- [ ] The stage's objects aren't drawn: the Ideya Palace, trees, rings, chips, stars, Ideya
-      Captures, enemies. The Saturn draws 398-552 commands a frame, the DSi 231-361. The game puts
-      models in list 1 with the terrain (they share its 758 slots) and sprites in list 0.
-- [ ] Effects and the HUD: sparkle trails, bonus pop-ups, score, timer, Ideya icons, dash gauge
-      (VDP1 sprites), and the text screens NBG2 and NBG3 (priority 7).
+- [x] List 0 now includes placed blue chips and yellow stars, their flight toward the
+      player, Spring Valley's animated scenery and Splash Garden's fixed sprites. The DSi
+      allocates 208 KiB for replay and 240–256 KiB for live flight, including terrain
+      and player models. See [textures.md](textures.md) for the loading order and palettes.
+- [x] [Live flight](game.md#live-flight) from a random palace, including rings, boosters,
+      enemy sprites, dash and paraloop attacks, a HUD and pickup, trail and hit effects.
+- [x] Pack terrain into 80 KiB and use the space for grabber, striker and chaser
+      animation scripts. Port paraloop spirals and the first second of dash knockback.
+- [x] Restore the live palace meshes, the seven animated Capture parts and scenery from
+      all six normal stages. Pack the object textures into shared pages.
+- [x] Load stage Gouraud tables, animate palace and star ring lighting and connect
+      solid scenery to the overlay collision shapes. Draw the bending poles, geysers,
+      launchers, spring cushion, breakables and hidden power-ups.
+- [x] Port the cannon and squeeze gates in Soft Museum, the grips and breakable
+      props in Mystic Forest and the spinning debris from eight-chip objects.
+      Use spare palette space to approximate additive highlights in live flight.
+- [ ] Finish the remaining scenery handlers, object lighting, enemy behaviours and
+      animations, and the remaining stage-specific effects. Compare live scoring, the HUD and
+      particle timing against the Saturn and restore the NBG2 and NBG3 text layers.
 - [x] Backgrounds: the layers, their colours, order and mixing come from the game's own VDP2
       state after it loads the stage (`tools/vdp2_snapshot.py`, the registers' shadow included).
       RBG0's 4x4 planes (Stick Canyon's canyon under its clouds), Spring Valley's NBG1 (added
@@ -171,7 +185,7 @@ What the pairs show still differs, largest first:
 - [ ] The Saturn shows a tick's background scroll and colours on each vblank (60 a second) and a
       new 3D picture on every other; the DSi moves its backgrounds once a picture.
 - [ ] Splash Garden's colour calculation on sprites of priority 4.
-- [ ] Shading: VDP1 Gouraud adds (colour - 16) to a texel; the DS multiplies, and can't brighten.
+- [ ] Improve terrain shading. The DS multiplies texel colours, which clips highlights.
       81-90% of the terrain's shading darkens (too dark on bright texels here), but 55% of Frozen
       Bell's brightens.
 - [ ] Sound: the FM sound effects 31 and 32 take the ARM9 to 100% for about two seconds each (late

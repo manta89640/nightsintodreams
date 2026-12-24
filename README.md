@@ -54,16 +54,31 @@ NitroFS, so the ROM is built from your own dump: it stays in `build/` and must n
 ```sh
 make dsi                                     # build/dsi/nights.nds, game files included
 make dsi-check                               # build/dsi/check/nights.nds: the boot check
-python3 tools/dsi_run.py --bios-dir <dumps>  # boots the check in melonDS (DSi mode): log + build/dsi/shots/
+python3 tools/dsi_run.py --bios-dir <dumps> --timeout 400  # boots the check in melonDS (DSi mode): log + build/dsi/shots/
 make dsi-test DSI_BIOS_DIR=<dumps>           # checks the tile screenshot pixel for pixel
 ```
 
-The ROM boots straight into the stages' attract demos: Select changes stage, A starts the demo
-over, Start switches to the tile viewer and back (D-pad pages and changes fog level).
+The normal ROM starts you in flight at the Ideya Palace in one of six randomly chosen dreams.
+You have two minutes to gather blue chips, bring 20 to the Ideya Capture and return to the
+palace with the freed Ideya. Fly through rings to recharge your dash and keep a link going.
 
-The boot check is a ROM of its own, so it never stands in for the one you play: it captures the
-tile viewer and two moments of each stage's demo (`build/dsi/shots/`, with polygon counts in the
-log), and times the sound and the pacing. `make dsi PACE_SOAK=1` (`build/dsi/soak/`) paces each
+| DSi button | Action |
+|---|---|
+| D-pad | Steer |
+| A, B or Y | Dash |
+| L or R | Acrobatics |
+| Start | Pause, resume or retry after time runs out or the stage ends |
+| Select | Switch to a different random stage |
+
+The lower screen shows your objective and controls. This build covers the normal flight stages.
+You can dash into enemies or catch them in a paraloop. Paraloops also reveal hidden
+power-ups. Breakable objects release eight chips. Some enemies can grab, chase or strike
+you. Others still use simple patrols. Scenery interactions, scoring and visual effects
+are partial, and the run ends after the fourth mare. See [live flight](docs/game.md#live-flight).
+
+The separate boot check captures the tile viewer, live flight and two moments of each stage's
+demo in `build/dsi/shots/`. It logs polygon counts and times the sound and frame pacing.
+`make dsi PACE_SOAK=1` (`build/dsi/soak/`) paces each
 stage's whole demo instead, and `tools/parity_frames.py` builds a third (`build/dsi/series/`)
 for its comparison with the Saturn.
 

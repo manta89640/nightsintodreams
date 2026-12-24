@@ -246,7 +246,7 @@ struct report {
         uint32_t addr;   /* 256x192 RGB555 capture */
         char label[12];
     } shots[MAX_SHOTS];
-    char text[4096];
+    char text[8192];
 };
 struct report dsi_report = { .magic = "NIGHTSLG", .status = REPORT_RUNNING };
 

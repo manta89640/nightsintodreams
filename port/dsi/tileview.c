@@ -36,6 +36,7 @@ static void show_status(void)
 void tileview_enter(void)
 {
     page = fog = 0;
+    vdp1_gx_wait();
     landtex_upload();          /* the landscape view reuses the same VRAM */
     sky_show(false);
     glClearColor(3, 3, 5, 31);
@@ -48,7 +49,6 @@ static void quad(int x, int y, unsigned entry)
     const int s = LAND_TILE_SIZE;
     if (!landtex_bind(entry, fog))
         return;
-    vdp1_gx_wait();                  /* the landscape viewer's last list */
     glBegin(GL_QUADS);
     glColor3b(255, 255, 255);
     glTexCoord2t16(0, 0);
@@ -64,10 +64,6 @@ static void quad(int x, int y, unsigned entry)
 
 void tileview_frame(uint32_t pad)
 {
-    if (pad & PAD_Z) {
-        landtex_load(landtex_stage() + 1);
-        tileview_enter();
-    }
     if (pages() && (pad & (PAD_LEFT | PAD_RIGHT))) {
         page = (page + (pad & PAD_RIGHT ? 1 : pages() - 1)) % pages();
         show_status();

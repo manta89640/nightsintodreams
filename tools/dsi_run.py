@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the DSi build headless-ish in melonDS and print what it logged.
 
-    python3 tools/dsi_run.py [build/dsi/check/nights.nds] [--bios-dir DIR] [--timeout 60] [--keep]
+    python3 tools/dsi_run.py [build/dsi/check/nights.nds] [--bios-dir DIR] [--timeout 400] [--keep]
 
 melonDS still opens a window, but nothing is read from it: the ROM keeps its log, a
 result flag and its labelled screen captures in `dsi_report`
@@ -208,12 +208,12 @@ def stop() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("rom", nargs="?", default=str(ROOT / "build" / "dsi" / "check" / "nights.nds"))
-    ap.add_argument("--timeout", type=float, default=60, help="seconds to wait for a result")
+    ap.add_argument("--timeout", type=float, default=400, help="seconds to wait for a result")
     ap.add_argument("--keep", action="store_true", help="leave melonDS running afterwards")
     ap.add_argument("--shots", default=str(ROOT / "build" / "dsi" / "shots"),
                     help="folder for the screenshots the ROM captures (<label>.png)")
     ap.add_argument("--run-on", type=float, default=0, metavar="SECONDS",
-                    help="after the result, let the ROM run this much longer (the ROM that boots into the demos "
+                    help="after the result, let the ROM run this much longer (the live flight ROM "
                          "reports at once)")
     ap.add_argument("--read", action="append", default=[], metavar="NAME",
                     help="a 32-bit variable of the ROM to print at the result and after --run-on")
@@ -247,7 +247,7 @@ def main() -> int:
             finished = t.run(until=lambda: status() != 0, timeout=a.timeout, raise_on_timeout=False)
             st = status() if finished else 0
             valid = t.read_bytes(addr, 8) == REPORT_MAGIC
-            length = min(t.read32(addr + 12), 4096) if valid else 0
+            length = min(t.read32(addr + 12), 8192) if valid else 0
             text = b"".join(t.read_bytes(addr + TEXT_OFS + o, min(512, length - o)) for o in range(0, length, 512))
             shots = []
             for i in range(min(t.read32(addr + 16), MAX_SHOTS) if valid else 0):

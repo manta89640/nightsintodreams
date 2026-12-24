@@ -88,9 +88,15 @@ It then calls `tex_load_list` twice:
 2. `D_06012E00` (1 sublist: `06012E08`; 50 entries) → populates `sprite_texture_table`
    (`0x060EE800`) and saves the cursor in `GBR_TEXDESC_PTR1` (`+0x350`).
 
-Stage-specific textures are appended later from `PRG*` overlays via `tex_load_stage`
-(`D_06011AEC` for models, `D_06011B2C` for sprites), `func_0601EBF8`, `func_0601EC24`,
-`func_0601EC48`, and `func_0601ECE8` (`D_06011B6C`).
+For the normal-stage demos, the title timer calls `func_0601ECE8` before the movie.
+It selects the dream name from `D_06011B6C[stage >> 1]`, taking sprite IDs 51–53.
+The DSi skips the movie but reserves these entries and their VRAM space. Skipping the
+call shifts every subsequent sprite ID by three.
+
+The stage loader appends the model list at `D_06011AEC[stage]` followed by the sprite
+list at `D_06011B2C[stage]` (`tex_load_stage`, `0601EBA8`). The lists refer to
+`RD*P` at `0x00200010` and `PCOM` at `0x00270000` before the landscape replaces them.
+Other texture list loaders include `func_0601EBF8`, `func_0601EC24` and `func_0601EC48`.
 
 ### Descriptor list format (`tex_load_list`, `0601ED20`–`0601EF5A`)
 
@@ -136,9 +142,18 @@ For 12-byte entries:
     - Bit 27 (`0x08000000`): fade to black (`0x0000`) across 8 steps (`t = 0..168`, step 24).
     - Otherwise: fade toward `GBR_FADE_TARGET_COL` (`+0x8C`) across 8 steps (`t = 0..168`, step 24).
 
-`port/common/tex.c` ports `tex_init_tables` and `tex_load_list`; after loading a stage the game's
+At the end of `tex_init_tables`, before the dream name and stage lists, the game's
 VDP1 VRAM (`0x10000..0x12400` colour tables, `0x19800..0x2B820` pixels), the 212 model and 50
 sprite descriptors and the 57 animation frames match the port's byte for byte.
+
+### Chip palette animation
+
+Sprite IDs 99–108 hold the yellow star frames and 109–112 the blue chips.
+Every fourth tick, `func_0603D336` advances a 24-step counter. Each pair of steps
+selects one of twelve palettes at `0x060934B0` in `PCOMH`. The DSi builds all eight fog
+levels for each palette during stage loading. The cycle occupies 3 KiB in texture
+palette bank E, above the mirrored dynamic and landscape tables. Changing
+`PLTT_BASE` selects a frame without remapping the bank during a draw.
 
 ### `PLTEX.BIN` coverage
 
@@ -226,3 +241,51 @@ individually to `32×32` expands landscape VRAM by 1.78× (~70 KB → ~125 KB), 
 stages `5M` (456 KB) and `6M` (470 KB) over the DS's 512 KB texture VRAM limit. Packing
 `24×24` landscape tiles into `256×256` (10×10 = 100 tiles) or `128×128` atlases keeps total
 VRAM comfortably under 512 KB across every stage.
+
+### Live flight on DSi
+
+The current renderer assigns banks A and C to textures, leaving 256 KiB for the
+terrain, player and stage objects together. The stage loader keeps the full texture
+tables in RAM. `live_textures` selects the first 75 player materials for flight,
+the stage's model textures, the HUD, effects, rings and the parts used by the
+enemy and scenery sprites. Splash Garden's model materials 423–436 alternate every
+eight ticks. Materials 439 and 440 cycle through four frames every sixteen ticks.
+The loader registers each frame by address and size since the same starting address
+can refer to two rectangles of different heights. The replay loader includes the child models.
+
+The terrain uploader packs 25 distinct `24×24` tiles per `128×128` texture. Each tile
+uses a `25×25` cell with its last column and row repeated to protect the edges from
+sampling the neighbouring tile. The renderer adds the cell origin to each corner's
+texture coordinates. Palettes remain independent, so tiles sharing pixels need only
+one cell. All six dreams fit in ten pages (80 KiB, down from 119–125 KiB).
+
+The loader groups object textures by source address and size, sorts them tallest
+first and fits them into a `512×512` page in bank C. It tracks the first free
+pixel in each column. Additional pages of `256×256` and `128×256` fit beside
+the terrain in bank A. Each rectangle has the same repeated edges as a tile.
+The boot check reports whole pages, including any gaps inside them. All six
+recorded replays allocate 208 KiB each.
+
+| Stage | Allocated texture pages in live flight (KiB) |
+|---|---:|
+| Spring Valley | 240 |
+| Frozen Bell | 240 |
+| Mystic Forest | 240 |
+| Splash Garden | 240 |
+| Soft Museum | 256 |
+| Stick Canyon | 240 |
+
+### Highlights on textured scenery
+
+The Saturn adds each Gouraud channel minus 16 to the texel and clamps the result.
+The DS multiplies the texel by a vertex colour. To allow a positive offset in live
+flight, the DSi loader fills the remaining 7 KiB of palette bank E with up to 224
+brighter copies of model palettes. It prioritises the nearest fog levels and shares
+copies across materials that use the same colour table.
+
+Each copy adds eight levels per channel, saturating at 31. For each of the 32
+possible shades, `tex_highlight` chooses the channel multiplier that minimises
+squared error over the 15 nonzero entries. The renderer uses the brighter copy
+if any corner has a channel of 20 or higher and the palette is available.
+This is an approximation. Terrain, unlit faces and recorded playback retain
+their previous shading paths.

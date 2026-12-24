@@ -1,9 +1,5 @@
-/*
- * Landscape viewer: the stage's attract demo, run by the port's game code
- * (stage_demo_init, stage_demo_tick: exact to the game for its first 362
- * ticks, see docs/game.md), seen through the game's camera, with the
- * landscape built by the game's terrain renderer and drawn by vdp1_gx.
- */
+/* Live flight and recorded stage playback share the same terrain, sky,
+ * character renderer and frame pacing. */
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +34,7 @@ static struct stage_play play;
 static struct stage_files files;
 static struct sky_scroll sky_pos;
 static struct sky_palette sky_pal;
-static unsigned tick;            /* the demo tick about to run */
+static unsigned tick;            /* the stage tick about to run */
 static unsigned paced_ticks, paced_frames;
 static uint64_t us_ticks, us_terrain, us_draw, us_sky;   /* time spent, since the pacing reset */
 
@@ -50,7 +46,7 @@ static uint64_t last_picture_us;
 static uint32_t last_picture_vb;
 static unsigned cur_pairs, cur_ticks_us, cur_music0, cur_skips0, cur_sky0, cur_fills0;
 
-/* The bodies' list (the game's list 0), kept from the last draw tick. */
+/* The bodies' and sprites' list (the game's list 0), kept from the last draw tick. */
 #define MODEL_CMDS 1024
 static struct vdp1_cmd model_cmds[MODEL_CMDS];
 static int32_t model_next[MODEL_CMDS];
@@ -66,19 +62,22 @@ static void *load(const char *name, uint32_t *size)
     return p;
 }
 
-/* The demo's files; the landscape (GRD) is landtex's. */
-static bool load_demo(unsigned stage)
+/* landtex owns the landscape. Only the checks need recorded input. */
+static bool load_stage(unsigned stage, bool live)
 {
     char name[24];
     free((void *)files.prg);
     free((void *)files.demo);
     free((void *)files.rd_hdr);
-    files.prg = files.demo = files.rd_hdr = NULL;
+    free((void *)files.rd);
+    files.prg = files.demo = files.rd_hdr = files.rd = NULL;
 
     if (!files.nights)
         files.nights = load("0NIGHTS", &files.nights_size);
     if (!files.plmot)
         files.plmot = load("PLMOT.PRS", &files.plmot_size);
+    if (!files.pcom)
+        files.pcom = load("PCOM.PRS", &files.pcom_size);
     if (!files.pcomh)
         files.pcomh = load("PCOMH.PRS", &files.pcomh_size);
     if (!files.pltex)
@@ -86,8 +85,12 @@ static bool load_demo(unsigned stage)
     files.vdp1_vram = vram;
     snprintf(name, sizeof name, "PRG%uP.PRS", stage / 2 + 1);
     files.prg = load(name, &files.prg_size);
-    snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
-    files.demo = load(name, &files.demo_size);
+    if (!live) {
+        snprintf(name, sizeof name, "DEMO%02u.PRS", stage);
+        files.demo = load(name, &files.demo_size);
+    }
+    snprintf(name, sizeof name, "RD%uP.PRS", stage / 2 + 1);
+    files.rd = load(name, &files.rd_size);
     snprintf(name, sizeof name, "RD%uPH.PRS", stage / 2 + 1);
     files.rd_hdr = load(name, &files.rd_hdr_size);
     /* The stage code reads the land and, in Soft Museum, dents it where the
@@ -95,69 +98,92 @@ static bool load_demo(unsigned stage)
     files.grd = landtex_land()->grd;
     files.grd_mut = landtex_land()->grd;
     files.grd_size = (uint32_t)landtex_land()->grd_size;
-    /* and a copy as loaded, for when the demo starts again */
-    uint8_t *copy = realloc(grd_loaded, files.grd_size);
-    if (copy) {
-        grd_loaded = copy;
+    /* and a copy as loaded, for retries and demo loops */
+    free(grd_loaded);
+    grd_loaded = malloc(files.grd_size);
+    if (grd_loaded) {
         memcpy(grd_loaded, files.grd, files.grd_size);
     }
-    return files.nights && files.plmot && files.pcomh && files.pltex && files.prg && files.demo &&
-           files.rd_hdr;
+    return files.nights && files.plmot && files.pcomh && files.pltex && files.prg && (live || files.demo) &&
+           files.rd_hdr && files.rd && files.pcom && grd_loaded;
 }
 
-static void restart_demo(void)
+static bool restart_stage(bool live)
 {
     /* The land as loaded and the terrain's state from the start: the stages
      * whose land moves (Alps, Forest, Soft Museum) change both as they play. */
     if (grd_loaded && files.grd_mut) {
         memcpy(files.grd_mut, grd_loaded, files.grd_size);
-        terrain_init(&state, state.stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
     }
-    stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
+    terrain_init(&state, state.stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
+    if (live) {
+        if (!stage_start_live(&play, &files, state.stage))
+            return false;
+    } else {
+        stage_demo_init(&play, &files, state.stage, LOADING_FRAMES);
+    }
     memset(&sky_pos, 0, sizeof sky_pos);
     memset(&sky_pal, 0, sizeof sky_pal);
     sky_cram_reset();
     tick = 0;
-    model_ctx = (struct model_render_ctx){
-        .focal = 0x100, .far_clip = play.far_clip, .far_clip_obj = play.far_clip,
-        .fog_near = play.fog_near, .fog_scale = play.fog_scale,
-        .fog_r = play.fog_r, .fog_g = play.fog_g, .fog_b = play.fog_b, .stage = state.stage,
-        .model_tex_table = play.tex.model, .model_tex_count = play.tex.n_model,
-    };
+    stage_render_ctx(&play, &model_ctx);
     body_draw = (struct player_draw_target){
         .ctx = &model_ctx, .zl = &model_zl, .vram = vram, .vram_size = VDP1_VRAM_SIZE,
     };
     vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
     play.draw = &body_draw;
+    return true;
 }
 
-static void enter_stage(void)
+static void upload_sprites(unsigned first, unsigned last)
+{
+    for (unsigned id = first; id <= last && id <= play.tex.n_sprite; id++) {
+        const struct tex_entry *e = &play.tex.sprite[id - 1];
+        vdp1_gx_upload_texture(e->srca, e->size, 0x0008);
+    }
+}
+
+static void upload_entry(const struct tex_entry *e)
+{
+    vdp1_gx_upload_texture(e->srca, e->size, 8);
+}
+
+bool landview_enter(bool live)
 {
     struct land *l = landtex_land();
     unsigned stage = landtex_vdp2_stage(landtex_stage());
     if (!vram)
         vram = calloc(1, VDP1_VRAM_SIZE);
+    if (!vram || !load_stage(stage, live)) {
+        plat_log("Stage %02u: incomplete load\n", stage);
+        return false;
+    }
     land_load_vram(l, vram);
-    terrain_init(&state, (uint8_t)stage, LIST0_BASE, LIST1_BASE, LIST_BUDGET);
-
-    /* The demo first: setting it up loads the bodies' textures into vram. */
-    if (!load_demo(stage))
-        plat_log("Demo %02u: files missing\n", stage);
-    restart_demo();
+    state.stage = (uint8_t)stage;
+    if (!restart_stage(live))
+        return false;
 
     /* Every tile the stage's table names, in the mode terrain_init chose,
      * then the bodies' textures and their animation frames (4-bpp tables). */
-    vdp1_gx_upload_begin(vram);
-    for (unsigned i = 0; i < l->n_entries; i++) {
-        const uint8_t *e = l->grd + 16 + i * 4;
-        vdp1_gx_upload_texture((uint16_t)(e[2] << 8 | e[3]), state.cmdsize, state.cmdpmod);
-    }
+    vdp1_gx_wait();
+    vdp1_gx_upload_begin(&play.tex, live);
+    vdp1_gx_upload_land(l, state.cmdsize, state.cmdpmod);
     unsigned land_used, dropped;
     vdp1_gx_tex_stats(&land_used, &dropped);
-    for (unsigned i = 0; i < play.tex.n_model; i++)
+    /* Only these sets are drawn so far. Uploading the entire stage table
+     * would exhaust texture banks A and C before reaching the items. */
+    /* Live flight uses only NiGHTS. The recordings also draw the children. */
+    for (unsigned i = 0; !live && i < play.tex.boot_models; i++)
         vdp1_gx_upload_texture(play.tex.model[i].srca, play.tex.model[i].size, 0x0008);
-    for (unsigned i = 0; i < play.tex.n_frames && i < TEX_FRAMES_MAX; i++)
+    for (unsigned i = 0; i < play.tex.boot_frames && i < TEX_FRAMES_MAX; i++)
         vdp1_gx_upload_texture(play.tex.frames[i], play.tex.frame_size[i], 0x0008);
+    upload_sprites(ITEM_TEX_FIRST, ITEM_TEX_LAST);
+    if (stage == 0)                         /* PRG1P 0x060B837A, 840C, 8464 */
+        upload_sprites(0x181, 0x18A);
+    if (stage == 6)                         /* PRG4P 0x060BBAD6, frames 0..7 */
+        upload_sprites(0x218, 0x220);
+    if (live)
+        live_textures(&play, upload_entry);
     vdp1_gx_upload_end();
     unsigned used;
     vdp1_gx_tex_stats(&used, &dropped);
@@ -166,11 +192,44 @@ static void enter_stage(void)
     bool sky = sky_load(stage);
     sky_show(sky);
     glClearColor(0, 0, 0, sky ? 0 : 31);   /* transparent over the sky */
+    return dropped == 0;
 }
 
-void landview_enter(void)
+/* The console is the 32x24 tile layer on the lower screen. Leave it
+ * alone between status changes so flight doesn't pay for text rendering. */
+static void flight_guide(void)
 {
-    enter_stage();
+    static const char *const names[] = {
+        "Spring Valley", "Frozen Bell", "Mystic Forest",
+        "Splash Garden", "Soft Museum", "Stick Canyon",
+    };
+    static unsigned last;
+    unsigned key = (play.gs.stage << 24) | (play.live.status << 16) |
+                   (play.mare << 8) | play.chips_needed | (play.live.acrobat_ticks ? 128 : 0);
+    if (!play.live.status || (tick && last == key)) return;
+    last = key;
+    consoleClear();
+    printf("\n  NiGHTS into Dreams...\n\n  %s\n  Mare %d / 4\n\n", names[play.gs.stage/2], play.mare + 1);
+    const char *action = "Pause";
+    if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
+        printf("  %s\n  Score %u\n  %u rings   %u enemies\n",
+               play.live.status == LIVE_CLEAR ? "Stage clear!" : "Time up!",
+               play.live.score, play.live.rings, play.live.enemies);
+        action = "Retry";
+    } else if (play.live.status == LIVE_PAUSED) {
+        printf("  Paused\n  Score %u\n  %u rings   %u enemies\n",
+               play.live.score, play.live.rings, play.live.enemies);
+        action = "Resume";
+    } else if (play.live.acrobat_ticks) {
+        printf("  Acrobat time!\n  Tap L or R for tricks.\n\n");
+    } else if (play.chips_needed > 0) {
+        printf("  Bring blue chips to the\n  Ideya Capture.\n  %d more needed\n", (int)play.chips_needed);
+    } else {
+        printf("  Ideya freed!\n  Return to the palace.\n\n");
+    }
+    printf("\n  D-pad     Steer\n  A / B / Y Dash\n  L / R     Tricks\n\n"
+           "  Start     %s\n  Select    Another dream\n\n"
+           "  Loop around enemies or\n  dash through them to attack.\n", action);
 }
 
 void landview_music(void)
@@ -178,20 +237,25 @@ void landview_music(void)
     /* the stages' sound files go by other names than their landscapes */
     static const char *const stems[LANDTEX_STAGES] = { "FORE", "ALPS", "MAG", "SEA", "RUBB", "SNOW" };
     music_play(stems[landtex_stage()]);
+    flight_guide();
 }
 
-/* One tick of the demo; whether it was a tick that draws. */
+/* One tick of the stage; whether it was a tick that draws. */
 static bool step(void)
 {
-    if (tick == DEMO_TICKS)
-        restart_demo();
+    if (play.live.status > LIVE_FLYING) return false;
+    if (!play.live.status && tick == DEMO_TICKS)
+        restart_stage(false);
     bool draws = play.gs.draw_pass != 0;
     if (draws) {                      /* vdp1_cmdlist_begin: this tick draws */
         vdp1_zsort_begin(&model_zl, model_cmds, model_next, MODEL_CMDS, LIST_BUDGET, 0, 3);
         body_draw.n_gouraud = 0;
         model_ctx.tick_count = play.gs.tick_count;
     }
-    stage_demo_tick(&play);
+    if (play.live.status)
+        live_tick(&play);
+    else
+        stage_tick(&play);
     if (tick > 0) {     /* the game's sky starts a tick after the camera */
         sky_scroll_update(&sky_pos, &play.cam, state.stage, tick & 1, play.pl_obj->b.x,
                           play.gs.tick_count - 1);   /* as the tick saw it */
@@ -369,19 +433,29 @@ void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *dra
 
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
-    (void)held;
-    if (pressed & PAD_Z) {
-        music_stop();                       /* loading takes longer than the music is rendered ahead */
-        landtex_load(landtex_stage() + 1);
-        enter_stage();
-        landview_music();
-        landview_pace_reset();
-    }
-    if (pressed & PAD_A)
-        restart_demo();
     if (picture_held && frame_vblanks() != frame_vb) {
         vdp1_gx_send();
         picture_held = false;
+    }
+    if (play.live.status) {
+        if (play.live.status == LIVE_TIMEOUT || play.live.status == LIVE_CLEAR) {
+            if (!(pressed & PAD_START)) return;
+            if (!restart_stage(true)) {
+                plat_log("Cannot restart stage.\n");
+                return;
+            }
+            landview_pace_reset();
+        } else if (pressed & PAD_START) {
+            bool pause = play.live.status == LIVE_FLYING;
+            play.live.status = pause ? LIVE_PAUSED : LIVE_FLYING;
+            play.live.pending = 0;
+            flight_guide();
+            landview_pace_reset();
+        }
+        if (play.live.status == LIVE_PAUSED) return;
+        live_input(&play, held, pressed);
+    } else if (pressed & PAD_A) {
+        restart_stage(false);
     }
     bool drew = true;
     if (st) {
@@ -390,6 +464,7 @@ void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
         return;
     }
 
+    if (!st && play.live.status) flight_guide();
     uint64_t ts = plat_time_us();
     draw_sky();
     us_sky += plat_time_us() - ts;

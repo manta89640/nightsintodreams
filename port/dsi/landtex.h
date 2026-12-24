@@ -8,11 +8,11 @@
 
 #define LANDTEX_STAGES 6
 
-bool landtex_load(unsigned stage);        /* also uploads tiles and CLUTs to VRAM */
+bool landtex_load(unsigned stage);        /* each viewer uploads its own textures */
 unsigned landtex_stage(void);
 const char *landtex_name(unsigned stage);
 struct land *landtex_land(void);
-void landtex_upload(void);              /* the tile viewer's textures, again */
+void landtex_upload(void);              /* the tile viewer's textures and CLUTs */
 unsigned landtex_vdp2_stage(unsigned stage);   /* the game's stage number, for VDP2 */
 
 /* Selects tile-table entry's texture and CLUT at a fog level for the next
