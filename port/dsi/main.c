@@ -1,5 +1,5 @@
 /*
- * The normal ROM starts at the title: Start goes to a random normal dream,
+ * The normal ROM starts at the title: Start goes to the dream select,
  * leaving it alone to a demo. The tile viewer is retained in the check ROM.
  *
  * Built with BOOT_CHECK (make dsi-check) it first runs the boot check: DSi
@@ -10,7 +10,6 @@
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
 #include "platform/platform.h"
 #include "common/sdiv.h"
@@ -69,10 +68,10 @@ static bool load_main_program(void)
     return true;
 }
 
-/* What runs is one of the game's modes (game_mode_table, 0x06004214): the title, a demo
- * or a dream, each until it hands over to the next. The dream select is still to come:
- * Start at the title goes to a random dream, and Select in a dream to another. */
-enum mode { MODE_TITLE, MODE_DEMO, MODE_DREAM };
+/* What runs is one of the game's modes (game_mode_table, 0x06004214): the title, a demo,
+ * the dream select or a dream, each until it hands over to the next. Select in a dream
+ * goes back to the dream select. */
+enum mode { MODE_TITLE, MODE_DEMO, MODE_SELECT, MODE_DREAM };
 
 static bool run_title(enum mode *next)
 {
@@ -82,7 +81,7 @@ static bool run_title(enum mode *next)
     while (to == FRONT_STAYS)
         to = front_title_frame();
     front_title_close();
-    *next = to == FRONT_TO_DEMO ? MODE_DEMO : MODE_DREAM;
+    *next = to == FRONT_TO_DEMO ? MODE_DEMO : MODE_SELECT;
     return to != FRONT_OFF;
 }
 
@@ -566,30 +565,42 @@ static bool series_check(void)
 #endif
 
 #ifndef BOOT_CHECK
+static unsigned chosen;                  /* the dream to run, a landtex.h number */
+
+static bool run_select(enum mode *next)
+{
+    enum select_next to = SELECT_STAYS;
+    if (!front_select_open())
+        return false;
+    while (to == SELECT_STAYS)
+        to = front_select_frame(&chosen);
+    front_select_close();
+    *next = to == SELECT_TO_DREAM ? MODE_DREAM : MODE_TITLE;
+    return to != SELECT_OFF;
+}
+
 static bool run_dream(enum mode *next)
 {
-    unsigned land = (unsigned)rand() % LANDTEX_STAGES;
-    if (!open_dream(land, DREAM_FROM_START))
+    if (!open_dream(chosen, DREAM_FROM_START))
         return false;
     while (plat_frame_end()) {
         uint32_t pressed = plat_pad_pressed();
         if (pressed & PAD_Z) {
             music_stop();
-            land = (land + 1 + (unsigned)rand() % (LANDTEX_STAGES - 1)) % LANDTEX_STAGES;
-            if (!open_dream(land, DREAM_FROM_START))
-                return false;
+            *next = MODE_SELECT;
+            return true;
         }
         music_frame();
         landview_frame(plat_pad_held(), pressed, NULL);
     }
-    *next = MODE_DREAM;
     return false;
 }
 
 static bool play_game(void)
 {
     static bool (*const run[])(enum mode *next) = {
-        [MODE_TITLE] = run_title, [MODE_DEMO] = run_demo, [MODE_DREAM] = run_dream,
+        [MODE_TITLE] = run_title, [MODE_DEMO] = run_demo, [MODE_SELECT] = run_select,
+        [MODE_DREAM] = run_dream,
     };
     enum mode mode = MODE_TITLE;
     while (run[mode](&mode))
@@ -627,7 +638,6 @@ int main(void)
 #else
     if (ok) {
         view_init();
-        srand((unsigned)time(NULL) ^ (unsigned)plat_time_us());
         ok = play_game();
     }
 #endif

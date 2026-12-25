@@ -58,6 +58,14 @@ void front_gx_open(const uint8_t *vdp1_vram, const uint8_t *cram)
     vramSetBankE(VRAM_E_TEX_PALETTE);
 }
 
+void front_gx_colours(const uint8_t *cram, unsigned first, unsigned n)
+{
+    vramSetBankE(VRAM_E_LCD);
+    for (unsigned i = first; i < first + n; i++)
+        VRAM_E[i] = be16(cram + 2 * i) & 0x7FFF;
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+}
+
 static const struct texture *find(uint16_t srca, uint16_t size)
 {
     for (unsigned i = 0; i < n_textures; i++)
@@ -83,7 +91,7 @@ bool front_gx_texture(uint16_t srca, uint16_t size, uint16_t pmod)
         return true;
     unsigned cw = size_code(w), ch = size_code(h);
     unsigned row = (full ? 8u : 4u) << cw, from_row = full ? w : w / 2;
-    uint32_t bytes = row * (8u << ch);
+    uint32_t bytes = (row * h + 7) & ~7u;  /* the rows below, which nothing draws, are the next one's */
     /* A texture can't lie across the two banks' ends as they are written here. */
     if (used < TEX_BYTES / 2 && used + bytes > TEX_BYTES / 2)
         used = TEX_BYTES / 2;
@@ -91,10 +99,10 @@ bool front_gx_texture(uint16_t srca, uint16_t size, uint16_t pmod)
         return false;
     uint16_t *to = used < TEX_BYTES / 2 ? VRAM_A + used / 2 : VRAM_C + (used - TEX_BYTES / 2) / 2;
     const uint8_t *from = vram + srca * 8u;
-    for (unsigned y = 0; y < 8u << ch; y++, from += from_row)
+    for (unsigned y = 0; y < h; y++, from += from_row)
         for (unsigned x = 0; x < row; x += 2) {
             unsigned v = 0;
-            if (y < h && x < from_row) {
+            if (x < from_row) {
                 v = from[x] | from[x + 1] << 8;
                 if (!full)               /* the left dot is in a byte's high half there, in its low half here */
                     v = (v & 0x0F0F) << 4 | (v >> 4 & 0x0F0F);

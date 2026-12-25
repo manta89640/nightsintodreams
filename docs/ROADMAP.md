@@ -147,7 +147,8 @@ Next:
 - [ ] How much VDP2 VRAM each stage uses (sky, floors, HUD), and what of it fits the DS's 2D layers
 - [x] The title screen, with its demos, where the DSi ROM now starts (`title.c`; every picture the same as
       the game's in `test_front_port`). Silent so far.
-- [ ] The dream select, the results and the records: `docs/progress/frontend.md` has what is known
+- [x] The dream select, with the six ported dreams (`select.c`; the same as the game's in `test_select_port`). Silent so far.
+- [ ] The results and the records: `docs/progress/frontend.md` has what is known
 - [ ] Game logic in C (`port/`), checked against the SH-2 interpreter
 
 ### Parity with the Saturn

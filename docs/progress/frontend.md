@@ -1,7 +1,7 @@
 # Front end: where it stands
 
-The title is ported and is what the DSi ROM boots into. The dream select, the results and the records
-are not started in C; what is known of them is below.
+The title and the dream select are ported; the DSi ROM boots into the title. The results, the records,
+the dream data and the diary are not started in C; what is known of them is below.
 
 ## What works
 
@@ -9,10 +9,13 @@ are not started in C; what is known of them is below.
 |---|---|---|
 | The title's logic: fade, blink, "press start button", sparks, demo timer, Start | `port/common/title.c`, `front_gfx.c` (fades, animation scripts, random numbers, pad), `front_bg.c` (VDP2 memory, registers, rows of dots) | `tests/test_front_port.py`: 724 pictures and 97,145 sprites the same as the game's, with map, colours, registers, spark textures and fade |
 | The title on the DSi | `port/dsi/front.c` (the screen), `front_view.c` (backgrounds, brightness), `front_gx.c` (VDP1 commands in 3D), `port/common/front_shrink.c` (704x224 to 256x192 by averaging) | `make dsi-check`: two shots looked at by eye; at most 1.9 ms a picture, 0.36 s to draw the whole screen |
-| Title -> demo -> title, title -> dream | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title (17.9 s, then 63.2 s of Spring Valley; result ok). **Start -> dream has only been compiled**: nothing presses buttons on the DSi in the checks |
+| The dream select's logic: the arc, left and right (held down too), choosing, back to the title, the clouds' and the icon's pulse, stars, score, grade badge, the two children and the camera between them | `port/common/select.c` | `tests/test_select_port.py`: 437 pictures and 124,907 commands the same as the game's, with words, colours, registers, textures, Gouraud colours, fade and sounds |
+| The dream select on the DSi | `port/dsi/front.c`: clouds behind, words in front, the rest in 3D | `make dsi-check`: shots `select_claris` and `select_elliot`, and the time a picture takes |
+| Title -> demo -> title, title -> select -> dream -> select | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title (17.9 s, then 63.2 s of Spring Valley; result ok). Nothing presses buttons on the DSi in the checks, so Start at the title and choosing a dream aren't in them |
 | The game's title, select and play in the emulator, with a pad | `tests/front_sys.py`; pictures with `tools/satframe.c` (704 wide too) | looked at by eye |
 
-Start at the title goes to a random dream, and Select in a dream to another random one, as before.
+Every ported dream is open in the select (Twin Seeds isn't there). A, Y or Start chooses, B goes back to the title,
+and Select in a dream comes back to the select, on the same dream.
 `panel_init` and `hud_open` take NULL for the night sky without counts.
 
 ## Known differences
@@ -23,7 +26,12 @@ Start at the title goes to a random dream, and Select in a dream to another rand
   load a bank alone. `title.c` already calls `sfx_play`, which goes nowhere until then.
 - The demos go through the game's list, skipping the dreams that aren't ported (1 and 3). Movies are skipped.
 - After a dream ends, Start still starts it again: there are no results to go to.
-- The dream select's sphere, drawn one dot wide behind the title as it fades, is left out.
+- The dream select's badge, drawn one dot wide behind the title as it fades, is left out.
+- The select's sprites are added to the clouds on the Saturn (CCCTL 0x0141); on the DSi they cover them.
+- "Dream data" (X) and "select diary" (Z) aren't there, and neither are their hints on the DSi.
+- Scores and the last dream chosen last until the console is off: nothing is saved yet, and no dream's score is
+  written to `select_record.best` until there are results. Every dream shows 0 and the lowest grade till then.
+- The children start their standing over as the select opens; on the Saturn they have stood since the title.
 
 ## The original: what isn't in the other docs
 
@@ -70,7 +78,4 @@ Addresses from 0x060C0000 are in SEL.BIN, which is loaded there; its entry is 0x
 
 1. Press Start on a DSi or in melonDS and see that the dream starts, and that Start in a demo returns to the title.
 2. The title's sound: load TTLSND without a sequence; the select uses the same banks (songs 1, 2 and 3 of bank 1).
-3. The dream select: `port/common/select.c` as a struct with a tick and a draw like `title.c`; compare it in
-   `test_front_port.py`; draw it with `front_view` (clouds behind, text in front) and `front_gx`. Let
-   `run_dream` take the chosen dream in place of `rand()`.
-4. The results and grades, then the records; go to them from the dream's end state, and on to the select.
+3. The results and grades, then the records; go to them from the dream's end state, and on to the select.

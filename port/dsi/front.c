@@ -5,6 +5,8 @@
 #include "common/asset.h"
 #include "common/be.h"
 #include "common/front_shrink.h"
+#include "common/player_draw.h"
+#include "common/select.h"
 #include "common/title.h"
 #include "frame.h"
 #include "front.h"
@@ -20,18 +22,24 @@
 #define TITLE_BASE   0x00200000u
 #define PLTEX_BASE   0x00280000u
 #define TITLE_SEED   0x06045668u         /* D_06045668 */
+#define SEL_BASE     0x060C0000u
+#define SEL_STAGES   0x060C0844u         /* the stages of the select's eight places */
 #define DEMO_ORDER   0x06046160u         /* D_06046160: six stage numbers */
 
-enum { DEMOS = 6, PICTURE_VBLANKS = 2, SPARK_CMDS = 512 };
+enum { DEMOS = 6, PICTURE_VBLANKS = 2, SPARK_CMDS = 512, MAX_CMDS = SELECT_CMDS };
 
 static uint8_t *program;                 /* 0NIGHTS, kept: every screen has its tables there */
 static size_t program_size;
-static uint8_t *title_file, *pltex_file, *vdp1, *vdp2;
+static uint8_t *title_file, *pltex_file, *sel_file, *vdp1, *vdp2;
 static struct gmem mem;
 static struct title title;
+static struct select *sel;
+static struct select_files sel_files;
+static uint8_t *sel_loaded[3];
+static struct select_record record = { .name = "NIGHTS  " };   /* no saves yet: it lasts until the console is off */
 static uint32_t seed;
 static unsigned demo;
-static struct vdp1_cmd cmds[SPARK_CMDS];
+static struct vdp1_cmd cmds[MAX_CMDS];
 static uint32_t shown_at;                /* the vblank the last picture was due at */
 
 static bool load_program(void)
@@ -139,6 +147,15 @@ enum front_next front_title_frame(void)
     return title.demo_in <= 0 ? FRONT_TO_DEMO : FRONT_TO_SELECT;
 }
 
+/* The dream with one of the game's stage numbers, or LANDTEX_STAGES if it isn't ported. */
+static unsigned land_of(unsigned stage)
+{
+    unsigned land = 0;
+    while (land < LANDTEX_STAGES && landtex_vdp2_stage(land) != stage)
+        land++;
+    return land;
+}
+
 unsigned front_next_demo(void)
 {
     if (!load_program())
@@ -146,11 +163,198 @@ unsigned front_next_demo(void)
     const uint8_t *order = program + (DEMO_ORDER - PROGRAM_BASE);
     for (unsigned tries = 0; tries < DEMOS; tries++) {
         demo = (demo + 1) % DEMOS;
-        for (unsigned land = 0; land < LANDTEX_STAGES; land++)
-            if (landtex_vdp2_stage(land) == order[demo])
-                return land;
+        if (land_of(order[demo]) < LANDTEX_STAGES)
+            return land_of(order[demo]);
     }
     return 0;
+}
+
+static const uint8_t *load_apart(unsigned i, const char *name, uint32_t *size)
+{
+    size_t n = 0;
+    sel_loaded[i] = asset_load(name, &n);
+    *size = (uint32_t)n;
+    return sel_loaded[i];
+}
+
+/* The two hints under the arc, "dream data" and "select diary", are for screens still to come. */
+static bool is_hint(uint16_t srca)
+{
+    enum { DREAM_DATA = 29, DIARY = 30 };
+    uint16_t at, size;
+    return (select_texture(sel, DREAM_DATA, &at, &size) && at == srca) ||
+           (select_texture(sel, DIARY, &at, &size) && at == srca);
+}
+
+static bool textures_lost;
+
+static void use_model_texture(void *user, unsigned id)
+{
+    (void)user;
+    const struct tex_entry *e = &sel->tex.model[id - 1];
+    if (id <= sel->tex.n_model && !front_gx_texture(e->srca, e->size, 0x0888))
+        textures_lost = true;
+}
+
+static bool upload_select(void)
+{
+    enum { COLOURS_256 = 0x08A0, COLOURS_16 = 0x0880, CHILDREN = 2 };
+    textures_lost = false;
+    front_gx_open(vdp1, sel->bg.cram);
+    for (unsigned i = 0; i < SELECT_TEXTURES; i++) {
+        uint16_t srca, size;
+        if (select_texture(sel, i, &srca, &size) && !is_hint(srca) &&
+            !front_gx_texture(srca, size, i < SELECT_FULL_COLOUR ? COLOURS_256 : COLOURS_16))
+            textures_lost = true;
+    }
+    for (unsigned k = 1; k <= CHILDREN; k++)
+        player_form_textures(&mem, k, use_model_texture, NULL);
+    model_textures(&mem, SELECT_BADGE_MODEL, use_model_texture, NULL);
+    front_gx_close();
+    return !textures_lost;
+}
+
+/* The clouds, every dot the nearest of the Saturn's. */
+static void draw_clouds(void)
+{
+    enum { CLOUDS = 0 };                 /* NBG0 */
+    for (unsigned y = 0; y < SHRINK_H; y++) {
+        uint8_t line[SELECT_W], dots[SHRINK_W];
+        front_bg_dots(&sel->bg, CLOUDS, 0, y * SHRINK_LINES / SHRINK_H, SELECT_W, line);
+        for (unsigned x = 0; x < SHRINK_W; x++)
+            dots[x] = line[x * SELECT_W / SHRINK_W];
+        front_view_behind(y, dots);
+    }
+}
+
+static void show_select_changes(void)
+{
+    enum { FIRST = 0x100, COUNT = 0x500, CLOUDS = 0x700 };
+    enum { WORDS_X = 136, WORDS_Y = 160, WORDS_W = 88, WORDS_H = 32 };   /* the score and the name */
+    if (sel->colours_changed) {
+        front_gx_colours(sel->bg.cram, FIRST, COUNT);
+        for (unsigned i = 1; i < 256; i++)
+            front_view_colour((uint8_t)i, be16(sel->bg.cram + 2 * (CLOUDS + i)));
+        sel->colours_changed = false;
+    }
+    if (sel->words_changed) {
+        struct shrink_rect r = front_shrink_rect(SELECT_W, WORDS_X, WORDS_Y, WORDS_W, WORDS_H);
+        front_shrink(select_line, sel, SELECT_W, r.x0, r.y0, r.x1, r.y1, front_view_picture());
+        sel->words_changed = false;
+    }
+}
+
+/* Two ticks and their commands, without the hints. Returns how many had no texture. */
+static unsigned step_select(uint16_t held, uint16_t pressed)
+{
+    static uint16_t before;
+    select_tick(sel, before, 0, false);
+    select_tick(sel, held, pressed, true);
+    before = held;
+    unsigned all = select_draw(sel, cmds, MAX_CMDS), n = 0;
+    for (unsigned i = 0; i < all; i++)
+        if (!is_hint(cmds[i].srca) || (cmds[i].ctrl & 15))
+            cmds[n++] = cmds[i];
+    return front_gx_draw(cmds, n);
+}
+
+bool front_select_open(void)
+{
+    vdp1_gx_wait();
+    front_view_open();
+    hud_open(NULL);
+    memset(&mem, 0, sizeof mem);
+    if (!load_program())
+        return false;
+    gmem_add(&mem, PROGRAM_BASE, program, (uint32_t)program_size);
+    add_file(&sel_file, "SEL.PRS", SEL_BASE);
+    add_file(&pltex_file, "PLTEX.PRS", PLTEX_BASE);
+    sel_files.mem = &mem;
+    sel_files.plmot = load_apart(0, "PLMOT.PRS", &sel_files.plmot_size);
+    sel_files.backdrop = load_apart(1, "SELECT_S.PRS", &sel_files.backdrop_size);
+    sel_files.pictures = load_apart(2, "SELECT.PRS", &sel_files.pictures_size);
+    vdp1 = calloc(1, 0x80000);
+    vdp2 = malloc(FRONT_VRAM_SIZE);
+    sel = malloc(sizeof *sel);
+    const uint8_t *stages = gmem_at(&mem, SEL_STAGES, SELECT_PLACES);
+    uint8_t open = 0;
+    for (unsigned i = 0; stages && i < SELECT_PLACES; i++)
+        open |= (uint8_t)((land_of(stages[i]) < LANDTEX_STAGES) << i);
+    if (!stages || !pltex_file || !sel_files.plmot || !sel_files.backdrop || !sel_files.pictures || !vdp1 || !vdp2 ||
+        !sel || !select_start(sel, &sel_files, vdp2, vdp1, open, &record) || !upload_select()) {
+        plat_log("Dream select: incomplete load\n");
+        front_select_close();
+        return false;
+    }
+    draw_clouds();
+    show_select_changes();
+    shown_at = frame_vblanks();
+    return true;
+}
+
+void front_select_close(void)
+{
+    front_view_close();
+    for (unsigned i = 0; i < sizeof sel_loaded / sizeof sel_loaded[0]; i++) {
+        free(sel_loaded[i]);
+        sel_loaded[i] = NULL;
+    }
+    free(sel);
+    free(sel_file);
+    free(pltex_file);
+    free(vdp1);
+    free(vdp2);
+    sel = NULL;
+    sel_file = pltex_file = vdp1 = vdp2 = NULL;
+}
+
+enum select_next front_select_frame(unsigned *land)
+{
+    uint32_t pressed;
+    if (!wait_turn(&pressed))
+        return SELECT_OFF;
+    front_view_light(sel->fade.shown);
+    show_select_changes();
+    step_select(front_pad(plat_pad_held()), front_pad(pressed));
+    if (sel->state != SELECT_DONE)
+        return SELECT_STAYS;
+    if (sel->stage < 0)
+        return SELECT_TO_THE_TITLE;
+    *land = land_of((unsigned)sel->stage);
+    return SELECT_TO_DREAM;
+}
+
+/* Claris' first dream, then a step to the left, which is Elliot's. */
+static bool check_select(void)
+{
+    enum { PICTURES = 110, STEP_AT = 60 };
+    uint64_t start = plat_time_us();
+    if (!front_select_open())
+        return false;
+    uint32_t opened = (uint32_t)(plat_time_us() - start), most = 0, most_shown = 0;
+    for (unsigned i = 0; i < PICTURES; i++) {
+        uint64_t before = plat_time_us();
+        uint16_t pad = i == STEP_AT ? FRONT_LEFT : 0;
+        unsigned missing = step_select(pad, pad);
+        uint32_t us = (uint32_t)(plat_time_us() - before);
+        most = us > most ? us : most;
+        if (missing) {
+            plat_log("Select: %u without texture\n", missing);
+            return false;
+        }
+        plat_frame_end();
+        before = plat_time_us();
+        front_view_light(sel->fade.shown);
+        show_select_changes();
+        us = (uint32_t)(plat_time_us() - before);
+        most_shown = us > most_shown ? us : most_shown;
+        if (i == STEP_AT - 2 || i == PICTURES - 1)
+            plat_capture_screen(i == PICTURES - 1 ? "select_elliot" : "select_claris");
+    }
+    plat_log("Select: open %lu ms, a picture %lu us at\nmost and %lu us to show\n", (unsigned long)(opened / 1000),
+             (unsigned long)most, (unsigned long)most_shown);
+    front_select_close();
+    return true;
 }
 
 bool front_check(void)
@@ -180,5 +384,5 @@ bool front_check(void)
     plat_log("Title: a picture %lu us at most,\nthe whole screen %lu us\n", (unsigned long)most,
              (unsigned long)(plat_time_us() - before));
     front_title_close();
-    return true;
+    return check_select();
 }

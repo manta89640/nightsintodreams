@@ -14,6 +14,8 @@
 void front_gx_open(const uint8_t *vdp1_vram, const uint8_t *cram);
 bool front_gx_texture(uint16_t srca, uint16_t size, uint16_t pmod);
 void front_gx_close(void);
+/* n colours of the colour RAM from first on, after they changed. Call it in a vblank. */
+void front_gx_colours(const uint8_t *cram, unsigned first, unsigned n);
 
 /* One picture, the farthest command first; shown from the next vblank on.
  * Returns how many had no texture. */
