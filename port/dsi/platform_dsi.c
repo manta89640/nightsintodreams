@@ -209,6 +209,68 @@ long plat_file_read(const char *name, void *dst, size_t max)
     return err ? -1 : (long)got;
 }
 
+/* A card's folder for the saves: the DSi's own slot, or a flashcart's. */
+static const char *save_root(void)
+{
+    static const char *const cards[] = { "sd:/", "fat:/" };
+    static const char *const folders[] = { "sd:/nights/", "fat:/nights/" };
+    struct stat st;
+    for (size_t i = 0; i < sizeof cards / sizeof cards[0]; i++)
+        if (stat(cards[i], &st) == 0 && (stat(folders[i], &st) == 0 || mkdir(folders[i], 0777) == 0))
+            return folders[i];
+    return NULL;
+}
+
+static long read_whole(const char *path, void *dst, size_t max)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t got = fread(dst, 1, max, f);
+    bool err = ferror(f);
+    fclose(f);
+    return err ? -1 : (long)got;
+}
+
+/* A write goes to NAME.new, which then takes NAME's place: FAT can't rename onto a file, so
+ * for a moment only NAME.new is there. */
+long plat_save_read(const char *name, void *dst, size_t max)
+{
+    char path[64], fresh[72];
+    const char *root = save_root();
+    if (!root)
+        return -1;
+    path_for(path, sizeof path, root, name);
+    long got = read_whole(path, dst, max);
+    if (got >= 0)
+        return got;
+    snprintf(fresh, sizeof fresh, "%s.new", path);
+    return read_whole(fresh, dst, max);
+}
+
+bool plat_save_write(const char *name, const void *src, size_t size)
+{
+    enum { MOST = 4096 };
+    static uint8_t again[MOST];
+    char path[64], fresh[72];
+    const char *root = save_root();
+    if (!root || size > MOST)
+        return false;
+    path_for(path, sizeof path, root, name);
+    snprintf(fresh, sizeof fresh, "%s.new", path);
+    FILE *f = fopen(fresh, "wb");
+    if (!f)
+        return false;
+    bool ok = fwrite(src, 1, size, f) == size;
+    ok &= fclose(f) == 0;
+    if (!ok || read_whole(fresh, again, MOST) != (long)size || memcmp(again, src, size) != 0) {
+        remove(fresh);
+        return false;
+    }
+    remove(path);
+    return rename(fresh, path) == 0;
+}
+
 uint32_t plat_pad_held(void)    { return pad_held; }
 uint32_t plat_pad_pressed(void) { return pad_pressed; }
 

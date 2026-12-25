@@ -8,6 +8,7 @@
 #include "common/live.h"
 #include "common/night_over.h"
 #include "common/player_draw.h"
+#include "common/save.h"
 #include "common/scores.h"
 #include "common/select.h"
 #include "common/title.h"
@@ -39,7 +40,7 @@ static struct title title;
 static struct select *sel;
 static struct select_files sel_files;
 static uint8_t *sel_loaded[3];
-static struct select_record record = { .name = "NIGHTS  " };   /* no saves yet: it lasts until the console is off */
+static struct select_record record = { .name = "NIGHTS  " };   /* until a save is read */
 static struct score_table scores;
 static const char names[SCORE_SLOTS][SCORE_NAME] = { { 'N', 'I', 'G', 'H', 'T', 'S', ' ', ' ' } };
 static struct night_over over;
@@ -48,6 +49,31 @@ static uint32_t seed;
 static unsigned demo;
 static struct vdp1_cmd cmds[MAX_CMDS];
 static uint32_t shown_at;                /* the vblank the last picture was due at */
+
+#define SAVE_FILE "save.bin"
+static uint8_t saved[SAVE_BYTES];        /* what the card has */
+
+static void read_save(void)
+{
+    static uint8_t in[SAVE_BYTES + 1];   /* one more, to see a longer file */
+    long n = plat_save_read(SAVE_FILE, in, sizeof in);
+    if (n >= 0 && save_unpack(in, (size_t)n, &record, &scores))
+        memcpy(saved, in, sizeof saved);
+    else
+        plat_log(n < 0 ? "No save yet\n" : "The save is damaged: starting a new one\n");
+}
+
+void front_save(void)
+{
+    static uint8_t now[SAVE_BYTES];
+    save_pack(now, &record, &scores);
+    if (memcmp(now, saved, sizeof now) == 0)
+        return;
+    if (plat_save_write(SAVE_FILE, now, sizeof now))
+        memcpy(saved, now, sizeof saved);
+    else
+        plat_log("Not saved: no card, or it is full\n");
+}
 
 static bool load_program(void)
 {
@@ -60,7 +86,10 @@ static bool load_program(void)
     demo = DEMOS - 1;
     struct gmem own = { .n = 0 };
     gmem_add(&own, PROGRAM_BASE, program, (uint32_t)program_size);
-    return scores_reset(&scores, &own);
+    if (!scores_reset(&scores, &own))
+        return false;
+    read_save();
+    return true;
 }
 
 static void add_file(uint8_t **file, const char *name, uint32_t base)
@@ -447,6 +476,24 @@ static bool check_over(void)
     return n < MOST && n > LOOK_AT;
 }
 
+/* Without a card there is nothing to check: the ROM runs all the same. */
+static bool check_card(void)
+{
+    static uint8_t out[SAVE_BYTES], in[SAVE_BYTES + 1];
+    for (unsigned i = 0; i < sizeof out; i++)
+        out[i] = (uint8_t)(i * 7 + (i >> 8));
+    uint64_t start = plat_time_us();
+    if (!plat_save_write("check.bin", out, sizeof out)) {
+        plat_log("Card: none to write to\n");
+        return true;
+    }
+    uint32_t us = (uint32_t)(plat_time_us() - start);
+    long n = plat_save_read("check.bin", in, sizeof in);
+    bool same = n == (long)sizeof out && memcmp(in, out, sizeof out) == 0;
+    plat_log("Card: written in %lu ms, %s\n", (unsigned long)(us / 1000), same ? "read back" : "WRONG");
+    return same;
+}
+
 bool front_check(void)
 {
     enum { LATE = 140 };
@@ -474,5 +521,5 @@ bool front_check(void)
     plat_log("Title: a picture %lu us at most,\nthe whole screen %lu us\n", (unsigned long)most,
              (unsigned long)(plat_time_us() - before));
     front_title_close();
-    return check_select() && check_over();
+    return check_select() && check_over() && check_card();
 }

@@ -14,6 +14,7 @@ boots into the title. The hints, the dream data and the diary are not started in
 | "Night Over": the words opening out of a line, the fades, closing on a button or after 300 ticks | `port/common/night_over.c`, 60 pictures a second as in the game | `tests/test_scores_port.py`: 657 pictures the same, with the words' corners and dots, sky, colours, registers, fade |
 | The best scores: a new save's five, a new one put in its place, both pages | `port/common/scores.c` | `tests/test_scores_port.py`: three dreams' results, every entry and pattern name, and every cell's dots and colours |
 | After a dream on the DSi: a lost night -> "Night Over" -> select; a cleared dream -> its demo with the table on the lower screen (A or Y turns the page, Start leaves, A + Start plays it again) | `run_night_over`, `run_scores` in `port/dsi/main.c`, `panel_scores` in `port/common/panel.c` | `make dsi-check`: shots `night_over`, `scores`, `mares` |
+| The save: best scores, table and last dream on the SD card, `nights/save.bin`; written between screens when something has changed (4 ms in melonDS), read at boot | `port/common/save.c`, `plat_save_*` in `port/dsi/platform_dsi.c`, `front_save` in `port/dsi/front.c` | `tests/test_save_port.py`; `make dsi-check` writes and reads a file; a save written in one run was read by the next |
 | Title -> demo -> title, title -> select -> dream -> select | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title (17.9 s, then 63.2 s of Spring Valley; result ok). Nothing presses buttons on the DSi in the checks, so Start at the title and choosing a dream aren't in them |
 | The game's title, select and play in the emulator, with a pad | `tests/front_sys.py`; pictures with `tools/satframe.c` (704 wide too) | looked at by eye |
 
@@ -38,7 +39,9 @@ and Select in a dream comes back to the select, on the same dream.
 - The dream select's badge, drawn one dot wide behind the title as it fades, is left out.
 - The select's sprites are added to the clouds on the Saturn (CCCTL 0x0141); on the DSi they cover them.
 - "Dream data" (X) and "select diary" (Z) aren't there, and neither are their hints on the DSi.
-- Scores and the last dream chosen last until the console is off: nothing is saved yet.
+- One save slot, "NIGHTS": the Saturn has five and asks which. Without an SD card, or one the emulator gives, scores last
+  until the console is off. The file has the port's own form, not the Saturn's backup memory's.
+- A save that is damaged, or of another version, is replaced by the next one written.
 - The children start their standing over as the select opens; on the Saturn they have stood since the title.
 
 ## The original: what isn't in the other docs
@@ -95,4 +98,4 @@ by boss. `func_0604A8EC` makes a new one. A boss's result is worked out from 0x0
 
 1. Press Start on a DSi or in melonDS and see that the dream starts, and that Start in a demo returns to the title.
 2. The title's sound: load TTLSND without a sequence; the select uses the same banks (songs 1, 2 and 3 of bank 1).
-3. Save the records and the last dream to the SD card. Then the hints after a lost night.
+3. The hints after a lost night. Then the save slots and names.

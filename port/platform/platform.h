@@ -40,6 +40,12 @@ bool plat_init(void);
 long plat_file_size(const char *name);
 long plat_file_read(const char *name, void *dst, size_t max);
 
+/* The player's own files, e.g. "save.bin", on something that keeps them; at most 4 KB each.
+ * Reading returns the bytes read, or -1. A write that fails or is cut short leaves the last
+ * one there. False without such a place: the ROM alone keeps nothing. */
+long plat_save_read(const char *name, void *dst, size_t max);
+bool plat_save_write(const char *name, const void *src, size_t size);
+
 /* Where the files were found, for messages. */
 const char *plat_data_root(void);
 

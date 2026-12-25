@@ -58,7 +58,7 @@ python3 tools/dsi_run.py --bios-dir <dumps> --timeout 400  # boots the check in 
 make dsi-test DSI_BIOS_DIR=<dumps>           # checks the tile screenshot pixel for pixel
 ```
 
-The normal ROM starts at the title: Start opens the dream select, where you choose one of six dreams (A, Y or Start; B goes back), and waiting shows a demo. Select in a dream comes back to the dream select.
+The normal ROM starts at the title: Start opens the dream select, where you choose one of six dreams (A, Y or Start; B goes back), and waiting shows a demo. Select in a dream comes back to the dream select. After a dream its best scores are on the lower screen: A or Y turns the page, Start leaves, A + Start plays it again. Scores are kept in `nights/save.bin` on the SD card, if there is one.
 You have two minutes to gather blue chips, bring 20 to the Ideya Capture and return to the
 palace with the freed Ideya. Fly through rings to recharge your dash and keep a link going.
 

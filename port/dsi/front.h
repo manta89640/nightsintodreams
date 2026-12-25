@@ -27,6 +27,8 @@ void front_over_close(void);
 struct dream_result;
 struct score_view;
 void front_add_result(const struct dream_result *r, struct score_view *v);
+/* Writes the records and the last dream chosen to the card, if there is one and they have changed. */
+void front_save(void);
 
 /* The dream (a landtex.h number) of the demo after the last one, as the title goes through
  * them: func_060458E0's list, without those whose dream isn't ported. */

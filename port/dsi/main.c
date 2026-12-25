@@ -586,6 +586,8 @@ static bool run_select(enum mode *next)
     while (to == SELECT_STAYS)
         to = front_select_frame(&chosen);
     front_select_close();
+    if (to == SELECT_TO_DREAM)
+        front_save();                    /* the dream chosen */
     *next = to == SELECT_TO_DREAM ? MODE_DREAM : MODE_TITLE;
     return to != SELECT_OFF;
 }
@@ -612,8 +614,10 @@ static bool run_dream(enum mode *next)
         if (r.end == DREAM_NIGHT_OVER ||
             (r.end == DREAM_CLEAR && ((pressed & PAD_START) || frame_vblanks() - clear_at > CLEAR_FOR))) {
             music_stop();
-            if (r.end == DREAM_CLEAR)
+            if (r.end == DREAM_CLEAR) {
                 front_add_result(&r, &result);
+                front_save();
+            }
             *next = r.end == DREAM_CLEAR ? MODE_SCORES : MODE_NIGHT_OVER;
             return true;
         }
