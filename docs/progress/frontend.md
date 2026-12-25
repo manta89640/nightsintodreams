@@ -90,6 +90,15 @@ and the words (0x00208614, 208x68). It hands over to mode 18 (`func_0604DEA0`, t
 (`func_06046784` totals, `func_06046B74` by mare, `func_06046B04` its buttons). Mode 8 (`func_0603C35C`) is the same table
 on black, and nothing seems to go to it. Mode 11 (`func_06046214`) is SEGA's logo, not records.
 
+**The hints** (read, and mode 18 watched in sh2sys; not in C yet). `func_0604DF68` puts the page in `D_0604DBB7`: 0-21, + 64 for
+English, negative for none. For a night lost before the boss only the first dreams (stage 0 and 6) have one: 21 if the child
+never became NiGHTS (`D_0604DBB5`), else 0 with one mare done or none (GBR + 0x17), else 16 if the locked palace threw the child
+back (`D_0604DBB6`), else 17 if the mare's Ideya is free (`play_state` + 9 >= 0), else 19 as the child and 18 as NiGHTS. The flags
+are cleared as a dream loads (`func_0604DE7C`). Page n is in file n / 5 (`hint_names_e`, 0x06007A94), read to 0x06080000;
+`D_0604DD1C` + 16 * n is {dots (0x10000 bytes to VDP2 0), 256 colours (to colour RAM + 0x800), 32x32 names (to 0x58000, + 0x4000),
+handler}, all on NBG0 with stage 0's registers (`vdp2_apply_stage_regs`). One tick a picture: from white in 64, then 1080 or until
+a button is held, then 128 to black, and the next mode at picture 1276. Without a page: white to black in 64, the next mode at 66.
+
 **The save.** At block + 0: per dream four mares' best points and links (8 bytes each); + 0x100: per dream five
 entries of 24 bytes {slot or name, boss, multiplier in tenths, longest link, total, four mares}; + 0x4C0: the longest links
 by boss. `func_0604A8EC` makes a new one. A boss's result is worked out from 0x0601BD34 on, from the time left.
@@ -98,4 +107,4 @@ by boss. `func_0604A8EC` makes a new one. A boss's result is worked out from 0x0
 
 1. Press Start on a DSi or in melonDS and see that the dream starts, and that Start in a demo returns to the title.
 2. The title's sound: load TTLSND without a sequence; the select uses the same banks (songs 1, 2 and 3 of bank 1).
-3. The hints after a lost night. Then the save slots and names.
+3. The hints after a lost night: all that is needed is under "The hints" above. Then the save slots and names.
