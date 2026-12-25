@@ -425,19 +425,24 @@ void landview_pace_times(unsigned *ticks_ms, unsigned *terrain_ms, unsigned *dra
     *draw_ms = (unsigned)(us_draw / 1000);
 }
 
+void landview_result(struct dream_result *out)
+{
+    dream_result(&play, out);
+}
+
+void landview_scores(const struct score_view *v, bool by_mare)
+{
+    hud_scores(&play.mem, v, by_mare ? SCORE_BY_MARE : SCORE_TOTALS);
+}
+
 void landview_frame(uint32_t held, uint32_t pressed, struct landview_stats *st)
 {
     if (picture_held && frame_vblanks() != frame_vb)
         send_picture();
     if (play.live.status) {
-        if (play.live.status == LIVE_NIGHT_OVER || play.live.status == LIVE_CLEAR) {
-            if (!(pressed & PAD_START)) return;
-            if (!restart_stage(DREAM_FROM_START)) {
-                plat_log("Cannot restart stage.\n");
-                return;
-            }
-            landview_pace_reset();
-        } else if (pressed & PAD_START) {
+        if (play.live.status == LIVE_NIGHT_OVER || play.live.status == LIVE_CLEAR)
+            return;
+        if (pressed & PAD_START) {
             bool pause = play.live.status == LIVE_PLAYING;
             play.live.status = pause ? LIVE_PAUSED : LIVE_PLAYING;
             play.live.pending = 0;

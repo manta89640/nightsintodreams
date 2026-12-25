@@ -16,7 +16,7 @@ Branch `claude/port-walk`. How far it is, what was found out, and what to do nex
   set (in live play also `LIVE_NIGHT_OVER`).
 - **The ground under the child** (`child_surface`): footsteps' sounds, deep ground, ground that hurts.
 - **The result**: `dream_result(sp, &out)` (`live.h`) gives going / night over / clear, the mares done,
-  the points of each mare and the total. Nothing reads it yet.
+  the points of each mare and the total. `run_dream` in `port/dsi/main.c` reads it.
 
 ## How it was checked
 
@@ -79,6 +79,5 @@ Splash Garden's bursting flower (PRG4P `0x060BD574`) and Mystic Forest's lid (PR
 
 ## Next, in order
 
-1. A results screen that reads `dream_result`.
-2. Frozen Bell's sleigh (PRG2P `0x060B0E04`) and its sound, which `tests/played.py` leaves out.
-3. Flying enemies and the child; the music when time is short.
+1. Frozen Bell's sleigh (PRG2P `0x060B0E04`) and its sound, which `tests/played.py` leaves out.
+2. Flying enemies and the child; the music when time is short.

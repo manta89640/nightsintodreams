@@ -37,6 +37,12 @@ enum dream_from { DREAM_DEMO, DREAM_FROM_START, DREAM_IN_FLIGHT };
 bool landview_enter(enum dream_from from);
 void landview_advance(unsigned ticks);  /* runs the demo on without drawing */
 bool landview_demo_over(void);  /* the recording has played to its end */
+/* How the dream being played stands: once it has ended nothing moves on. */
+struct dream_result;
+void landview_result(struct dream_result *out);
+/* The table of best scores on the lower screen. */
+struct score_view;
+void landview_scores(const struct score_view *v, bool by_mare);
 void landview_music(void);      /* starts the stage's music; it changes with the stage */
 /* With stats, one tick a call (the boot check); without, as many ticks as
  * real time asks for, in draw pairs. */

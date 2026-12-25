@@ -12,7 +12,7 @@
 
 static struct panel panel;
 static struct panel_art art;                   /* kept: every dream's is in it */
-static bool open;
+static bool open, scores;
 
 /* VRAM takes no byte writes; the parts start and end at even columns. */
 static void send(const struct panel_rect *r)
@@ -38,26 +38,47 @@ static void load_art(void)
         free((void *)f[i].p);
 }
 
-void hud_open(const struct stage_play *sp)
+static void open_screen(void)
 {
-    if (!open) {
-        load_art();
-        /* The log is still kept for tools/dsi_run.py; its text goes nowhere. */
-        static uint16_t nowhere[32 * 32];
-        PrintConsole *log = consoleSelect(consoleGetDefault());
-        consoleSelect(log);
-        log->fontBgMap = nowhere;
-        videoSetModeSub(MODE_5_2D);
-        vramSetBankH(VRAM_H_SUB_BG);
-        vramSetBankI(VRAM_I_SUB_BG_0x06208000);
-        bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-        open = true;
-    }
-    panel_init(&panel, sp, &art);
+    if (open)
+        return;
+    load_art();
+    /* The log is still kept for tools/dsi_run.py; its text goes nowhere. */
+    static uint16_t nowhere[32 * 32];
+    PrintConsole *log = consoleSelect(consoleGetDefault());
+    consoleSelect(log);
+    log->fontBgMap = nowhere;
+    videoSetModeSub(MODE_5_2D);
+    vramSetBankH(VRAM_H_SUB_BG);
+    vramSetBankI(VRAM_I_SUB_BG_0x06208000);
+    bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
+    open = true;
+}
+
+static void send_all(void)
+{
     swiWaitForVBlank();
     for (unsigned i = 0; i < 256; i++)
         BG_PALETTE_SUB[i] = panel.colours[i];
     send(&panel.changed[0]);
+}
+
+void hud_open(const struct stage_play *sp)
+{
+    open_screen();
+    scores = false;
+    panel_init(&panel, sp, &art);
+    send_all();
+}
+
+void hud_scores(const struct gmem *mem, const struct score_view *v, enum score_page page)
+{
+    open_screen();
+    if (!scores)
+        panel_scores_init(&panel, &art);
+    scores = true;
+    panel_scores(&panel, mem, v, page);
+    send_all();
 }
 
 void hud_draw(const struct stage_play *sp)

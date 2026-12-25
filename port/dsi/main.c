@@ -12,6 +12,8 @@
 #include <stdlib.h>
 
 #include "platform/platform.h"
+#include "common/live.h"
+#include "common/scores.h"
 #include "common/sdiv.h"
 #include "common/snd_stage.h"
 #include "flight_view.h"
@@ -69,9 +71,9 @@ static bool load_main_program(void)
 }
 
 /* What runs is one of the game's modes (game_mode_table, 0x06004214): the title, a demo,
- * the dream select or a dream, each until it hands over to the next. Select in a dream
- * goes back to the dream select. */
-enum mode { MODE_TITLE, MODE_DEMO, MODE_SELECT, MODE_DREAM };
+ * the dream select, a dream, the lost night or the scores, each until it hands over to the
+ * next. Select in a dream goes back to the dream select. */
+enum mode { MODE_TITLE, MODE_DEMO, MODE_SELECT, MODE_DREAM, MODE_NIGHT_OVER, MODE_SCORES };
 
 static bool run_title(enum mode *next)
 {
@@ -407,6 +409,15 @@ static bool pace_check(void)
         ok &= pace_run(runs[i].land, runs[i].tick, runs[i].name, false);
     ok &= pace_run(0, 0, "Live", true);
     hud_capture("panel");
+    struct dream_result r = { .end = DREAM_CLEAR, .stage = 0, .total = 17340, .mare_points = { 5210, 4080, 3050, 5000 } };
+    struct score_view v;
+    front_add_result(&r, &v);
+    uint64_t start = plat_time_us();
+    landview_scores(&v, false);
+    plat_log("Scores: a page %lu us\n", (unsigned long)(plat_time_us() - start));
+    hud_capture("scores");
+    landview_scores(&v, true);
+    hud_capture("mares");
     return ok;
 }
 
@@ -579,8 +590,12 @@ static bool run_select(enum mode *next)
     return to != SELECT_OFF;
 }
 
+static struct score_view result;         /* of the last dream done */
+
 static bool run_dream(enum mode *next)
 {
+    enum { CLEAR_FOR = 180 };            /* vblanks until the scores come by themselves */
+    unsigned clear_at = 0;
     if (!open_dream(chosen, DREAM_FROM_START))
         return false;
     while (plat_frame_end()) {
@@ -590,17 +605,67 @@ static bool run_dream(enum mode *next)
             *next = MODE_SELECT;
             return true;
         }
+        struct dream_result r;
+        landview_result(&r);
+        if (r.end == DREAM_CLEAR && !clear_at)
+            clear_at = frame_vblanks();
+        if (r.end == DREAM_NIGHT_OVER ||
+            (r.end == DREAM_CLEAR && ((pressed & PAD_START) || frame_vblanks() - clear_at > CLEAR_FOR))) {
+            music_stop();
+            if (r.end == DREAM_CLEAR)
+                front_add_result(&r, &result);
+            *next = r.end == DREAM_CLEAR ? MODE_SCORES : MODE_NIGHT_OVER;
+            return true;
+        }
         music_frame();
         landview_frame(plat_pad_held(), pressed, NULL);
     }
     return false;
 }
 
+static bool run_night_over(enum mode *next)
+{
+    if (!front_over_open())
+        return false;
+    while (front_over_frame())
+        ;
+    front_over_close();
+    *next = MODE_SELECT;
+    return true;
+}
+
+/* func_0602B500's end: the dream's demo, and the table with it. A or Y turns the page. */
+static bool run_scores(enum mode *next)
+{
+    if (!open_dream(chosen, DREAM_DEMO))
+        return false;
+    bool by_mare = false;
+    landview_scores(&result, by_mare);
+    landview_pace_reset();
+    *next = MODE_SELECT;
+    while (plat_frame_end() && !landview_demo_over()) {
+        uint32_t pressed = plat_pad_pressed();
+        if (pressed & PAD_START) {
+            if (plat_pad_held() & PAD_A)
+                *next = MODE_DREAM;
+            break;
+        }
+        if (pressed & (PAD_A | PAD_C)) {
+            by_mare = !by_mare;
+            landview_scores(&result, by_mare);
+        }
+        music_frame();
+        landview_frame(0, 0, NULL);
+    }
+    music_stop();
+    return true;
+}
+
 static bool play_game(void)
 {
     static bool (*const run[])(enum mode *next) = {
         [MODE_TITLE] = run_title, [MODE_DEMO] = run_demo, [MODE_SELECT] = run_select,
-        [MODE_DREAM] = run_dream,
+        [MODE_DREAM] = run_dream, [MODE_NIGHT_OVER] = run_night_over, [MODE_SCORES] = run_scores,
     };
     enum mode mode = MODE_TITLE;
     while (run[mode](&mode))

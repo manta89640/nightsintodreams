@@ -5,7 +5,10 @@
 #include "common/asset.h"
 #include "common/be.h"
 #include "common/front_shrink.h"
+#include "common/live.h"
+#include "common/night_over.h"
 #include "common/player_draw.h"
+#include "common/scores.h"
 #include "common/select.h"
 #include "common/title.h"
 #include "frame.h"
@@ -37,6 +40,10 @@ static struct select *sel;
 static struct select_files sel_files;
 static uint8_t *sel_loaded[3];
 static struct select_record record = { .name = "NIGHTS  " };   /* no saves yet: it lasts until the console is off */
+static struct score_table scores;
+static const char names[SCORE_SLOTS][SCORE_NAME] = { { 'N', 'I', 'G', 'H', 'T', 'S', ' ', ' ' } };
+static struct night_over over;
+static uint8_t *over_file;
 static uint32_t seed;
 static unsigned demo;
 static struct vdp1_cmd cmds[MAX_CMDS];
@@ -51,7 +58,9 @@ static bool load_program(void)
         return false;
     seed = be32(program + (TITLE_SEED - PROGRAM_BASE));
     demo = DEMOS - 1;
-    return true;
+    struct gmem own = { .n = 0 };
+    gmem_add(&own, PROGRAM_BASE, program, (uint32_t)program_size);
+    return scores_reset(&scores, &own);
 }
 
 static void add_file(uint8_t **file, const char *name, uint32_t base)
@@ -324,6 +333,73 @@ enum select_next front_select_frame(unsigned *land)
     return SELECT_TO_DREAM;
 }
 
+enum { WORDS_SIZE = 0x1A44, WORDS_PMOD = 0x0880 };
+
+bool front_over_open(void)
+{
+    enum { SKY = 0, SKY_COLOURS = 0x800, WHITE = 0x7FFF };
+    vdp1_gx_wait();
+    front_view_open();
+    front_view_light(256);
+    hud_open(NULL);
+    memset(&mem, 0, sizeof mem);
+    if (!load_program())
+        return false;
+    gmem_add(&mem, PROGRAM_BASE, program, (uint32_t)program_size);
+    add_file(&over_file, "OVER.PRS", TITLE_BASE);
+    vdp1 = calloc(1, 0x80000);
+    vdp2 = malloc(FRONT_VRAM_SIZE);
+    if (!over_file || !vdp1 || !vdp2 || !night_over_start(&over, &mem, vdp2, vdp1)) {
+        plat_log("Night over: incomplete load\n");
+        front_over_close();
+        return false;
+    }
+    front_gx_open(vdp1, over.bg.cram);
+    front_gx_texture(NIGHT_OVER_SRCA, WORDS_SIZE, WORDS_PMOD);
+    front_gx_close();
+    for (unsigned i = 0; i < 256; i++)
+        front_view_colour((uint8_t)i, i ? be16(over.bg.cram + SKY_COLOURS + 2 * i) : WHITE);
+    for (unsigned y = 0; y < SHRINK_H; y++) {
+        uint8_t line[SELECT_W], dots[SHRINK_W];
+        front_bg_dots(&over.bg, SKY, 0, y * SHRINK_LINES / SHRINK_H, SELECT_W, line);
+        for (unsigned x = 0; x < SHRINK_W; x++)
+            dots[x] = line[x * SELECT_W / SHRINK_W];
+        front_view_behind(y, dots);
+    }
+    return true;
+}
+
+void front_over_close(void)
+{
+    front_view_close();
+    free(over_file);
+    free(vdp1);
+    free(vdp2);
+    over_file = vdp1 = vdp2 = NULL;
+}
+
+bool front_over_frame(void)
+{
+    if (!plat_frame_end())
+        return false;
+    front_view_light(over.fade.shown);
+    night_over_tick(&over, front_pad(plat_pad_pressed()));
+    front_gx_draw(cmds, night_over_draw(&over, cmds));
+    return !over.done;
+}
+
+void front_add_result(const struct dream_result *r, struct score_view *v)
+{
+    static struct score_entry own;
+    unsigned dream = r->stage / 2u % SCORE_DREAMS;
+    own = (struct score_entry){ .boss = -1, .total = r->total };     /* the bosses aren't played yet */
+    memcpy(own.mare, r->mare_points, sizeof own.mare);
+    if (r->total > record.best[dream])
+        record.best[dream] = r->total;
+    *v = (struct score_view){ .table = &scores, .own = &own, .dream = dream,
+                              .place = scores_add(&scores, dream, &own), .names = names };
+}
+
 /* Claris' first dream, then a step to the left, which is Elliot's. */
 static bool check_select(void)
 {
@@ -357,6 +433,20 @@ static bool check_select(void)
     return true;
 }
 
+static bool check_over(void)
+{
+    enum { LOOK_AT = 200, MOST = 450 };
+    if (!front_over_open())
+        return false;
+    unsigned n = 0;
+    while (front_over_frame() && n < MOST)
+        if (++n == LOOK_AT)
+            plat_capture_screen("night_over");
+    front_over_close();
+    plat_log("Night over: %u pictures\n", n);
+    return n < MOST && n > LOOK_AT;
+}
+
 bool front_check(void)
 {
     enum { LATE = 140 };
@@ -384,5 +474,5 @@ bool front_check(void)
     plat_log("Title: a picture %lu us at most,\nthe whole screen %lu us\n", (unsigned long)most,
              (unsigned long)(plat_time_us() - before));
     front_title_close();
-    return check_select();
+    return check_select() && check_over();
 }

@@ -82,7 +82,7 @@ static const uint8_t *find_palette(const struct panel *p, uint32_t key)
 }
 
 /* Keys: a sprite's colours are its CMDCOLR. */
-enum { DIM = 0x10000, WHITE_LETTERS = 0x20000, GOLD_LETTERS, NAME_COLOURS, LINE_COLOURS };
+enum { DIM = 0x10000, WHITE_LETTERS = 0x20000, GOLD_LETTERS, NAME_COLOURS, LINE_COLOURS, SCORE_COLOURS };
 
 /* ---- the night sky --------------------------------------------------------- */
 
@@ -336,7 +336,7 @@ static void draw_guide(struct panel *p, const struct stage_play *sp)
         }
     }
     centred(p, TOP + 2 * LINE, l->status == LIVE_PAUSED ? "START resume | SELECT dream" :
-                                   l->status == LIVE_PLAYING ? "START pause | SELECT dream" : "START retry | SELECT dream");
+                                   l->status == LIVE_PLAYING ? "START pause | SELECT dream" : "START scores | SELECT dream");
 }
 
 static void draw_title(struct panel *p, const struct stage_play *sp)
@@ -468,4 +468,64 @@ void panel_draw(struct panel *p, const struct stage_play *sp)
         draw_part(p, sp, (enum part)i, value);
         p->changed[p->n_changed++] = places[i];
     }
+}
+
+/* ---- the best scores ------------------------------------------------------- */
+
+void panel_scores_init(struct panel *p, const struct panel_art *art)
+{
+    panel_init(p, NULL, art);
+    draw_pane(p, (struct panel_rect){ 0, 2, PANEL_W, 168 });
+}
+
+/* Where a cell of the game's 44 x 28 goes: its columns have gaps that 256 dots have no room for. */
+static int score_x(enum score_page page, int x, int y)
+{
+    enum { HINTS = 26, MARE = 9 };
+    static const struct { int8_t from; int16_t at; } totals[] = {
+        { 36, 214 }, { 31, 178 }, { 21, 108 }, { 17, 87 }, { 9, 28 }, { 0, -24 },
+    };
+    if (y >= HINTS)
+        return x < 20 ? 20 + (x - 7) * 8 : 116 + (x - 22) * 8;
+    if (page == SCORE_BY_MARE)
+        return x < 6 ? 3 + (x - 2) * 8 : 10 + (x - 6) % MARE * 8 + (x - 6) / MARE * 60;
+    unsigned i = 0;
+    while (x < totals[i].from)
+        i++;
+    return totals[i].at + (x - totals[i].from) * 8;
+}
+
+static int score_y(int y)
+{
+    return y < 6 ? 9 + (y - 2) * 8 : y < 21 ? 30 + (y - 6) * 8 : y < 26 ? 149 + (y - 22) * 8 : 177;
+}
+
+void panel_scores(struct panel *p, const struct gmem *mem, const struct score_view *v, enum score_page page)
+{
+    static score_map map;
+    scores_write(map, mem, v, page);
+    memcpy(p->dots, p->sky, sizeof p->dots);
+    if (page == SCORE_TOTALS && v->dream < PANEL_DREAMS) {
+        const struct panel_line *l = &p->art->line[v->dream];
+        if (!find_palette(p, LINE_COLOURS))
+            palette_of(p, LINE_COLOURS, l->colours, 0);
+        picture(p, l->dots, find_palette(p, LINE_COLOURS), (PANEL_W - l->w) / 2, 13, l->w, l->h, l->w);
+    }
+    for (int y = 0; y < SCORE_ROWS; y++)
+        for (int x = 0; x < SCORE_COLUMNS; x++) {
+            uint16_t name = map[y][x];
+            const uint8_t *cell = name ? score_cell(mem, name) : NULL, *from = score_colours(mem, name);
+            if (!cell || !from)
+                continue;
+            uint32_t key = SCORE_COLOURS + (name >> 12);
+            if (!find_palette(p, key)) {
+                uint16_t colours[16];
+                for (unsigned i = 0; i < 16; i++)
+                    colours[i] = be16(from + 2 * i) & 0x7FFF;
+                palette_of(p, key, colours, 0);
+            }
+            picture(p, cell, find_palette(p, key), score_x(page, x, y), score_y(y), 8, 8, 8);
+        }
+    p->n_changed = 1;
+    p->changed[0] = (struct panel_rect){ 0, 0, PANEL_W, PANEL_H };
 }

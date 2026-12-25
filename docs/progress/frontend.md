@@ -1,7 +1,7 @@
 # Front end: where it stands
 
-The title and the dream select are ported; the DSi ROM boots into the title. The results, the records,
-the dream data and the diary are not started in C; what is known of them is below.
+The title, the dream select, the lost night's "Night Over" and the table of best scores are ported; the DSi ROM
+boots into the title. The hints, the dream data and the diary are not started in C; what is known of them is below.
 
 ## What works
 
@@ -11,6 +11,9 @@ the dream data and the diary are not started in C; what is known of them is belo
 | The title on the DSi | `port/dsi/front.c` (the screen), `front_view.c` (backgrounds, brightness), `front_gx.c` (VDP1 commands in 3D), `port/common/front_shrink.c` (704x224 to 256x192 by averaging) | `make dsi-check`: two shots looked at by eye; at most 1.9 ms a picture, 0.36 s to draw the whole screen |
 | The dream select's logic: the arc, left and right (held down too), choosing, back to the title, the clouds' and the icon's pulse, stars, score, grade badge, the two children and the camera between them | `port/common/select.c` | `tests/test_select_port.py`: 437 pictures and 124,907 commands the same as the game's, with words, colours, registers, textures, Gouraud colours, fade and sounds |
 | The dream select on the DSi | `port/dsi/front.c`: clouds behind, words in front, the rest in 3D | `make dsi-check`: shots `select_claris` and `select_elliot`, and the time a picture takes |
+| "Night Over": the words opening out of a line, the fades, closing on a button or after 300 ticks | `port/common/night_over.c`, 60 pictures a second as in the game | `tests/test_scores_port.py`: 657 pictures the same, with the words' corners and dots, sky, colours, registers, fade |
+| The best scores: a new save's five, a new one put in its place, both pages | `port/common/scores.c` | `tests/test_scores_port.py`: three dreams' results, every entry and pattern name, and every cell's dots and colours |
+| After a dream on the DSi: a lost night -> "Night Over" -> select; a cleared dream -> its demo with the table on the lower screen (A or Y turns the page, Start leaves, A + Start plays it again) | `run_night_over`, `run_scores` in `port/dsi/main.c`, `panel_scores` in `port/common/panel.c` | `make dsi-check`: shots `night_over`, `scores`, `mares` |
 | Title -> demo -> title, title -> select -> dream -> select | `run_title`, `run_demo`, `run_dream`, `play_game` in `port/dsi/main.c` | `mode_check` in the boot check runs title -> demo -> title (17.9 s, then 63.2 s of Spring Valley; result ok). Nothing presses buttons on the DSi in the checks, so Start at the title and choosing a dream aren't in them |
 | The game's title, select and play in the emulator, with a pad | `tests/front_sys.py`; pictures with `tools/satframe.c` (704 wide too) | looked at by eye |
 
@@ -25,12 +28,17 @@ and Select in a dream comes back to the select, on the same dream.
   sequence file, and `snd_stage_load` wants one of six stage names with a `*SEQ` file, so it needs a way to
   load a bank alone. `title.c` already calls `sfx_play`, which goes nowhere until then.
 - The demos go through the game's list, skipping the dreams that aren't ported (1 and 3). Movies are skipped.
-- After a dream ends, Start still starts it again: there are no results to go to.
+- On the Saturn a lost night goes on to a hint (mode 18) and then the title, and the table to SEGA's logo and the title;
+  here both go back to the dream select.
+- The table comes right after the fourth mare, without a boss: no Nightmaren's picture and no multiplier for the player's
+  own row, and the best score counts without a win (`func_0601E8AC` wants one). The longest link isn't kept.
+- The Saturn has the table over the demo, and B hides it; on its own screen it needs no hiding. Its columns are closer
+  together, as 256 dots have no room for the gaps.
+- Neither screen has its CD track (6 or 7 for a lost night, 18 or 19 for the table); the demo has the dream's music.
 - The dream select's badge, drawn one dot wide behind the title as it fades, is left out.
 - The select's sprites are added to the clouds on the Saturn (CCCTL 0x0141); on the DSi they cover them.
 - "Dream data" (X) and "select diary" (Z) aren't there, and neither are their hints on the DSi.
-- Scores and the last dream chosen last until the console is off: nothing is saved yet, and no dream's score is
-  written to `select_record.best` until there are results. Every dream shows 0 and the lowest grade till then.
+- Scores and the last dream chosen last until the console is off: nothing is saved yet.
 - The children start their standing over as the select opens; on the Saturn they have stood since the title.
 
 ## The original: what isn't in the other docs
@@ -72,10 +80,19 @@ Addresses from 0x060C0000 are in SEL.BIN, which is loaded there; its entry is 0x
   colour RAM, 70 distorted sprites, 70 Gouraud polygons; 65 to 75 textures. CCCTL 0x0141 adds. Colour offset -8.
   `front_gx.c` has these colour modes, but only the title's (mode 1) has been drawn with it.
 
-**Results** `func_0603C35C` (mode 8) and **records** `func_06046214` (mode 11): not read yet.
+**After a dream.** `func_06033970` (mode 6) is the lost night: OVER.BIN has the sky (0x00200804, 256 colours at 0x00208404)
+and the words (0x00208614, 208x68). It hands over to mode 18 (`func_0604DEA0`, the hints: HINT*.BIN, which one
+`func_0604DF68` says), and that to the mode in `D_0604DBB8`. After a boss 0x06033F58 goes to mode 13 with
+`D_060D9074` = -1: `func_0602B500` then loads the dream's demo and starts `func_06046620`, the table
+(`func_06046784` totals, `func_06046B74` by mare, `func_06046B04` its buttons). Mode 8 (`func_0603C35C`) is the same table
+on black, and nothing seems to go to it. Mode 11 (`func_06046214`) is SEGA's logo, not records.
+
+**The save.** At block + 0: per dream four mares' best points and links (8 bytes each); + 0x100: per dream five
+entries of 24 bytes {slot or name, boss, multiplier in tenths, longest link, total, four mares}; + 0x4C0: the longest links
+by boss. `func_0604A8EC` makes a new one. A boss's result is worked out from 0x0601BD34 on, from the time left.
 
 ## Next steps
 
 1. Press Start on a DSi or in melonDS and see that the dream starts, and that Start in a demo returns to the title.
 2. The title's sound: load TTLSND without a sequence; the select uses the same banks (songs 1, 2 and 3 of bank 1).
-3. The results and grades, then the records; go to them from the dream's end state, and on to the select.
+3. Save the records and the last dream to the SD card. Then the hints after a lost night.

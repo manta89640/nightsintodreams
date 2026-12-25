@@ -1,4 +1,4 @@
-/* The game outside its dreams, on the DSi: the title and the dream select. */
+/* The game outside its dreams, on the DSi: the title, the dream select and the lost night. */
 #ifndef PORT_DSI_FRONT_H
 #define PORT_DSI_FRONT_H
 
@@ -17,6 +17,16 @@ enum select_next { SELECT_STAYS, SELECT_TO_THE_TITLE, SELECT_TO_DREAM, SELECT_OF
 bool front_select_open(void);
 enum select_next front_select_frame(unsigned *land);
 void front_select_close(void);
+
+/* A lost night's screen, a picture each vblank. False once it is over. */
+bool front_over_open(void);
+bool front_over_frame(void);
+void front_over_close(void);
+
+/* Enters a dream that was done in the records, and says what the table of scores shows for it. */
+struct dream_result;
+struct score_view;
+void front_add_result(const struct dream_result *r, struct score_view *v);
 
 /* The dream (a landtex.h number) of the demo after the last one, as the title goes through
  * them: func_060458E0's list, without those whose dream isn't ported. */

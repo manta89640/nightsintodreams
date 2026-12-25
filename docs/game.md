@@ -15,10 +15,10 @@ This document covers the main loop (`src/game/06004000.s`), the object system (`
 | `2`, `4`, `10` | `func_06044DEC` | Soft reset / title init |
 | `3` | `func_0604510E` | Title screen |
 | `5`, `7` | `func_060451FE` | Dream select / menu |
-| `6` | `func_06033970` | Sub-mode transition |
-| `8` | `func_0603C35C` | Mare/stage results |
+| `6` | `func_06033970` | "Night Over" |
+| `8` | `func_0603C35C` | The best scores on black (after a win they are over the demo, in mode 1) |
 | `9` | `func_06004260` | Reset/idle handler |
-| `11` | `func_06046214` | Ranking / records |
+| `11` | `func_06046214` | SEGA's logo, on the way back to the title |
 | `12` | `func_060463C6` | Exit / logo screen |
 | `13` | `func_0602E51E` | Stage loader & initializer |
 | `14` | `func_0604C88E` | Boot / Sega logo |
@@ -255,7 +255,7 @@ When the time runs out NiGHTS falls and is the child again (`func_0602C534`, `fu
 `func_060258A0`), spilling up to 50 chips, and gets the dream's time anew. The alarm clock
 (`func_06034CB8`) grows overhead and chases: its light (`func_06035294`) throws the child down once,
 and caught in it again the night is over. All of it is in `night.c`; `dream_result` says how the
-dream stands for a results screen.
+dream stands, for `run_dream` in `port/dsi/main.c`.
 
 `live_input` translates the platform pad bits into the player layout and saves new presses until
 the next 60 Hz tick. `live_tick` uses the same `stage_tick` simulation as recorded play. Live-only

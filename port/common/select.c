@@ -5,13 +5,12 @@
 #include "be.h"
 #include "camera.h"
 #include "player_draw.h"
+#include "scores.h"
 #include "sfx.h"
 
 /* In 0NIGHTS */
 #define TITLE_REGS     0x060452B4u       /* the title's registers, which this screen changes */
 #define MOTIONS        0x06029ED4u
-#define GRADE_LIMITS   0x0601D210u       /* per dream: its six scores, the last for the whole dream */
-#define GRADE_PARTS    0x0601D1F8u       /* how much of it each grade takes, 16.16 */
 #define BADGE_ANGLES   0x0601D2D8u
 #define BADGE_SHADING  0x0601D6E8u
 /* In PLTEX: the words' letters, which the title has already loaded for this screen */
@@ -158,18 +157,6 @@ static int next_open(const struct select *s, int place, int step)
     return place;
 }
 
-/* func_0601D1C0 */
-static int8_t grade_of(const struct select *s, unsigned dream, uint32_t score)
-{
-    const uint8_t *limits = sel(s, GRADE_LIMITS + 4 * dream, 4), *parts = sel(s, GRADE_PARTS, 24);
-    const uint8_t *limit = limits ? sel(s, be32(limits), 24) : NULL;
-    int8_t grade = 0;
-    while (limit && grade < 5 &&
-           (int32_t)score < math_fxmul((int32_t)be32(parts + 4 * grade), (int32_t)be32(limit + 20)))
-        grade++;
-    return grade;
-}
-
 static uint8_t stage_at(const struct select *s, int place)
 {
     return *sel(s, STAGES + (unsigned)place, 1);
@@ -292,7 +279,8 @@ static void step(struct select *s)
             }
         }
         s->record->place = s->place;
-        s->grade = grade_of(s, stage_at(s, s->place) >> 1, s->record->best[stage_at(s, s->place) >> 1]);
+        unsigned dream = stage_at(s, s->place) >> 1;
+        s->grade = (int8_t)score_grade(s->files.mem, dream, SCORE_MARES, s->record->best[dream]);
         write_record(s);
         show_place(s);
         choose(s);

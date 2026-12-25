@@ -12,7 +12,7 @@ uint16_t *front_view_picture(void);              /* 256 wide, 192 high; 0 where 
 void front_view_behind(unsigned y, const uint8_t dots[256]);
 void front_view_colour(uint8_t dot, uint16_t rgb555);
 
-/* The game's colour offset, -256 (black) to 0. Call it right after a vblank. */
+/* The game's colour offset, -256 (black) to 256 (white). Call it right after a vblank. */
 void front_view_light(int offset);
 
 #endif

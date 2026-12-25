@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "panel_art.h"
+#include "scores.h"
 
 struct stage_play;
 
@@ -31,6 +32,10 @@ struct panel {
 void panel_init(struct panel *p, const struct stage_play *sp, const struct panel_art *art);
 /* Redraws the parts whose value has changed. */
 void panel_draw(struct panel *p, const struct stage_play *sp);
+/* The table of best scores in place of the parts: the pane, then a page on it, its columns closer
+ * together than the game's. The colours may be new after each page. */
+void panel_scores_init(struct panel *p, const struct panel_art *art);
+void panel_scores(struct panel *p, const struct gmem *mem, const struct score_view *v, enum score_page page);
 /* The stars' colours at a tick; writes PANEL_TWINKLES of them from PANEL_STAR on. */
 enum { PANEL_STAR = 0, PANEL_TWINKLES = 4 };
 void panel_twinkle(uint16_t colours[PANEL_TWINKLES], unsigned tick);
